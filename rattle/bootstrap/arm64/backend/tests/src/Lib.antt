@@ -34,10 +34,11 @@ from RattleGuarantees.Typed use CrateHeaders, ProgramIsTyped, next_crate, no_cra
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Options use all, any, bind, find, is_some, traverse
 from RattleLanguage.Syntax use
-    Constants, Function, Generics, Static, StaticId, ThreadLocal, Ty, add, aggregate_constant, arm,
-    assign, binary, block, call, cond as mir_cond, constant, copy, count_ones, default_repr, deref,
-    eq, exit, field_of, function, int, intrinsic, load, loop, map_pages, ne, next_constant,
-    no_constants, operand, otherwise, raw_pointer, return, scalar_constant, skip, static_constant,
+    Constants, Function, Generics, Static, StaticId, ThreadLocal, Ty, acquire_release, add,
+    aggregate_constant, arm, assign, atomic_load, atomic_store, binary, block, call,
+    cond as mir_cond, constant, construct, copy, count_ones, default_repr, deref, eq, exit, extract,
+    field_of, function, int, intrinsic, load, loop, map_pages, ne, next_constant, no_constants,
+    operand, otherwise, raw_pointer, return, scalar_constant, seq_cst, skip, static_constant,
     static_pointer, store, switch, system_call, thread_local_pointer, trailing_zeros,
     truncating_cast, u128, u64, u8, unary, unmap_pages, wrapping, ◌⨾◌
 from RattleLanguage.Target use apple_arm64
@@ -265,7 +266,8 @@ fn_main = record {
   parameters = [];
   result = int u8;
   variables = [ raw_pointer, raw_pointer, Ty.isize, Ty.bool, int u64, int u64, int u64, raw_pointer,
-      int u64, raw_pointer, int u8, int u8, Ty.unit, Ty.isize, Ty.bool, Ty.isize, Ty.bool ];
+      int u64, raw_pointer, int u8, int u8, Ty.unit, Ty.isize, Ty.bool, Ty.isize, Ty.bool,
+      message.type ];
   body =
       assign 0 (static_pointer message.id)
       ⨾ assign 1 (load (field_of (deref (copy 0) message.type) 0 1))
@@ -279,12 +281,14 @@ fn_main = record {
       ⨾ call 5 (function 2 []) [ constant (int u64) 0x3f ]
       ⨾ assign 6 (binary (add wrapping) (int u64) (copy 4) (copy 5))
       ⨾ assign 7 (thread_local_pointer 20)
-      ⨾ store (deref (copy 7) (int u64)) (copy 6)
+      ⨾ assign 17 (construct message.type 0 [ copy 6, copy 7 ])
+      ⨾ assign 8 (extract (copy 17) 0 0)
+      ⨾ store (deref (copy 7) (int u64)) (copy 8)
       ⨾ assign 8 (load (deref (copy 7) (int u64)))
       ⨾ assign 9 (intrinsic map_pages [ constant Ty.usize darwin_page_size ])
       ⨾ assign 10 (truncating_cast (int u64) (int u8) (copy 8))
-      ⨾ store (deref (copy 9) (int u8)) (copy 10)
-      ⨾ assign 11 (load (deref (copy 9) (int u8)))
+      ⨾ assign 12 (intrinsic (atomic_store seq_cst (int u8)) [ copy 9, copy 10 ])
+      ⨾ assign 11 (intrinsic (atomic_load acquire_release (int u8)) [ copy 9 ])
       ⨾ assign 12 (intrinsic unmap_pages [ copy 9, constant Ty.usize darwin_page_size ])
       ⨾ assign 13 (
           intrinsic (system_call "fcntl")

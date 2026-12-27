@@ -442,7 +442,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
     tpidrro = regs.tpidrro;
   }
 
-  regs_after_acc : {cpu : Cpu Registers} (is_64 : Bool) (val next_pc : ℕ)
+  pub regs_after_acc : {cpu : Cpu Registers} (is_64 : Bool) (val next_pc : ℕ)
       → HasRegisters this cpu
       → HasRegisters this (record cpu {
         registers = record (write_xzr is_64 r_acc val cpu.registers) { pc = next_pc };

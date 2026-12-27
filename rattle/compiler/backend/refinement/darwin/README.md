@@ -91,9 +91,11 @@ A [`with_storage` block](../../../../bootstrap/arm64/proof/src/Storage.antt) all
 
 For [direct, indirect and trait-table calls](../../../../bootstrap/arm64/proof/src/Calling.antt), the [argument proof](../../../../bootstrap/arm64/proof/src/Passing.antt) tracks the target in X9, the arguments, the result address in X8 and the return address in X30. The simulation pairs `BLR X9` with a MIR call. A matching callee exit lets the [caller resume](../../../../bootstrap/arm64/proof/src/Resuming.antt) with its other locals intact.
 
-The example keeps an eight-argument sum live across a nested call that reuses a 128-bit input slot for its result. `main` reads a relocated pointer, writes the sum plus six to thread-local storage and copies the low byte through a mapped page.
+The example keeps an eight-argument sum live across a nested call that reuses a 128-bit input slot for its result. `main` reads a relocated pointer, puts the sum plus six in a struct, copies it from there to thread-local storage and passes the low byte through a mapped page with an atomic store and load.
 
 [Runtime calls](../../../../bootstrap/arm64/proof/src/Routines.antt) cover page mapping, unmapping and remapping, thread creation, wait, wake and named system calls. Given the linked entries, the proof checks the arguments and pairs the native call with the MIR operation through `by_routine`. It resumes the caller for every answer allowed by that contract. Named calls pass up to six words. MIR keeps the complete operand list, including path lengths.
+
+[Inline atomics](../../../../bootstrap/arm64/proof/src/Atomics.antt) cover atomic loads, stores, swaps, compare-exchanges, wrapping `fetch` adds and subtracts, and fences. MIR's step and the instruction happen together once the thread's stores drain: `LDAR`, or an `LDADDAL`, `SWPAL` or `CASAL` that updates memory in one step. The other threads can run before and after it, so the proof keeps only what their steps preserve. A fence is `DMB ISH`. Stage 0 has no code for any other `fetch`.
 
 At the linked panic and overflow handlers, a live thread takes the corresponding Darwin trap step if the code, execute permission and trampoline bindings are preserved. Calls through `by_routine` still assume their runtime contracts. The current runtime declines thread creation and returns a null pointer for remapping. Both failures are allowed.
 
@@ -107,6 +109,6 @@ The POSIX call model reconstructs arguments from registers and the variadic stac
 
 ## Open obligations
 
-- The instruction proof still needs to be composed with MIR memory operations and runtime calls throughout `main`. A full process proof must establish the permissions for each access, preserve the execution invariant across other threads’ steps and show fair progress. Stage 0 also needs proofs for inline atomics, thread/sync steps and statements outside `supports_body`.
+- The instruction proof still needs to be composed with MIR memory operations and runtime calls throughout `main`. A full process proof must establish the permissions for each access, preserve the execution invariant across other threads’ steps and show fair progress. Stage 0 also needs proofs for thread/sync steps and statements outside `supports_body`.
 - The executable checker recognizes the linker's command order. It does not authenticate signatures or model the OS loader in full. The process model treats `__LINKEDIT` as loader metadata. The object-file model still takes its section and export records as inputs.
 - The model cannot yet describe vectored I/O, `kevent`, or buffers whose sizes must be read through pointers. Those requests cannot step. Descriptor lifetimes, signal handling and child-thread startup still need a model.

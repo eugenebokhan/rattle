@@ -79,7 +79,7 @@ pub record InRegister (r word : ℕ) (before after : Cpu Registers) : Type 0 whe
   pub bytes : after.bytes ≡ before.bytes
   pub kept : KeptSaved before after
   pub has : after.registers.x r ≡ word
-  other : (i : ℕ) → i ≢ r → i ≢ scratch0 → after.registers.x i ≡ before.registers.x i
+  pub other : (i : ℕ) → i ≢ r → i ≢ scratch0 → after.registers.x i ≡ before.registers.x i
 
 -- An address calculation and a load use the same scratch register for a large offset.
 from_frame : {before after : Cpu Registers} {r word : ℕ}

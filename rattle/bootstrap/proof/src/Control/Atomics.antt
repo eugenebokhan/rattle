@@ -55,8 +55,8 @@ from RattleMiniProof.Activation.Trees use
 from RattleMiniProof.Control.Atomics.Locked use
     HasOperands, atomic_instruction, has_answer, run_atomic
 from RattleMiniProof.Control.Atomics.Spelling use
-    IsPlain, IsTotal, Spells, atomic_is_plain, decodes, encodes, fetched_holds, small_fits,
-    spelled_number
+    IsPlain, IsTotal, Spells, atomic_is_plain, change_of, encodes, gives_old, or_uninit,
+    spelled_number, spells_change
 from RattleMiniProof.Control.Atomics.Synchronizing use MatchesAtomic, go_atomic
 from RattleMiniProof.Control.Claims use GoesOn, IsAt, IsRunBy
 from RattleMiniProof.Control.Passing use FitsWord, keeps_result, puts_word
@@ -99,13 +99,13 @@ adds_nothing address bytes is_byte = fun_ext λ a.
         ∙ ap bytes (sym is_here))
       (ap λ b. cond b ((load 1 address bytes + 0) % 256) (bytes a))
 
-abbrev AreRead : (Operand → Option Value) → List Operand → List Value → Type 0
+abbrev pub AreRead : (Operand → Option Value) → List Operand → List Value → Type 0
 AreRead _ [] [] = Unit
 AreRead read_one (a ∷ operands) (value ∷ values) =
     (read_one a ≡ some value) × AreRead read_one operands values
 AreRead _ _ _ = ⊥
 
-are_read : (read_one : Operand → Option Value) (operands : List Operand) (values : List Value)
+pub are_read : (read_one : Operand → Option Value) (operands : List Operand) (values : List Value)
     → traverse read_one operands ≡ some values
     → AreRead read_one operands values
 are_read read_one [] values found = subst (AreRead read_one []) (some-injective _ _ found) tt
@@ -114,9 +114,6 @@ are_read read_one (a ∷ operands) values found =
     let (others, are, same) = bind_found (traverse read_one operands) _ more in
     subst (AreRead read_one (a ∷ operands)) (some-injective _ _ same)
       (is_read, are_read read_one operands others are)
-
-abbrev or_uninit : Option Bytes → Bytes
-or_uninit new = elim new [ some bytes ↦ bytes | none ↦ λ _. uninit ]
 
 mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target : Local)
     (home : Home) (is_home : this.plan.home target ≡ some home) (goal : Goal (runner_of this.host))
@@ -198,41 +195,6 @@ mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target 
               keeps_result target home value rest is_home (rest_of code) still held fits
                 (rw (← past-join _ _ from) goes_on))
 
-  gives_old : {own : Concrete} {layout : Layout} {w : Width}
-      → IsPlain this.context.declarations own layout w
-      → (old : Bytes) (memory : Memory) (word : ℕ) (value : Value)
-      → (true ≡ true → Spells (Encodes (Described this) memory) (byte_count w) old word)
-      → layout.decode old ≡ some value
-      → Has memory value word × FitsWord value
-  gives_old facts old memory word value spells found =
-      (decodes is_for_x86 (Described this) memory facts word value old (spells refl) found,
-        small_fits value (facts.is_small old value found))
-
-  spells_change :
-      {own : Concrete} {layout : Layout} {w : Width} (op : BinaryOp) (value : Value) (y : ℕ)
-      (memory : Memory) (old : Bytes) (word total : ℕ)
-      → IsPlain this.context.declarations own layout w
-      → Has memory value y
-      → IsTotal op word y total
-      → word < 2 ^ 64
-      → Spells (Encodes (Described this) memory) (byte_count w) old word
-      → (new : Option Bytes)
-      → bind (bind (layout.decode old) λ it. fetched this.context op it value) (layout.encode 0)
-        ≡ new
-      → Spells (Encodes (Described this) memory) (byte_count w) (or_uninit new) total
-  spells_change _ _ _ _ _ _ _ _ _ _ _ _ none _ = λ _ _. tt
-  spells_change {layout} op value y memory old word total facts held sum is_low spells (some bytes)
-        changes =
-      let (new, has_new, is_encoded) =
-        bind_found (bind (layout.decode old) λ it. fetched this.context op it value) _ changes in
-      let (first, is_decoded, is_fetched) = bind_found (layout.decode old) _ has_new in
-      encodes is_for_x86 (Described this) memory facts total new bytes
-        (fetched_holds this.context is_for_x86 (Described this) memory word y total op first value
-          new sum is_low (facts.is_small old first is_decoded)
-          (decodes is_for_x86 (Described this) memory facts word first old spells is_decoded) held
-          is_fetched)
-        is_encoded
-
   -- The address goes in `rcx` first.
   pointing :
       (ty : Ty) (a : Operand) (pointer : Pointer) (more : Width → Option Code) (code : Code)
@@ -306,7 +268,7 @@ mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target 
         λ _ layout w later pc t facts is_later there still held goes.
           let same = some-injective _ later is_later in
           acting order Operations.atomic_load pointer layout w facts pc t (rw same there) still held
-            (λ _ _. tt) (rw same goes) layout.decode (gives_old facts)
+            (λ _ _. tt) (rw same goes) layout.decode (gives_old is_for_x86 (Described this) facts)
   loads _ _ _ _ _ _ _ _ _ _ _ _ = no_action next
 
   -- An operation whose other operand goes in `rax`.
@@ -368,12 +330,8 @@ mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target 
               (λ later grows.
                 encodes is_for_x86 (Described this) later facts _ value new
                   (still_has grows has_value) is_new)
-              goes layout.decode (gives_old facts)
+              goes layout.decode (gives_old is_for_x86 (Described this) facts)
   swaps _ _ _ _ _ _ _ _ _ _ _ _ _ = no_action next
-
-  abbrev change_of : BinaryOp → Layout → Value → (old : Bytes) → Option Bytes
-  change_of op layout value old =
-      bind (bind (layout.decode old) λ it. fetched this.context op it value) (layout.encode 0)
 
   -- `rax` has what is added, and `y` is the operand.
   fetching :
@@ -389,22 +347,28 @@ mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target 
         → GoesOn this goal scope (past later pc) rest
         → Acts
             (bind
-              (cond (can_fetch op) (change_of op layout value λ _. Byte.byte 0 no_provenance) none)
+              (cond
+                (can_fetch op)
+                (change_of this.context op layout value λ _. Byte.byte 0 no_provenance)
+                none)
               λ _.
                 atomically this.context order layout pointer
-                  (AtomicOp.update λ old. or_uninit (change_of op layout value old))
+                  (AtomicOp.update λ old. or_uninit (change_of this.context op layout value old))
                   layout.decode)
             pc t
   fetching op order pointer value y layout w pc t facts there still held has_value sums goes =
       if_found next
-        (cond (can_fetch op) (change_of op layout value λ _. Byte.byte 0 no_provenance) none) _
+        (cond (can_fetch op) (change_of this.context op layout value λ _. Byte.byte 0 no_provenance)
+          none)
+        _
         λ _ _.
-          acting order (AtomicOp.update λ old. or_uninit (change_of op layout value old)) pointer
+          acting order
+            (AtomicOp.update λ old. or_uninit (change_of this.context op layout value old)) pointer
             layout w facts pc t there still held
             (λ later grows old word is_low spells.
-              spells_change op value y later old word _ facts (still_has grows has_value)
-                (sums word) is_low spells _ refl)
-            goes layout.decode (gives_old facts)
+              spells_change this.context is_for_x86 (Described this) op value y later old word _
+                facts (still_has grows has_value) (sums word) is_low spells _ refl)
+            goes layout.decode (gives_old is_for_x86 (Described this) facts)
 
   adds : (order : Ordering) (ty : Ty) (a b : Operand) (values : List Value)
       → Operates (fetch (add wrapping) order ty) [ a, b ] values
@@ -472,7 +436,7 @@ mod _ {linked : Linked} (this : Activation linked) (scope : Scope this) (target 
                         encodes is_for_x86 (Described this) memory facts y new_value new
                           (still_has grows has_new) is_new))
                       (rw (← past-join _ _ _, ← past-join _ _ pc, same) goes) layout.decode
-                      (gives_old facts)
+                      (gives_old is_for_x86 (Described this) facts)
   exchanges _ _ _ _ _ _ _ _ _ _ _ _ _ _ = no_action next
 
   -- It adds zero to a byte below the frame.

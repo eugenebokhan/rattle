@@ -332,3 +332,47 @@ mod _ (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64)
   fetched_holds (sub wrapping) (bool _) _ _ _ _ _ _ _ gives = absurd (cc only gives)
   fetched_holds _ (bool _) _ _ never _ _ _ _ _ = absurd never
   fetched_holds _ _ _ _ _ _ never _ _ _ = absurd never
+
+pub gives_old :
+    {declarations : Declarations} (is_for_x86 : declarations.target ≡ x86_64)
+    (Describes : Provenance → Type 0) {own : Concrete} {layout : Layout} {w : Width}
+    → IsPlain declarations own layout w
+    → (old : Bytes) (memory : Memory) (word : ℕ) (value : Value)
+    → (true ≡ true → Spells (Encodes Describes memory) (byte_count w) old word)
+    → layout.decode old ≡ some value
+    → Holds declarations (Encodes Describes memory) value (word_bytes word)
+      × (is_word (type_of value) ≡ true)
+gives_old is_for_x86 Describes facts old memory word value spells found =
+    (decodes is_for_x86 Describes memory facts word value old (spells refl) found,
+      small_fits value (facts.is_small old value found))
+
+abbrev pub or_uninit : Option Bytes → Bytes
+or_uninit new = elim new [ some bytes ↦ bytes | none ↦ λ _. uninit ]
+
+abbrev pub change_of : Context → BinaryOp → Layout → Value → (old : Bytes) → Option Bytes
+change_of context op layout value old =
+    bind (bind (layout.decode old) λ it. fetched context op it value) (layout.encode 0)
+
+pub spells_change :
+    (context : Context) (is_for_x86 : context.declarations.target ≡ x86_64)
+    (Describes : Provenance → Type 0) {own : Concrete} {layout : Layout} {w : Width} (op : BinaryOp)
+    (value : Value) (y : ℕ) (memory : Memory) (old : Bytes) (word total : ℕ)
+    → IsPlain context.declarations own layout w
+    → Holds context.declarations (Encodes Describes memory) value (word_bytes y)
+    → IsTotal op word y total
+    → word < 2 ^ 64
+    → Spells (Encodes Describes memory) (byte_count w) old word
+    → (new : Option Bytes) → change_of context op layout value old ≡ new
+    → Spells (Encodes Describes memory) (byte_count w) (or_uninit new) total
+spells_change _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ none _ = λ _ _. tt
+spells_change context is_for_x86 Describes {layout} op value y memory old word total facts held sum
+      is_low spells (some bytes) changes =
+    let (new, has_new, is_encoded) =
+      bind_found (bind (layout.decode old) λ it. fetched context op it value) _ changes in
+    let (first, is_decoded, is_fetched) = bind_found (layout.decode old) _ has_new in
+    encodes is_for_x86 Describes memory facts total new bytes
+      (fetched_holds context is_for_x86 Describes memory word y total op first value new sum is_low
+        (facts.is_small old first is_decoded)
+        (decodes is_for_x86 Describes memory facts word first old spells is_decoded) held
+        is_fetched)
+      is_encoded

@@ -19,12 +19,12 @@ from RattleDenotation.Expressions use Locals
 from RattleDenotation.Operations use
     AtomicAnswer, AtomicOp, atomic, atomic_load, atomic_store, compare_exchange, on_world, swap,
     update_if
-from RattleFunction.Agreement use Encodes, IsWellFormed, has_byte, is_outside_mir
+from RattleFunction.Agreement use Agree, Encodes, IsWellFormed, has_byte, is_outside_mir, is_private
 from RattleFunction.Operations use IsAtomic, IsShared, at_builtin, atomic_access
 from RattleFunction.Processor use Encoding, Rights, Setting
 from RattleFunction.Proofs.Blocks use any_at, by_test
 from RattleFunction.Proofs.Frame use
-    Grows, grows_reflexive, grows_transitive, stays_encoded, stays_public
+    Grows, InFrame, Slots, Start, grows_reflexive, grows_transitive, stays_encoded, stays_public
 from RattleFunction.Proofs.Moves use
     frame_after_store, from_done, loaded_from, public_is_shared, store_keeps_private
 from RattleLanguage.Bytes use Bytes, Range, end_of, in_range, range, read_number
@@ -54,13 +54,13 @@ from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
-bind_done : {A B : Type 0} (first : Result A) (next : A → Result B) {b : B}
+pub bind_done : {A B : Type 0} (first : Result A) (next : A → Result B) {b : B}
     → (first >>= next) ≡ done b
     → (a : A) × (first ≡ done a) × (next a ≡ done b)
 bind_done (done a) _ gives = (a, refl, gives)
 bind_done _ _ gives = absurd (cc only gives)
 
-was_required : (holds : Bool) {it : Unit {0}} → require holds ≡ done it → holds ≡ true
+pub was_required : (holds : Bool) {it : Unit {0}} → require holds ≡ done it → holds ≡ true
 was_required true _ = refl
 was_required false gives = absurd (cc only gives)
 
@@ -87,14 +87,14 @@ abbrev pub has_answer : AtomicOp → Bool
 has_answer (atomic_store _) = false
 has_answer _ = true
 
-abbrev new_word : (size : ℕ) → (Register → ℕ) → AtomicOp → (old : ℕ) → ℕ
+abbrev pub new_word : (size : ℕ) → (Register → ℕ) → AtomicOp → (old : ℕ) → ℕ
 new_word _ _ atomic_load old = old
 new_word _ register (AtomicOp.update _) old = old + register Rax
 new_word size register (compare_exchange _ _) old =
     cond (eqb old (register Rax % 256 ^ size)) (register Rdx) old
 new_word _ register _ _ = register Rax
 
-abbrev or_old : (old : Bytes) → Option Bytes → Bytes
+abbrev pub or_old : (old : Bytes) → Option Bytes → Bytes
 or_old old new = elim new [ some bytes ↦ bytes | none ↦ old ]
 
 keeps_saved : (o : AtomicOp) (w : Width) (to result : ℕ) (s : Core)
@@ -194,7 +194,7 @@ mod _ (Describes : Provenance → Type 0) (memory : Memory) (w : Width) (registe
           sym (spelled_number Describes memory (byte_count w) old word n spells found)
           ∙ fits_width w word is_small)
 
-  spells_new : (o : AtomicOp)
+  pub spells_new : (o : AtomicOp)
       → HasOperands (Encodes Describes memory) (byte_count w) register o
       → not (needs_a_number o) || is_some (read_number little_endian (byte_count w) old) ≡ true
       → Spells
@@ -226,16 +226,16 @@ mod _ (Describes : Provenance → Type 0) (memory : Memory) (w : Width) (registe
               Spells (Encodes Describes memory) (byte_count w) (or_old old (only_if b new))
                 (cond b (register Rdx) word)) [ true ↦ operands.1 | false ↦ spells ]))
 
-mod _ {linked : Linked} {this : Activation linked} {scope : Scope this} {locals : Locals}
-    {shared : Memory} {bytes : ℕ → ℕ} (frame : IsFrame this scope locals shared bytes)
-    (well_formed : IsWellFormed this.host.setting shared bytes) (pointer : Pointer)
+mod _ {setting : Setting} (Describes : Provenance → Type 0) {shared : Memory} {bytes : ℕ → ℕ}
+    (well_formed : IsWellFormed setting shared bytes) (pointer : Pointer)
     (is_shared : IsShared shared pointer) (size : ℕ) (is_word : (0 < size) × (size ≤ 8)) where
   pub old_bytes : (old : Bytes)
+      → Agree Describes shared bytes
       → load_bytes shared pointer size size ≡ done old
       → (pointer.address % size ≡ 0)
         × IsUserAddress (pointer.address + size)
-        × Spells (Encodes (Described this) shared) size old (load size pointer.address bytes)
-  old_bytes old loaded =
+        × Spells (Encodes Describes shared) size old (load size pointer.address bytes)
+  old_bytes old agree loaded =
       let (_, is_aligned, _) = bind_done (require (eqb (pointer.address % size) 0)) _ loaded in
       let found = loaded_from shared pointer size size old is_shared loaded in
       let (first_id, first, _, has_first, starts, _) = found 0 is_word.0 in
@@ -243,72 +243,74 @@ mod _ {linked : Linked} {this : Activation linked} {scope : Scope this} {locals 
         ap
           (λ b.
             b
-            || in_range this.host.setting.stack (pointer.address + 0)
-            || is_outside_mir this.host.setting (pointer.address + 0))
+            || in_range setting.stack (pointer.address + 0)
+            || is_outside_mir setting (pointer.address + 0))
           (any_at (has_byte (pointer.address + 0)) shared first_id first has_first starts)) in
       (grind_qf only (was_required _ is_aligned), omega only (is_mapped.1, is_word),
         λ i inside.
           let (id, part, _, has_part, covers, is_byte) = found i inside in
           let is_small : bytes (pointer.address + i) % 256 ≡ bytes (pointer.address + i) =
             omega only (well_formed.has_bytes (pointer.address + i)) in
-          subst
-            (λ it.
-              Encodes (Described this) shared it (word_bytes (load size pointer.address bytes) i))
+          subst (λ it. Encodes Describes shared it (word_bytes (load size pointer.address bytes) i))
             is_byte
-            (subst⁻¹ (Encodes (Described this) shared (part.contents (pointer.address + i)))
+            (subst⁻¹ (Encodes Describes shared (part.contents (pointer.address + i)))
               (word_bytes-load size pointer.address i bytes inside ∙ is_small)
-              (frame.is_laid_out.in_frame.agree id part (pointer.address + i) has_part covers)))
+              (agree id part (pointer.address + i) has_part covers)))
 
-  pub after_update : (changes : Bool) (new : Bytes) (word : ℕ) (memory : Memory)
+  -- The update leaves alone what MIR can't reach.
+  pub after_update :
+      {start : Start setting} {slots : Slots} (changes : Bool) (new : Bytes) (word : ℕ)
+      (memory : Memory)
+      → InFrame start Describes slots shared bytes
       → cond changes (store_bytes shared pointer size size new) (done shared) ≡ done memory
-      → Spells (Encodes (Described this) shared) size new word
-      → Grows this.host.setting shared memory
-        × IsHidden scope memory
-        × IsFrame this scope locals memory
-            (cond changes (stored size pointer.address word bytes) bytes)
-  after_update false _ _ memory same _ =
+      → Spells (Encodes Describes shared) size new word
+      → let changed = cond changes (stored size pointer.address word bytes) bytes in
+        InFrame start Describes slots memory changed
+        × Grows setting shared memory
+        × ((a : ℕ)
+            → is_private setting shared a ≡ true
+            → (is_private setting memory a ≡ true) × (changed a ≡ bytes a))
+  after_update {start} {slots} false _ _ memory frame same _ =
       subst
         (λ it.
-          Grows this.host.setting shared it
-          × IsHidden scope it
-          × IsFrame this scope locals it bytes)
-        (from_done _ _ same) (grows_reflexive, is_hidden frame.is_laid_out well_formed, frame)
-  after_update true new word memory stores spells =
+          InFrame start Describes slots it bytes
+          × Grows setting shared it
+          × ((a : ℕ)
+              → is_private setting shared a ≡ true
+              → (is_private setting it a ≡ true) × (bytes a ≡ bytes a)))
+        (from_done _ _ same) (frame, grows_reflexive, λ _ private. (private, refl))
+  after_update true new word memory frame stores spells =
       let changed = stored size pointer.address word bytes in
       let elsewhere : (a : ℕ)
           → in_range (range pointer.address size) a ≡ false
           → changed a ≡ bytes a =
         λ a outside.
           (stored_writes size pointer.address word bytes).keeps a (grind_qf only outside) in
+      let place : (a : ℕ)
+          → in_range (range pointer.address size) a ≡ true
+          → (a - pointer.address < size) × (a ≡ pointer.address + (a - pointer.address)) =
+        λ a inside. grind_qf only inside in
       let (in_frame, grows, covers) =
-        frame_after_store frame.is_laid_out.in_frame well_formed pointer size size new memory
-          changed is_shared is_word.0 stores
+        frame_after_store frame well_formed pointer size size new memory changed is_shared is_word.0
+          stores
           (λ a inside.
-            let place : (a - pointer.address < size)
-                × (a ≡ pointer.address + (a - pointer.address)) =
-              grind_qf only inside in
-            subst⁻¹ (Encodes (Described this) shared (new (a - pointer.address)))
-              (ap changed place.1 ∙ word_bytes-stored size pointer.address word _ bytes place.0)
-              (spells _ place.0))
+            let (low, same) = place a inside in
+            subst⁻¹ (Encodes Describes shared (new (a - pointer.address)))
+              (ap changed same ∙ word_bytes-stored size pointer.address word _ bytes low)
+              (spells _ low))
           elsewhere in
       let same_private =
-        store_keeps_private this.host.setting shared pointer size size new memory is_word.0
-          stores in
-      let before = is_hidden frame.is_laid_out well_formed in
-      let hidden : IsHidden scope memory = record {
-        ours = λ a is_own. same_private a ∙ before.ours a is_own;
-        callers = λ a is_above is_theirs. same_private a ∙ before.callers a is_above is_theirs;
-      } in
-      (grows, hidden,
-        with_others_changes frame memory changed grows in_frame λ a is_own.
-          by_test (in_range (range pointer.address size) a)
-            (λ inside.
-              let place : (a - pointer.address < size)
-                  × (a ≡ pointer.address + (a - pointer.address)) =
-                grind_qf only inside in
-              let is_covered = ap (λ it. any (has_byte it) memory) place.1 ∙ covers _ place.0 in
-              absurd (grind_qf only (is_covered, hidden.ours a (inl is_own))))
-            (elsewhere a))
+        store_keeps_private setting shared pointer size size new memory is_word.0 stores in
+      (in_frame, grows,
+        λ a was_private.
+          let private = same_private a ∙ was_private in
+          (private,
+            by_test (in_range (range pointer.address size) a)
+              (λ inside.
+                let (low, same) = place a inside in
+                let is_covered = ap (λ it. any (has_byte it) memory) same ∙ covers _ low in
+                absurd (grind_qf only (is_covered, private)))
+              (elsewhere a)))
 
 pub has_word_size : (w : Width) → (8 % byte_count w ≡ 0) × ((0 < byte_count w) × (byte_count w ≤ 8))
 has_word_size Bits8 = (refl, omega)
@@ -378,14 +380,24 @@ mod _ {linked : Linked} {this : Activation linked} {goal : Goal (runner_of this.
               public_is_shared (Described this) before pointer
                 (stays_public (Described this) advances _ has_pointer.2) in
             let (is_aligned, is_low, spells) =
-              old_bytes frame well_formed pointer is_shared count (has_word_size w).1 old loaded in
+              old_bytes (Described this) well_formed pointer is_shared count (has_word_size w).1 old
+                frame.is_laid_out.in_frame.agree loaded in
             let word = load count pointer.address bytes in
-            let (advanced, hidden, new_frame) =
-              after_update frame well_formed pointer is_shared count (has_word_size w).1
-                (may_write o) new (new_word count s.register o word) changed is_stored
+            let (in_frame, advanced, keeps) =
+              after_update (Described this) well_formed pointer is_shared count (has_word_size w).1
+                (may_write o) new (new_word count s.register o word) changed
+                frame.is_laid_out.in_frame is_stored
                 (spells_new (Described this) before w s.register old word
                   (load-lt count pointer.address bytes) spells o (has_operands before advances)
                   (was_required _ is_number)) in
+            let reached = is_hidden frame.is_laid_out well_formed in
+            let hidden : IsHidden scope changed = record {
+              ours = λ a is_ours. (keeps a (reached.ours a is_ours)).0;
+              callers = λ a is_above is_theirs. (keeps a (reached.callers a is_above is_theirs)).0;
+            } in
+            let new_frame =
+              with_others_changes frame changed _ advanced in_frame
+                λ a is_own. (keeps a (reached.ours a (inl is_own))).1 in
             let t = record s { bytes = bytes } in
             let is_address : effective (above Rcx 0) t ≡ pointer.address =
               omega only (has_pointer.0, has_pointer.1) in

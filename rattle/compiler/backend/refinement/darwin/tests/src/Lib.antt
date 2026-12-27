@@ -7,13 +7,15 @@
 pub mod Starting
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode
-from RattleArm64.Memory use Arm64Memory, empty_arm64_memory, flush_unordered, plain_store, seen_by
+from RattleArm64.Memory use
+    Arm64Memory, acquire_load, empty_arm64_memory, flush_unordered, lse_rmw, plain_store, seen_by
 from RattleArm64.Step use
-    Registers, Step as A64Step, advance, exclusive_result, exec_instr, write_xzr
+    Registers, Step as A64Step, advance, exclusive_result, exec_instr, read_sp, read_xzr, write_xzr
 use RattleArm64.Syntax as A64
 from RattleArm64.Syntax use
-    a8, atomic_cas, atomic_rmw, branch_reg, hint, ldadd, load_store, load_store_pair,
-    load_store_simd, mov_wide, movz, nop, pair_pre, ret, store_exclusive, store_m, unsigned_off
+    a8, atomic_cas, atomic_rmw, atomic_size_bytes, branch_reg, hint, ldadd, load_store,
+    load_store_pair, load_store_simd, mov_wide, movz, nop, pair_pre, ret, store_exclusive, store_m,
+    unsigned_off
 from RattleArm64.Words use read_le, trunc, unpack_le, write_le
 from RattleArm64Tests use copy_code, copy_implemented, test_abi, test_setting
 from RattleBehavior.Behavior use
@@ -240,19 +242,33 @@ abbrev running_task : (task : DarwinTask) → Option ((r : Registers) × (task �
 running_task (ready r) = some (r, refl)
 running_task _ = none
 
+abbrev checked : (b : Bool) → Option (b ≡ true)
+checked true = some refl
+checked false = none
+
 mod _ (m : Arm64Memory) (r after : Registers) where
   abbrev ordinary_memory :
       (i : A64.Instr) → Option ((next : Arm64Memory) × MemStep m 0 i r after next)
   ordinary_memory (A64.load_store _ store_m _ _ _) = some (_, refl)
   ordinary_memory (A64.load_store_simd _ false _ _ _) = some (_, refl)
   ordinary_memory (A64.load_store_pair _ false _ _ _ _ _ _ _) = some (_, refl)
-  ordinary_memory (A64.load_acquire _ _ _) = none
+  ordinary_memory (A64.load_acquire sz rn _) = do
+    let addr = read_sp r rn
+    let size = atomic_size_bytes sz
+    (value, loaded) ← found (acquire_load m 0 addr size)
+    same ← checked (eqb value (read_le size (seen_by m 0) addr))
+    some (m, (loaded ∙ ap some (grind_qf only same), refl))
   ordinary_memory (A64.store_release _ _ _) = none
   ordinary_memory (A64.load_exclusive _ _ _ _) = none
   ordinary_memory (A64.store_exclusive _ _ _ _ _) = none
   ordinary_memory (A64.clrex _) = none
   ordinary_memory (A64.atomic_cas _ _ _ _ _ _) = none
-  ordinary_memory (A64.atomic_rmw _ _ _ _ _ _ _) = none
+  ordinary_memory (A64.atomic_rmw sz how acq rel rs rn _) = do
+    let addr = read_sp r rn
+    let size = atomic_size_bytes sz
+    ((value, next), updated) ← found (lse_rmw m 0 how acq rel addr size (read_xzr r rs))
+    same ← checked (eqb value (read_le size (seen_by m 0) addr))
+    some (next, updated ∙ ap (λ old. some (old, next)) (grind_qf only same))
   ordinary_memory (A64.dmb _) = none
   ordinary_memory (A64.trap _ _) = none
   ordinary_memory _ = some (m, refl)
@@ -301,10 +317,6 @@ mod _ (stop : DarwinProcess → Bool) where
       (last, rest) ← run_main n q
       some (last, step_then step rest)
   ]
-
-abbrev checked : (b : Bool) → Option (b ≡ true)
-checked true = some refl
-checked false = none
 
 abbrev returning : Registers → ℕ → Registers
 returning r result = record (write_xzr true 0 result r) { pc = trunc 64 (r.x 30) }
