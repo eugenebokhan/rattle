@@ -497,13 +497,13 @@ mod _ (p : DarwinProcess) where
   action (DarwinStep.call_pthread_query _ _ _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_pthread_exit _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_sched_yield _ _ _ live task bound _ _) = (live, at_binding task bound)
-  action (DarwinStep.call_ulock_wait_mismatch _ _ _ _ _ _ _ live task bound _ _ _) =
+  action (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ live task bound _ _ _ _) =
       (live, at_binding task bound)
-  action (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ live task bound _ _ _ _) =
+  action (DarwinStep.call_ulock_wait_sleep _ _ _ _ live task bound _ _ _ _ _) =
       (live, at_binding task bound)
-  action (DarwinStep.wake_ulock_woken _ _ _ _ _ _ _ live task _) =
+  action (DarwinStep.wake_ulock_woken _ _ _ _ _ live task _) =
       (live, (λ no. cc only (task, no), λ _ _ _ at _ _ _ _. absurd (cc only (at, task))))
-  action (DarwinStep.call_ulock_wake _ _ _ _ _ live task bound _ _ _) =
+  action (DarwinStep.call_ulock_wake _ _ _ _ _ _ live task bound _ _ _) =
       (live, at_binding task bound)
   action (DarwinStep.call_posix_request _ _ _ _ _ _ live task bound _ _ _ _) =
       (live, at_binding task bound)

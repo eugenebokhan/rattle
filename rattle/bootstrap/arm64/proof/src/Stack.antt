@@ -408,6 +408,7 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                               touched = meta.touched;
                               steps = meta.steps;
                               tables = meta.tables;
+                              instructions = omega only meta.instructions;
                             })
                             (sym ends)
                             (record {

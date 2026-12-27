@@ -160,6 +160,14 @@ mod _ (link : Loaded) where
       grind_qf only (at, size, in_image link id offset found, inside, stack_range)
   off_stack _ (_, _, _, inr on_stack) _ inside = grind_qf only (on_stack, inside, stack_range)
 
+  pub off_errno : (block : Block)
+      → Resident block
+      → (addr : ℕ) → has_address block addr ≡ true
+      → in_range (range l.errno_addr 4) addr ≡ false
+  off_errno _ (id, _, _, inl (offset, found, at, size)) _ inside =
+      grind_qf only (at, size, (in_image link id offset found).4, inside)
+  off_errno _ (_, _, _, inr on_stack) _ inside = grind_qf only (on_stack, inside, link.valid)
+
   pub all_real : (memory : Memory)
       → Each Resident memory
       → (id : ℕ) → id < length memory

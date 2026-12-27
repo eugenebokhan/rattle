@@ -217,6 +217,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                   touched = meta.touched;
                   steps = meta.steps;
                   tables = meta.tables;
+                  instructions = omega only meta.instructions;
                 })
                 (p ∙ sym (past-join _ _ pc ∙ past-join _ _ _ ∙ past-join _ _ _))
                 (record {

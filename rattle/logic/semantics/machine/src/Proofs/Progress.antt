@@ -93,7 +93,7 @@ pub assuming : {B : Type 0} (b : Bool) (next : Unit {0} → Result B)
 assuming true _ _ goes = goes
 assuming false _ never _ = absurd (false≢true never)
 
-required_goes : {A : Type 0} (found : Option A) → Goes (required found)
+pub required_goes : {A : Type 0} (found : Option A) → Goes (required found)
 required_goes (some _) = finishes
 required_goes none = record { is_possible = tt }
 

@@ -1137,20 +1137,20 @@ mod _ (launch : DarwinLaunch)
       absurd (cc only (exit_symbol eq_t rs))
   only_from_exit _ _ (DarwinStep.call_sched_yield _ _ _ _ eq_t rs _ _) =
       absurd (cc only (exit_symbol eq_t rs))
-  only_from_exit _ _ (DarwinStep.call_ulock_wait_mismatch _ _ _ _ _ _ _ _ eq_t rs iw _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ _ eq_t rs asked _ _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
-      absurd (false≢true
-        (subst (λ x. RattleDarwinProcess.Process.is_ulock_wait_sym x ≡ true) eq_s iw))
-  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ _ eq_t rs iw _ _ _) =
+      absurd
+        (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))
+  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ eq_t rs asked _ _ _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
-      absurd (false≢true
-        (subst (λ x. RattleDarwinProcess.Process.is_ulock_wait_sym x ≡ true) eq_s iw))
-  only_from_exit _ _ (DarwinStep.wake_ulock_woken tid _ _ _ _ _ _ _ eq_t _) =
+      absurd
+        (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))
+  only_from_exit _ _ (DarwinStep.wake_ulock_woken tid _ _ _ _ _ eq_t _) =
       absurd (cc only (main_task lp3 lr3 refl (λ _. grind_qf) eq_t λ h. cc only h).1)
-  only_from_exit _ _ (DarwinStep.call_ulock_wake _ _ _ _ _ _ eq_t rs iw _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wake _ _ _ _ _ _ _ eq_t rs asked _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
-      absurd (false≢true
-        (subst (λ x. RattleDarwinProcess.Process.is_ulock_wake_sym x ≡ true) eq_s iw))
+      absurd
+        (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wake_call x _ ≡ some _) eq_s asked))
   only_from_exit _ _ (DarwinStep.call_posix_request _ _ _ _ _ _ _ eq_t rs pk _ _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd (cc only (subst (λ x. RattleDarwinProcess.LibSystem.posix_key_of x ≡ some _) eq_s pk))

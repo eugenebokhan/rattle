@@ -21,6 +21,8 @@ pub mod MemoryMap
 pub mod Local
 pub mod StaticBytes
 pub mod Main
+pub mod Services
+pub mod Waiting
 pub mod Execution
 pub mod Decode
 pub mod Step

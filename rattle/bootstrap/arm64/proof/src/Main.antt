@@ -14,6 +14,7 @@ from RattleArm64.Step use MayRun, Registers, Step as ProcessorStep, fetch_word
 from RattleBehavior.Behavior use Shows, exited, has_returned
 from RattleBehavior.Proofs.Behavior use last_step
 from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe, StartsIn
+from RattleDarwinProcess.Dyld use PageProt
 from RattleDarwinProcess.Instructions use
     Covers, Protected, RunsInstruction, action, cpu_at, instruction_step, may_write_at
 from RattleDarwinProcess.MachO use darwin_page_size
@@ -30,6 +31,7 @@ from RattleFunction.Processor use Cpu, Rights
 from RattleFunction.Proofs.Compose use WholeSimulation, functions_compose
 from RattleFunction.Simulation use Executes, IsValid, State, plain_rights
 from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Syntax use u8
 from RattleLanguage.Value use Value
 from RattleMachine.Machine use
@@ -41,14 +43,15 @@ from RattleMiniArm64Proof.Bindings use visible
 from RattleMiniArm64Proof.Exit use Returned
 from RattleMiniArm64Proof.InitialMemory use Blocks, encode, launched, program
 from RattleMiniArm64Proof.Linker use Loaded, core, cpu, file, host, image, main_site, same_code
-from RattleMiniArm64Proof.MemoryMap use Mapped, covers, well_formed
+from RattleMiniArm64Proof.MemoryMap use
+    Mapped, covers, covers_with_errno, well_formed, without_errno
 from RattleMiniArm64Proof.RelocationLoop use at_regs, resume
 from RattleMiniArm64Proof.Relocations use
     EntersMain, Starts, at_main, call_main, first_world, main_thread
 from RattleMiniArm64Proof.Stack use can_enter
 from RattleMiniArm64Proof.Startup use
     Active, StackRoom, advances, continue_from, count_from, fetched_word, starting
-from RattleMiniArm64Proof.StaticBytes use Agreement, MainMemory
+from RattleMiniArm64Proof.StaticBytes use Agreement, MainMemory, image_off_errno
 from RattleMiniArm64Proof.Statics use place
 from RattleThreads.Proofs.Sharing.Start use initially_unowned
 from RattleThreads.Proofs.Steps.Mir use shows_exit_code
@@ -56,7 +59,7 @@ from RattleTrees.Node use ret
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use pure
 from native.Bool use of_all_below
-from std.Bool use false, ◌&&◌
+from std.Bool use Bool, false, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map
 from std.Option use none, none-ne-some, some
@@ -89,7 +92,7 @@ mod _ (link : Loaded) where
     pub sealed : (a n : ℕ)
         → (image link).bytes a ≡ some n
         → (p.mem.ram a ≡ n) × (p.perms a ≡ initial.perms a) × Unbuffered p.mem a
-    pub stack : (p.envs 0).stack ≡ (initial.envs 0).stack
+    pub env : p.envs 0 ≡ initial.envs 0
 
   mod _ {p : DarwinProcess} {tid : ThreadId} {before : Cpu Registers}
       (cur : Executing p tid before) where
@@ -100,13 +103,13 @@ mod _ (link : Loaded) where
         let s = cur.sealed a (initial.mem.ram a) (grind_qf only (link.valid, fits, inside)) in
         (s.0, s.1)
 
-    pub valid : (now : State (cpu link))
+    pub valid : {perms : ℕ → PageProt} (now : State (cpu link))
         → now.cpu ≡ before
-        → Mapped (host link).setting p.perms now.memory now.touched
+        → Mapped (host link).setting perms now.memory now.touched
         → IsValid (cpu link) (host link).setting now
-    valid now current mapped =
+    valid {perms} now current mapped =
         let view = ap (λ (c : Cpu Registers). c.bytes) current ∙ cur.view in
-        (well_formed (host link).setting p.perms mapped now.cpu.bytes
+        (well_formed (host link).setting perms mapped now.cpu.bytes
             (λ a. rw view (seen_byte p.mem tid cur.bounded a))
             λ a n here.
               let s = cur.sealed a n here in rw view (seen_unbuffered p.mem tid a s.2 ∙ s.0),
@@ -172,7 +175,7 @@ mod _ (link : Loaded) where
           sealed = λ a n here.
               let (old, perm, clean) = cur.sealed a n here in
               let (ram, still) = keep_image a n here clean in (ram ∙ old, perm, still);
-          stack = cur.stack;
+          env = cur.env;
         }
 
     pub after_instruction : {rights : Rights} {q : DarwinProcess}
@@ -210,9 +213,48 @@ mod _ (link : Loaded) where
         (rw next (keeps_code mem p.tasks before kept keep_image cur.task (cur.view ∙ sym same)),
           rw next, rw next, rw next)
 
+  -- The main thread's `errno`, which a failed call writes.
+  abbrev pub is_errno : ℕ → Bool
+  is_errno = in_range (range link.launch.errno_addr 4)
+
+  -- A libSystem call has returned. It may have written `errno`, and nothing else.
+  pub after_call : {p : DarwinProcess} {before : Cpu Registers} (after : Registers) (ram : ℕ → ℕ)
+      → Executing p 0 before
+      → p.mem.pending_stores 0 ≡ []
+      → ((a : ℕ) → is_errno a ≡ false → ram a ≡ p.mem.ram a)
+      → ((a : ℕ) → ram a < 256)
+      → Executing
+          (record p { tasks = set_task 0 (ready after) p.tasks; mem = record p.mem { ram = ram } })
+          0
+          (record { registers = after; bytes = ram })
+  after_call {p} after ram cur empty keeps bounded = record {
+    active = record {
+      alive = cur.active.alive;
+      bindings = cur.active.bindings;
+      fetch = λ r w first.
+          let fetched = cur.active.fetch r w first in
+          let byte : (i : ℕ) → i < 4 → ram (r.pc + i) ≡ p.mem.ram (r.pc + i) = λ i below.
+            let runs =
+              of_all_below 4
+                (λ j. (initial.perms (r.pc + j)).executable && (initial.perms (r.pc + j)).readable)
+                (grind_qf only first) i below in
+            keeps (r.pc + i) (grind_qf only (runs, link.valid)) in
+          grind_qf only (fetched, byte 0 omega, byte 1 omega, byte 2 omega, byte 3 omega);
+    };
+    task = refl;
+    view = rw empty refl;
+    wx = cur.wx;
+    clean = cur.clean;
+    bounded = bounded;
+    sealed = λ a n here.
+        let (same, perm, still) = cur.sealed a n here in
+        (keeps a (image_off_errno link a n here) ∙ same, perm, still);
+    env = cur.env;
+  }
+
   -- Draining in order gives one finite path. The step lemmas above
   -- also apply to other orders permitted by flush_unordered.
-  drain :
+  pub drain :
       (pending : List PendingStore) {p : DarwinProcess} {tid : ThreadId} {before : Cpu Registers}
       → Executing p tid before
       → p.mem.pending_stores tid ≡ pending
@@ -266,7 +308,7 @@ mod _ (link : Loaded) where
           current = cur.task;
           visible = slots cur 7 omega;
           drained = empty;
-          stack = cur.stack;
+          stack = ap (λ e. e.stack) cur.env;
         },
         trace, ledger)
 
@@ -309,7 +351,11 @@ mod _ (link : Loaded) where
       process = init_process (file link) link.launch
 
       pub entry_access : Covers process.perms (plain_rights (cpu link) (host link).setting start)
-      entry_access = covers (host link).setting process.perms (cpu link) start run.memory.mapped
+      entry_access =
+          let errno = link.launch.errno_addr in
+          covers_with_errno errno process.perms (plain_rights (cpu link) (host link).setting start)
+            (covers (host link).setting (without_errno errno process.perms) (cpu link) start
+              run.memory.mapped)
 
       abbrev pub at_call : DarwinProcess
       at_call = at_regs process run.entry.registers (at_main link)
@@ -327,7 +373,7 @@ mod _ (link : Loaded) where
             clean = λ _ _ _. refl;
             bounded = run.valid.0.has_bytes;
             sealed = λ a n present. (run.valid.0.has_image a n present, refl, λ _. refl);
-            stack = refl;
+            env = refl;
           }
 
       pub first_instruction :

@@ -17,14 +17,16 @@ from RattleDarwin.Rows use
 from RattleDarwin.SystemCalls use max_path_bytes, same_name, to_system_call
 from RattleDarwinProcess.Dyld use
     LibSysSym, PageProt, PthreadQuery, prot_none, stack_addr, stack_extent, sym_clock_gettime,
-    sym_close, sym_open, sym_posix_row, sym_read, sym_write, thread_self
+    sym_close, sym_open, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
+    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_posix_row, sym_read, sym_ulock_wait,
+    sym_ulock_wait2, sym_ulock_wake, sym_write, thread_self
 from RattleDarwinProcess.MachO use
     align_up_16k, darwin_page_size, has_prot, vm_prot_exec, vm_prot_read, vm_prot_write
 from RattleDenotation.Platform use Buffer, Event, Exchange, OpenCall, map_refused, spawn_refused
 from RattleFunction.Processor use Rights
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
-from RattleLanguage.Options use all, any, only_if, traverse, ◌>>=◌
+from RattleLanguage.Options use all, any, is_some, only_if, traverse, ◌>>=◌
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Value use Value, byte, no_provenance, uninit
 from RattleMachine.World use sent_numbers
@@ -41,6 +43,12 @@ from std.Path use ◌≡◌
 abbrev pub map_failed : ℕ
 map_failed = 2 ^ 64 - 1
 
+abbrev pub enoent : ℕ
+enoent = 2
+
+abbrev pub eintr : ℕ
+eintr = 4
+
 abbrev pub eperm : ℕ
 eperm = 1
 
@@ -49,6 +57,9 @@ enomem = 12
 
 abbrev pub eacces : ℕ
 eacces = 13
+
+abbrev pub efault : ℕ
+efault = 14
 
 abbrev pub einval : ℕ
 einval = 22
@@ -79,6 +90,9 @@ map_anon = 0x1000
 
 abbrev pub ul_compare_and_wait : ℕ
 ul_compare_and_wait = 1
+
+abbrev pub os_clock_mach_absolute_time : ℕ
+os_clock_mach_absolute_time = 32
 
 abbrev pub ulf_wake_all : ℕ
 ulf_wake_all = 0x100
@@ -279,36 +293,107 @@ pub record SchedYieldEffect (before after : Registers) : Type 0 where
   pub abi : preserves_aapcs64 before after ≡ true
   pub returns_zero : after.x 0 ≡ 0
 
--- Ulock and os_sync waits on a 32-bit word, including timed waits.
-pub data UlockWaitOutcome (addr expected : ℕ) (has_timeout : Bool) (before after : Registers)
+-- A wait on a 32-bit word, as its caller asked for it.
+pub record WaitCall : Type 0 where
+  pub address : ℕ
+  pub expected : ℕ
+  pub timeout : Option ℕ
+
+abbrev os_sync_wait : Registers → Bool → Option ℕ → Option WaitCall
+os_sync_wait r known_clock timeout =
+    only_if (eqb (r.x 2) 4 && eqb (trunc 32 (r.x 3)) 0 && known_clock)
+      (record { address = r.x 0; expected = r.x 1; timeout = timeout })
+
+abbrev ulock_wait : Registers → (timeout : ℕ) → Option WaitCall
+ulock_wait r timeout = only_if (eqb (trunc 32 (r.x 0)) ul_compare_and_wait) (record {
+  address = r.x 1;
+  expected = r.x 2;
+  timeout = cond (eqb timeout 0) none (some timeout);
+})
+
+abbrev has_mach_clock : Registers → Bool
+has_mach_clock r = eqb (trunc 32 (r.x 4)) os_clock_mach_absolute_time
+
+-- Only the forms that wait on a private 32-bit word are modeled.
+abbrev pub wait_call : LibSysSym → Registers → Option WaitCall
+wait_call sym_ulock_wait r = ulock_wait r (trunc 32 (r.x 3))
+wait_call sym_ulock_wait2 r = ulock_wait r (r.x 3)
+wait_call sym_os_sync_wait r = os_sync_wait r true none
+wait_call sym_os_sync_wait_deadline r = os_sync_wait r (has_mach_clock r) (some (r.x 5))
+wait_call sym_os_sync_wait_timeout r = os_sync_wait r (has_mach_clock r) (some (r.x 5))
+wait_call _ _ = none
+
+abbrev os_sync_wake : Registers → Option ℕ
+os_sync_wake r = only_if (eqb (r.x 1) 4 && eqb (trunc 32 (r.x 2)) 0) (r.x 0)
+
+-- The address whose waiters a call wakes.
+abbrev pub wake_call : LibSysSym → Registers → Option ℕ
+wake_call sym_ulock_wake r =
+    let operation = trunc 32 (r.x 0) in
+    only_if
+      (eqb operation ul_compare_and_wait || eqb operation (ul_compare_and_wait + ulf_wake_all))
+      (r.x 1)
+wake_call sym_os_sync_wake_any r = os_sync_wake r
+wake_call sym_os_sync_wake_all r = os_sync_wake r
+wake_call _ _ = none
+
+-- A timeout of zero is refused before the word is read.
+abbrev pub may_wait : WaitCall → Bool
+may_wait it = elim it.timeout [ some ns ↦ not (eqb ns 0) | none ↦ true ]
+
+abbrev pub wait_errors : (slept : Bool) → WaitCall → List ℕ
+wait_errors slept it =
+    cond (may_wait it)
+      ([ eintr, efault, enomem ] ++ cond (slept && is_some it.timeout) [ etimedout ] []) [ einval ]
+
+-- These calls return a C `int`, so the upper half of X0 is unspecified.
+abbrev pub int_failed : ℕ
+int_failed = 2 ^ 32 - 1
+
+-- How a wait returns, either at once or after it has slept. Success counts the remaining waiters.
+pub data UlockWaitOutcome (it : WaitCall) (slept : Bool) (before after : Registers)
     (ram_before ram_after : ℕ → ℕ) (errno_addr : ℕ) : Type 0 where
   ulock_mismatch :
-      (addr % 4 ≡ 0)
-      → ¬ (read_le 4 ram_before addr ≡ trunc 32 expected)
+      (slept ≡ false)
+      → (may_wait it ≡ true)
+      → ¬ (read_le 4 ram_before it.address ≡ trunc 32 it.expected)
       → (preserves_aapcs64 before after ≡ true)
-      → (after.x 0 ≡ 0)
+      → (trunc 32 (after.x 0) < 2 ^ 31)
       → (ram_after ≡ ram_before)
-      → UlockWaitOutcome addr expected has_timeout before after ram_before ram_after errno_addr
+      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
   ulock_woken :
-      (addr % 4 ≡ 0)
-      → (read_le 4 ram_before addr ≡ trunc 32 expected)
+      (slept ≡ true)
       → (preserves_aapcs64 before after ≡ true)
-      → (after.x 0 ≡ 0)
+      → (trunc 32 (after.x 0) < 2 ^ 31)
       → (ram_after ≡ ram_before)
-      → UlockWaitOutcome addr expected has_timeout before after ram_before ram_after errno_addr
-  ulock_timed_out :
-      (addr % 4 ≡ 0)
-      → (has_timeout ≡ true)
+      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
+  ulock_failed : (error : ℕ)
+      → (any (eqb error) (wait_errors slept it) ≡ true)
       → (preserves_aapcs64 before after ≡ true)
-      → (after.x 0 ≡ map_failed)
-      → (ram_after ≡ write_errno errno_addr etimedout ram_before)
-      → UlockWaitOutcome addr expected has_timeout before after ram_before ram_after errno_addr
+      → (trunc 32 (after.x 0) ≡ int_failed)
+      → (ram_after ≡ write_errno errno_addr error ram_before)
+      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
+
+-- A wake that finds nobody fails with `ENOENT`, which can also happen just before a thread goes to
+-- sleep. Nobody can wait at a null or misaligned address, and the kernel may refuse it.
+abbrev pub wake_errors : (address : ℕ) → List ℕ
+wake_errors address = enoent ∷ cond (eqb address 0 || not (eqb (address % 4) 0)) [ einval ] []
 
 -- `___ulock_wake`, `_os_sync_wake_by_address_any`, and `_os_sync_wake_by_address_all`.
-pub record UlockWakeEffect (addr : ℕ) (before after : Registers) : Type 0 where
-  pub aligned : addr % 4 ≡ 0
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub returns_zero : after.x 0 ≡ 0
+pub data UlockWakeOutcome (address : ℕ) (before after : Registers) (ram_before ram_after : ℕ → ℕ)
+    (errno_addr : ℕ) : Type 0 where
+  ulock_woke :
+      (address % 4 ≡ 0)
+      → (preserves_aapcs64 before after ≡ true)
+      → (trunc 32 (after.x 0) ≡ 0)
+      → (ram_after ≡ ram_before)
+      → UlockWakeOutcome address before after ram_before ram_after errno_addr
+  ulock_not_woken : (error : ℕ)
+      → (any (eqb error) (wake_errors address) ≡ true)
+      → (preserves_aapcs64 before after ≡ true)
+      → (trunc 32 (after.x 0) ≡ int_failed)
+      → (ram_after ≡ write_errno errno_addr error ram_before)
+      → UlockWakeOutcome address before after ram_before ram_after errno_addr
 
 -- `__exit(code)` and returning from `_main` via `sym_main_return_exit`.
 pub record ExitCallEffect (before : Registers) (code : ℕ) : Type 0 where

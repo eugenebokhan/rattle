@@ -5,13 +5,15 @@
 -- A stack block in the shadow address space needs no Darwin mapping.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleDarwinProcess.Dyld use PageProt
+from RattleArm64.Step use all_read, all_write
+from RattleDarwinProcess.Dyld use PageProt, prot_none
 from RattleDarwinProcess.Instructions use Covers, may_write_at
 from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use rights_of_perms
 from RattleFunction.Agreement use
     IsWellFormed, block_is, has_byte, is_outside_mir, is_own, is_real, is_visible, lies_on, shadow
 from RattleFunction.Operations use IsLocal, MayFollow, is_readable, is_writable, touched_after
-from RattleFunction.Processor use Processor, Setting, in_cache
+from RattleFunction.Processor use Processor, Rights, Setting, in_cache
 from RattleFunction.Proofs.Blocks use any_found, by_test, free_kills
 from RattleFunction.Proofs.Moves use mapped_done
 from RattleFunction.Simulation use State, plain_rights
@@ -37,7 +39,7 @@ from RattleThreads.Proofs.Sharing.Blocks use
 from RattleThreads.Proofs.Sharing.Lookup use access_cases, access_is, spans_has
 from native.Bool use all_below_of_forall, eqb, of_all_below
 from native.List use get_elem?, length, set
-from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
@@ -52,6 +54,39 @@ Writes setting perms touched =
     → a < 2 ^ 47
     → any (λ (it : Access). it.writes && in_range it.location.addresses a) touched ≡ true
     → ((perms a).writable ≡ true) × (is_outside_mir setting a ≡ false)
+
+-- The kernel writes `errno`, so MIR's memory may not use its cell.
+abbrev pub without_errno : (errno : ℕ) → (ℕ → PageProt) → ℕ → PageProt
+without_errno errno perms a = cond (in_range (range errno 4) a) prot_none (perms a)
+
+pub outside_errno : (errno : ℕ) (perms : ℕ → PageProt) (a : ℕ)
+    → in_range (range errno 4) a ≡ false
+    → without_errno errno perms a ≡ perms a
+outside_errno _ _ _ outside = rw outside refl
+
+pub covers_with_errno : (errno : ℕ) (perms : ℕ → PageProt) (rights : Rights)
+    → Covers (without_errno errno perms) rights
+    → Covers perms rights
+covers_with_errno errno perms rights narrow a n =
+    let part = without_errno errno perms in
+    let may_read : all_read (rights_of_perms part) a n ≡ true
+        → all_read (rights_of_perms perms) a n ≡ true =
+      λ all.
+        all_below_of_forall n (λ i. (perms (a + i)).readable)
+          λ i inside.
+            let one = of_all_below n (λ j. (part (a + j)).readable) all i inside in
+            grind_qf only one in
+    let may_write : all_write (rights_of_perms part) a n ≡ true
+        → all_write (rights_of_perms perms) a n ≡ true =
+      λ all.
+        all_below_of_forall n (λ i. (perms (a + i)).writable)
+          λ i inside.
+            let one = of_all_below n (λ j. (part (a + j)).writable) all i inside in
+            grind_qf only one in
+    (λ ok. may_read ((narrow a n).0 ok), λ ok. may_write ((narrow a n).1 ok),
+      λ ok.
+        let both = (narrow a n).2 ok in
+        rw (may_read (grind_qf only both), may_write (grind_qf only both)) refl)
 
 mod _ (setting : Setting) (perms : ℕ → PageProt) where
   pub record Pages : Type 0 where
@@ -85,7 +120,8 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
     pub writes : Writes setting perms touched
 
   mod _ {memory : Memory} {touched : List Access} (mapped : Mapped memory touched) where
-    real_byte : (a : ℕ) → any (has_byte a) memory ≡ true → InSpace a × ((perms a).readable ≡ true)
+    pub real_byte :
+        (a : ℕ) → any (has_byte a) memory ≡ true → InSpace a × ((perms a).readable ≡ true)
     real_byte a present =
         let (id, here) = which_has memory a present in
         let (within, readable, _) = (mapped.blocks id).access a here in (within, readable)

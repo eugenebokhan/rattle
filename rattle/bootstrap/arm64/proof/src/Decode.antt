@@ -221,6 +221,14 @@ rt_ubfm64 immr imms rn rd w eq =
     let h : (immr < 64) × (imms < 64) × (rn < 32) × (rd < 32) = grind_qf only ok in
     (omega only (val, h), grind_qf only (val, h) steps 12800000)
 
+pub rt_ubfm32 : (immr imms rn rd w : ℕ)
+    → encode (bitfield false ubfm immr imms rn rd) ≡ some w
+    → (w < 2 ^ 32) × (decode w ≡ some (bitfield false ubfm immr imms rn rd))
+rt_ubfm32 immr imms rn rd w eq =
+    let (ok, val) = only_if_some _ _ w eq in
+    let h : (immr < 32) × (imms < 32) × (rn < 32) × (rd < 32) = grind_qf only ok in
+    (omega only (val, h), grind_qf only (val, h) steps 12800000)
+
 pub rt_sbfm64 : (immr imms rn rd w : ℕ)
     → encode (bitfield true sbfm immr imms rn rd) ≡ some w
     → (w < 2 ^ 32) × (decode w ≡ some (bitfield true sbfm immr imms rn rd))

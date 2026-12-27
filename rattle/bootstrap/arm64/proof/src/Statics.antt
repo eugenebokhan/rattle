@@ -228,6 +228,8 @@ mod _ (link : Loaded) where
         × ((base link + offset) % align_of payload ≡ 0)
         × ((base link + offset + size_of payload ≤ (host link).setting.stack.start)
             ⊎ (link.launch.stack_top ≤ base link + offset))
+        × ((base link + offset + size_of payload ≤ link.launch.errno_addr)
+            ⊎ (link.launch.errno_addr + 4 ≤ base link + offset))
   in_image id offset there =
       let laid =
         entry link.source link.ids hints link.dest (checked link) (static_item id) offset there in
@@ -240,6 +242,9 @@ mod _ (link : Loaded) where
               ⊎ (link.launch.stack_top ≤ base link))
           × (base link % darwin_page_size ≡ 0) =
         grind_qf only link.valid in
+      let errno : (base link + limit ≤ link.launch.errno_addr)
+          ⊎ (link.launch.errno_addr + 4 ≤ base link) =
+        grind_qf only link.valid in
       let upper : start_of hints.sizes laid.section + size_in hints laid.section ≤ limit =
         grind_qf only in
       (omega only bounds, omega only (bounds, laid.is_within, upper),
@@ -247,4 +252,4 @@ mod _ (link : Loaded) where
           (aligned_for_less (base link) align darwin_page_size (positive, divides) (omega, refl)
             small bounds.3)
           aligned,
-        omega only (bounds, laid.is_within, upper))
+        omega only (bounds, laid.is_within, upper), omega only (errno, laid.is_within, upper))

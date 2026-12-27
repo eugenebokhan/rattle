@@ -34,14 +34,14 @@ from RattleDarwinProcess.Dyld use
     dyld_load_preserves_wx, imports_resolve, is_valid_slide, is_wx_prot, load_macho, load_segments,
     main_registers, outside_bindings, outside_got, prot_none, prot_ro, prot_rw, prot_rx, slid_range,
     sym_abort, sym_error, sym_exit, sym_main_return_exit, sym_mmap, sym_mprotect, sym_munmap,
-    sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout, sym_os_sync_wake_all,
-    sym_os_sync_wake_any, sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit,
-    sym_sched_yield, sym_tlv_bootstrap, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake
+    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_sched_yield,
+    sym_tlv_bootstrap
 from RattleDarwinProcess.LibSystem use
     AbortCallEffect, ErrorCallEffect, ExitCallEffect, MmapOutcome, MprotectOutcome, MunmapEffect,
     PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
-    PthreadQueryEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeEffect,
-    can_call_libsystem, posix_key_of, prepare_call, valid_call_stack
+    PthreadQueryEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
+    WaitCall, can_call_libsystem, may_wait, posix_key_of, prepare_call, valid_call_stack, wait_call,
+    wake_call
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -156,7 +156,7 @@ is_valid_launch dest f launch =
 
 pub data DarwinTask : Type 0 where
   ready : Registers → DarwinTask
-  blocked_ulock : (addr expected : ℕ) (has_timeout : Bool) (regs : Registers) → DarwinTask
+  blocked_ulock : WaitCall → (regs : Registers) → DarwinTask
   awaiting_posix :
       (spec : DarwinRow) (pending : OpenCall) (errno_addr : ℕ) (regs : Registers) → DarwinTask
   absent : DarwinTask
@@ -515,30 +515,10 @@ mod _ (mem : Arm64Memory) (tid : ThreadId) where
   MemStep (trap _ _) _ _ _ = ⊥
   MemStep _ _ _ next = next ≡ mem
 
-abbrev pub is_ulock_wait_sym : LibSysSym → Bool
-is_ulock_wait_sym sym_ulock_wait = true
-is_ulock_wait_sym sym_ulock_wait2 = true
-is_ulock_wait_sym sym_os_sync_wait = true
-is_ulock_wait_sym sym_os_sync_wait_deadline = true
-is_ulock_wait_sym sym_os_sync_wait_timeout = true
-is_ulock_wait_sym _ = false
-
-abbrev pub is_ulock_wake_sym : LibSysSym → Bool
-is_ulock_wake_sym sym_ulock_wake = true
-is_ulock_wake_sym sym_os_sync_wake_any = true
-is_ulock_wake_sym sym_os_sync_wake_all = true
-is_ulock_wake_sym _ = false
-
 abbrev pub is_exit_sym : LibSysSym → Bool
 is_exit_sym sym_main_return_exit = true
 is_exit_sym sym_exit = true
 is_exit_sym _ = false
-
-abbrev pub is_ulock_wait_has_timeout : LibSysSym → Bool
-is_ulock_wait_has_timeout sym_ulock_wait2 = true
-is_ulock_wait_has_timeout sym_os_sync_wait_deadline = true
-is_ulock_wait_has_timeout sym_os_sync_wait_timeout = true
-is_ulock_wait_has_timeout _ = false
 
 -- ## Single-step transition relation
 
@@ -727,57 +707,53 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
       → SchedYieldEffect before after
       → DarwinStep p (advancing tid) (record p { tasks = set_task tid (ready after) p.tasks })
-  -- `___ulock_wait*` and `_os_sync_wait*`: mismatch returns immediately, match sleeps.
-  call_ulock_wait_mismatch :
-      (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (addr expected : ℕ)
+  -- `___ulock_wait*` and `_os_sync_wait*` compare the word in memory and either return or sleep.
+  call_ulock_wait_returns :
+      (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (it : WaitCall)
       (next_ram : ℕ → ℕ)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
-      → is_ulock_wait_sym sym ≡ true
+      → wait_call sym before ≡ some it
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → UlockWaitOutcome addr expected
-          (is_ulock_wait_has_timeout sym)
-          before after p.mem.ram next_ram
-          (p.envs tid).errno_addr
+      → it.address % 4 ≡ 0
+      → UlockWaitOutcome it false before after p.mem.ram next_ram (p.envs tid).errno_addr
       → DarwinStep p (advancing tid) (record p {
         tasks = set_task tid (ready after) p.tasks;
         mem = record p.mem { ram = next_ram };
       })
-  call_ulock_wait_sleep :
-      (tid : ThreadId) (sym : LibSysSym) (before : Registers) (addr expected : ℕ)
+  call_ulock_wait_sleep : (tid : ThreadId) (sym : LibSysSym) (before : Registers) (it : WaitCall)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
-      → is_ulock_wait_sym sym ≡ true
+      → wait_call sym before ≡ some it
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → addr % 4 ≡ 0
-      → read_le 4 p.mem.ram addr ≡ trunc 32 expected
-      → DarwinStep p (advancing tid) (record p {
-        tasks =
-            set_task tid
-              (blocked_ulock addr expected (is_ulock_wait_has_timeout sym) before)
-              p.tasks;
-      })
-  wake_ulock_woken :
-      (tid : ThreadId) (addr expected : ℕ) (has_timeout : Bool) (before after : Registers)
-      (next_ram : ℕ → ℕ)
+      → it.address % 4 ≡ 0
+      → may_wait it ≡ true
+      → read_le 4 p.mem.ram it.address ≡ trunc 32 it.expected
+      → DarwinStep p
+          (advancing tid)
+          (record p { tasks = set_task tid (blocked_ulock it before) p.tasks })
+  wake_ulock_woken : (tid : ThreadId) (it : WaitCall) (before after : Registers) (next_ram : ℕ → ℕ)
       → p.ended ≡ none
-      → p.tasks tid ≡ blocked_ulock addr expected has_timeout before
-      → UlockWaitOutcome addr expected has_timeout before after p.mem.ram next_ram
-          (p.envs tid).errno_addr
+      → p.tasks tid ≡ blocked_ulock it before
+      → UlockWaitOutcome it true before after p.mem.ram next_ram (p.envs tid).errno_addr
       → DarwinStep p (advancing tid) (record p {
         tasks = set_task tid (ready after) p.tasks;
         mem = record p.mem { ram = next_ram };
       })
-  call_ulock_wake : (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (addr : ℕ)
+  call_ulock_wake :
+      (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (address : ℕ) (next_ram : ℕ → ℕ)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
-      → is_ulock_wake_sym sym ≡ true
+      → wake_call sym before ≡ some address
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → UlockWakeEffect addr before after
-      → DarwinStep p (advancing tid) (record p { tasks = set_task tid (ready after) p.tasks })
+      → UlockWakeOutcome address before after p.mem.ram next_ram (p.envs tid).errno_addr
+      → DarwinStep p (advancing tid) (record p {
+        tasks = set_task tid (ready after) p.tasks;
+        mem = record p.mem { ram = next_ram };
+      })
   -- The request snapshots the caller's bytes. Keep the same output buffers
   -- until the reply even if a different thread runs in between.
   call_posix_request :
@@ -861,7 +837,7 @@ is_tid_flush _ _ = false
 
 abbrev pub is_task_stuck : DarwinTask → Bool
 is_task_stuck absent = true
-is_task_stuck (blocked_ulock _ _ false _) = true
+is_task_stuck (blocked_ulock it _) = not (is_some it.timeout)
 is_task_stuck _ = false
 
 abbrev pub may_stay_darwin : HangingCalls → DarwinTask → Bool
@@ -1004,10 +980,10 @@ step_preserves_wx (call_pthread_detach _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_query _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_exit _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_sched_yield _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wait_mismatch _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_exit _ _ _ _ _ _ _ _ _ _) wx = wx
@@ -1048,10 +1024,10 @@ step_keeps_unkilled (call_pthread_detach _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_query _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_exit _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_sched_yield _ _ _ e _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wait_mismatch _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ _ e _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wake _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wait_returns _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ e _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_request _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_exit _ _ _ _ e _ _ _ _ _) _ never = absurd (cc only never)

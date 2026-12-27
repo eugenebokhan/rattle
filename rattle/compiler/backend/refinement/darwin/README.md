@@ -97,7 +97,11 @@ The example keeps an eight-argument sum live across a nested call that reuses a 
 
 [Inline atomics](../../../../bootstrap/arm64/proof/src/Atomics.antt) cover atomic loads, stores, swaps, compare-exchanges, wrapping `fetch` adds and subtracts, and fences. MIR's step and the instruction happen together once the thread's stores drain: `LDAR`, or an `LDADDAL`, `SWPAL` or `CASAL` that updates memory in one step. The other threads can run before and after it, so the proof keeps only what their steps preserve. A fence is `DMB ISH`. Stage 0 has no code for any other `fetch`.
 
-At the linked panic and overflow handlers, a live thread takes the corresponding Darwin trap step if the code, execute permission and trampoline bindings are preserved. Calls through `by_routine` still assume their runtime contracts. The current runtime declines thread creation and returns a null pointer for remapping. Both failures are allowed.
+At the linked panic and overflow handlers, a live thread takes the corresponding Darwin trap step if the code, execute permission and trampoline bindings are preserved. Calls through `by_routine` assume their runtime contracts. The current runtime declines thread creation and returns a null pointer for remapping. Both failures are allowed.
+
+[`from_entry`](../../../../bootstrap/arm64/proof/src/Execution.antt) follows the main thread from `main` and matches each step with MIR. It runs local memory operations and the linked bodies of thread creation, remapping, wait and wake, so these four need no assumed contract there. It stops at page mapping and unmapping, named system calls, atomics and thread-local lookups. [`Waiting`](../../../../bootstrap/arm64/proof/src/Waiting.antt) covers the wait and wake code up to the libSystem call and back.
+
+The proof constructs one run that the model allows. In that run each wake finds nobody and fails with `ENOENT`. Each wait returns at once with `EINTR`, or with `EINVAL` if its timeout is zero. MIR matches this with a mismatch or a spurious wake. A wait never blocks in this run, though the model allows it to. The kernel’s write to `errno` leaves MIR’s memory unchanged because no block overlaps that cell.
 
 On a defined return, [`return_runs`](../../../../bootstrap/arm64/proof/src/Returning.antt) puts the value in X0 or the caller’s buffer, restores the saved registers and stack pointer, and resumes at the caller’s return address. Check these results with `antt check --no-cache bootstrap/arm64/proof/src` from `rattle/`.
 
@@ -107,8 +111,10 @@ On a defined return, [`return_runs`](../../../../bootstrap/arm64/proof/src/Retur
 
 The POSIX call model reconstructs arguments from registers and the variadic stack slot, then uses the [Darwin call table](../../../../logic/darwin/calls/src/Rows.antt) to read the outgoing buffers. It saves the output destinations until the reply. A successful reply can overwrite only the returned prefixes of writable buffers. An error updates the thread's four-byte `errno` cell. These writes invalidate overlapping exclusive monitors.
 
+A wait on a private 32-bit word returns at once if the word differs, fails, or sleeps until it is woken, interrupted or timed out. A timeout of zero is refused. A wake fails with `ENOENT` if nobody waits, and may fail with `EINVAL` at a null or misaligned address. The model overapproximates in two places. A sleeping thread may return as woken without a matching wake, and a wait does not check that its address is readable.
+
 ## Open obligations
 
-- The instruction proof still needs to be composed with MIR memory operations and runtime calls throughout `main`. A full process proof must establish the permissions for each access, preserve the execution invariant across other threads’ steps and show fair progress. Stage 0 also needs proofs for thread/sync steps and statements outside `supports_body`.
+- The main-thread proof still needs page mapping and unmapping, named system calls, atomics and thread-local lookups. `bounded_execution`, which gives a complete run, still requires a program without atomics, thread-local lookups or runtime calls, including the four proved ones. A full process proof must also cover every run that the model allows, preserve the execution invariant across other threads’ steps and show fair progress. Statements outside `supports_body` have no proof.
 - The executable checker recognizes the linker's command order. It does not authenticate signatures or model the OS loader in full. The process model treats `__LINKEDIT` as loader metadata. The object-file model still takes its section and export records as inputs.
 - The model cannot yet describe vectored I/O, `kevent`, or buffers whose sizes must be read through pointers. Those requests cannot step. Descriptor lifetimes, signal handling and child-thread startup still need a model.

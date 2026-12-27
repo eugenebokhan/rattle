@@ -227,6 +227,7 @@ pub record SameMeta {abi : Abi} (now later : State (arm64 abi)) : Type 0 where
   pub touched : later.touched ≡ now.touched
   pub steps : later.steps ≡ now.steps
   pub tables : later.tables ≡ now.tables
+  pub instructions : now.instructions ≤ later.instructions
 
 pub same_meta_refl : {abi : Abi} {now : State (arm64 abi)} → SameMeta now now
 same_meta_refl = record {
@@ -236,6 +237,7 @@ same_meta_refl = record {
   touched = refl;
   steps = refl;
   tables = refl;
+  instructions = omega;
 }
 
 pub same_meta_trans :
@@ -247,6 +249,7 @@ same_meta_trans ab bc = record {
   touched = bc.touched ∙ ab.touched;
   steps = bc.steps ∙ ab.steps;
   tables = bc.tables ∙ ab.tables;
+  instructions = omega only (ab.instructions, bc.instructions);
 }
 
 pub plain_rights_same : {abi : Abi} {setting : Setting} {now later : State (arm64 abi)}
@@ -347,7 +350,7 @@ checked_opcode instr decoded placed round_trip =
     let exact : w % 2 ^ 32 ≡ w = omega only small in (w, rw exact at fetched, back)
 
 mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} where
-  same_meta_after : {now : State (arm64 abi)} {after : Cpu Registers}
+  pub same_meta_after : {now : State (arm64 abi)} {after : Cpu Registers}
       → SameMeta now (after_instruction (arm64 abi) setting now after)
   same_meta_after = record {
     thread = refl;
@@ -356,6 +359,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
     touched = refl;
     steps = refl;
     tables = refl;
+    instructions = omega;
   }
 
   abbrev pub Runs : Code → (from : ℕ) → State (arm64 abi) → (Cpu Registers → Type 0) → Type 0
@@ -622,13 +626,14 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let cpu = λ (r : Registers). record now.cpu { registers = r } in
       let at = λ (r : Registers) (count : ℕ). record now { cpu = cpu r; instructions = count } in
       constant_steps setting.image rd val from now.cpu.registers rd_lt placed at_pc
-        (λ r. (count : ℕ) → Reaches (arm64 abi) setting Goal (at r count))
-        (λ op hw value address r s code decoded does here then count.
+        (λ r.
+          (count : ℕ) → now.instructions ≤ count → Reaches (arm64 abi) setting Goal (at r count))
+        (λ op hw value address r s code decoded does here then count grown.
           let instr = mov_wide true op hw value rd in
           step_det instr instr address (at r count) (cpu s) code decoded (λ _ never. never)
             (does (plain_rights (arm64 abi) setting (at r count)) now.cpu.bytes) here
-            (then (suc count)))
-        (λ count.
+            (then (suc count) (omega only grown)))
+        (λ count grown.
           next _
             (record {
               thread = refl;
@@ -637,9 +642,10 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               touched = refl;
               steps = refl;
               tables = refl;
+              instructions = grown;
             })
             (omega only (size_of_mov64_fixed rd val placed.placed.is_valid)) (refl, refl))
-        now.instructions
+        now.instructions omega
 
   pub mov64_runs : (rd val from : ℕ) (now : State (arm64 abi))
       → rd < 31

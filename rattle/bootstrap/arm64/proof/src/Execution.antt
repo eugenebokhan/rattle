@@ -4,58 +4,151 @@
 -- Follow the main thread through the function proof. MIR memory
 -- operations run ahead of the instructions that implement them.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
-from RattleArm64.Step use Registers
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.types use symbol-Runtime as Runtime
+from Rattle.x64_refinement.specs.Lemmas.Values use
+    Represents, holds_of_represents, represents_of_holds
+from RattleArm64.Step use Registers, write_xzr
+from RattleArm64.Words use trunc, write_le_lt_256, write_le_outside
 from RattleBehavior.Behavior use Shows, exited, has_aborted, overflowed, status_for
 from RattleBehavior.Proofs.Behavior use count_last, last_step, schedule_count
 from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe
+from RattleDarwinProcess.Dyld use LibSysSym, PageProt
+from RattleDarwinProcess.LibSystem use
+    can_call_libsystem, eintr, einval, enoent, int_failed, may_wait, preserves_aapcs64,
+    ulock_failed, ulock_not_woken, wait_call, wait_errors, wake_call, write_errno
 from RattleDarwinProcess.Process use
-    DarwinProcess, DarwinStep, Reachable, advancing, init_process, reachable_unkilled_when_alive,
-    snapshot, stays, step_then
-from RattleDenotation.Operations use Builtin, BuiltinAnswer, abort, on_memory
-from RattleDenotation.Platform use Event, calls_in
+    DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process,
+    reachable_unkilled_when_alive, set_task, snapshot, stays, step_then
+use RattleDenotation.Operations
+from RattleDenotation.Operations use Builtin, BuiltinAnswer, abort, on_memory, on_world
+from RattleDenotation.Platform use Event, calls_in, spawn_refused
+from RattleFunction.Agreement use IsPublic, has_byte
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, IsExit
 from RattleFunction.Operations use
     Finds, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin, perform_local,
-    resumed, touched_after
-from RattleFunction.Processor use Access, Cpu, Routine, Setting, reads, updates, writes
+    remaps, resumed, routine_result, spawns, touched_after, waits, wakes
+from RattleFunction.Processor use
+    Access, Cpu, Routine, Setting, reads, remap_pages, spawn, updates, wait, wake, writes
+from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use
-    InSync, IsCall, Reaches, State, Synchronizes, aborts, after_instruction, after_step, arrives,
-    assumes, by_atomic, by_cache, by_finding, by_instruction, by_memory, by_routine, by_step,
-    faults, is_cache_word, panics, plain_rights, synchronizes, the_cache
+    InSync, IsCall, IsReturn, Reaches, State, Synchronizes, aborts, after_instruction, after_step,
+    arrives, assumes, by_atomic, by_cache, by_finding, by_instruction, by_memory, by_routine,
+    by_step, faults, is_cache_word, panics, plain_rights, synchronizes, the_cache
 from RattleInstances.Proofs.ToMir use thread_step
+from RattleLanguage.Bytes use read_number
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
-from RattleLanguage.Syntax use AbortKind, stack_overflow, table_overflow, user_abort
-from RattleLanguage.Value use Pointer, Value
+from RattleLanguage.Options use any
+from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, user_abort
+from RattleLanguage.Target use Target
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Pointer, Value, ptr, unit
 use RattleMachine.History
+from RattleMachine.History use after_wake, join
 from RattleMachine.Machine use
-    Outcome, Step, StepBy, Steps, aborted, ending, exhausts, faulted, first_step, halted, halts,
-    is_asleep, moves, no_steps, returned, running, schedules
+    Outcome, Step, StepBy, Steps, aborted, awaken, ending, exhausts, faulted, first_step, halted,
+    halts, is_asleep, moves, no_steps, performs, returned, running, schedules, spawn_fails,
+    violates, wakes_up
+from RattleMachine.Proofs.Progress use
+    Goes, by_option, latest_goes, load_goes, record_goes, required_goes, skips_none
 from RattleMachine.Thread use Caller, Computation, Thread, new_thread
-from RattleMachine.World use World, plain_access
+from RattleMachine.World use World, access_at, perform, plain_access
 from RattleMemory.Memory use Memory, MemoryChoice
-from RattleMemory.Result use done, impossible
+from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
+from RattleMiniArm64.Directory use places
+from RattleMiniArm64.Runtime use remap_pages_code, spawn_code
 from RattleMiniArm64Proof.InitialMemory use launched
-from RattleMiniArm64Proof.Linker use Loaded, cpu, file, host, main_site
+from RattleMiniArm64Proof.Linker use
+    Loaded, Present, base, core, cpu, file, host, main_site, runtime_linked
 from RattleMiniArm64Proof.Local use
     BoundedLocal, IsThreadLocal, Ordinary, local_step, no_fault, no_local_atomic, no_local_call,
     no_local_tls, resolve
 from RattleMiniArm64Proof.Main use
-    Executing, Invocation, RunsMain, at_call, drain_for_exit, entry_state, execute, executing,
-    fetch, matches_return, valid
-from RattleMiniArm64Proof.MemoryMap use Mapped, covers, forbids_image
+    Executing, Invocation, RunsMain, after_call, at_call, drain, drain_for_exit, entry_state,
+    execute, executing, fetch, is_errno, matches_return, valid
+from RattleMiniArm64Proof.MemoryMap use
+    Mapped, covers, covers_with_errno, forbids_image, real_byte, without_errno
 from RattleMiniArm64Proof.RelocationLoop use resume
 from RattleMiniArm64Proof.Relocations use first_world
+from RattleMiniArm64Proof.Routines use signature_of_routine
+from RattleMiniArm64Proof.Services use
+    Finished, Room, is_callers, refuses, returned as gives_back, room, started
 from RattleMiniArm64Proof.Stack use overflow_step, panic_step
 from RattleMiniArm64Proof.Startup use StackRoom, advances, continue_from, count_from
+from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
+from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
+use RattleMiniArm64Proof.Waiting
+from RattleMiniArm64Proof.Waiting use Calling, Done, waited
+from RattleMiniProof.Host use Describes
 from RattleThreads.Proofs.Sharing.Blocks use becomes_itself
 from RattleThreads.Proofs.Steps.Settle use faulted_ending
-from std.Bool use false, true
-from std.List use List, [], ◌∷◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map, ◌⊎◌
-from std.Option use some
-from std.Path use refl, ◌≡◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A refusal at the end of a trace is not one of its calls.
+drops_refusal : (trace : List Event) (stack_size : ℕ)
+    → calls_in (trace ++ [ spawn_refused stack_size ]) ≡ calls_in trace
+drops_refusal [] _ = refl
+drops_refusal (first ∷ rest) size = rw (drops_refusal rest size) refl
+
+nobody_wakes : (target : Target) (address : ℕ) (count : Option ℕ) (pick : ℕ → ℕ) (w : World)
+    → w.sleepers ≡ []
+    → perform target 0 (Operations.wake address count) pick w
+      ≡ done (tt, record w { history = after_wake 0 address w.history; sleepers = [] })
+nobody_wakes _ _ none _ _ rested = rw rested refl
+nobody_wakes _ _ (some zero) _ _ rested = rw rested refl
+nobody_wakes _ _ (some (suc _)) _ _ rested = rw rested refl
+
+-- What a request that succeeds leaves behind.
+abbrev Leaves : {A : Type 0} → (A → Type 0) → Result A → Type 0
+Leaves P (done a) = P a
+Leaves _ undefined = Unit
+Leaves _ impossible = ⊥
+
+then_leaves : {A B : Type 0} {P : B → Type 0} (first : Result A) (next : A → Result B)
+    → Goes first
+    → ((a : A) → first ≡ done a → Leaves P (next a))
+    → Leaves P (first >>= next)
+then_leaves (done a) _ _ rest = rest a refl
+then_leaves undefined _ _ _ = tt
+then_leaves impossible _ stuck _ = absurd stuck.is_possible
+
+-- Nobody sleeps, except a main thread that may wake up at once.
+abbrev Rests : World → Type 0
+Rests w = (w.sleepers ≡ []) ⊎ ((is_asleep w 0 ≡ true) × ((awaken 0 w).sleepers ≡ []))
+
+abbrev HasWaited : Pointer → World → Unit {0} × World → Type 0
+HasWaited pointer w (_, after) =
+    (pointer.address % 4 ≡ 0) × (after.memory ≡ w.memory) × (after.trace ≡ w.trace) × Rests after
+
+-- A wait either faults or reads an aligned word. The word decides whether the thread sleeps.
+wait_leaves : (target : Target) (pointer : Pointer) (expected : ℕ) (has_timeout : Bool) (w : World)
+    → w.sleepers ≡ []
+    → Leaves
+        (HasWaited pointer w)
+        (perform target 0 (Operations.wait pointer expected has_timeout) 0 w)
+wait_leaves target pointer expected has_timeout w rested =
+    then_leaves _ _ (skips_none target 0 w pointer 4) λ _ _.
+      then_leaves _ _ (load_goes w.memory pointer 4 4) λ current loaded.
+        let aligned : pointer.address % 4 ≡ 0 =
+          by_test (eqb (pointer.address % 4) 0) (λ yes. grind_qf only yes)
+            λ no. absurd (cc only (rw no at loaded)) in
+        then_leaves _ _ (required_goes (access_at pointer 4 false true)) λ new _.
+          then_leaves _ _
+            (latest_goes (join (w.history.views 0) (w.history.woken pointer.address)) new.location
+              current w.history)
+            λ found _.
+              then_leaves _ _ (required_goes (read_number target.endianness 4 found.bytes))
+                λ held _. then_leaves _ _ (record_goes 0 new w.history) λ _ _. (aligned, refl, refl,
+                  by_test (eqb held expected) (λ same. inr (rw same refl, rw (same, rested) refl))
+                    λ other. inl (rw (other, rested) refl))
 
 panicking : (thread : Thread) → IsPanicking thread → ending 0 thread ≡ some (aborted user_abort)
 panicking (at_builtin (abort user_abort) _ _) _ = refl
@@ -82,12 +175,16 @@ mod _ (link : Loaded) where
     abbrev first : RattleMachine.Machine.State
     first = running [ new_thread source.main ] (first_world start.memory)
 
+    -- The pages that MIR's memory may use.
+    abbrev usable : DarwinProcess → ℕ → PageProt
+    usable p = without_errno link.launch.errno_addr p.perms
+
     pub record Paired (now : State (cpu link)) : Type 0 where
       pub process : DarwinProcess
       pub world : World
       pub others : List Thread
       pub same : world.memory ≡ now.memory
-      pub awake : is_asleep world 0 ≡ false
+      pub rested : world.sleepers ≡ []
       pub trace : calls_in process.trace ≡ calls_in world.trace
       pub mir :
           Steps source.program
@@ -95,9 +192,9 @@ mod _ (link : Loaded) where
             (running (now.thread ∷ others) world)
       pub reached : Reachable (at_call link config call) process
       pub scheduled : now.steps ≡ 1 + schedule_count mir
-      pub retired : now.instructions ≡ advances reached
+      pub retired : now.instructions ≤ advances reached
       pub current : Executing link process 0 now.cpu
-      pub mapped : Mapped setting process.perms now.memory now.touched
+      pub mapped : Mapped setting (usable process) now.memory now.touched
 
     pub at_entry : Paired start
     at_entry = record {
@@ -105,35 +202,38 @@ mod _ (link : Loaded) where
       world = first_world start.memory;
       others = [];
       same = refl;
-      awake = refl;
+      rested = refl;
       trace = refl;
       mir = no_steps _;
       reached = stays;
       scheduled = refl;
-      retired = refl;
+      retired = omega;
       current = executing link config call;
       mapped = call.memory.mapped;
     }
 
     mod _ (now : State (cpu link)) (pair : Paired now) where
+      awake : is_asleep pair.world 0 ≡ false
+      awake = rw pair.rested refl
+
       silent : (thread : Thread) (touched : List History.Access)
           → StepBy source.program
               (now.thread ∷ pair.others)
               pair.world 0 now.thread
               (running (thread ∷ pair.others) pair.world)
-          → Mapped setting pair.process.perms now.memory touched
+          → Mapped setting (usable pair.process) now.memory touched
           → Paired
               (record (after_step (cpu link) setting now thread now.memory) { touched = touched })
       silent thread touched move mapped =
           let step : Step source.program (running (now.thread ∷ pair.others) pair.world)
               (running (thread ∷ pair.others) pair.world) =
-            schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl pair.awake move in
+            schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl awake move in
           record {
             process = pair.process;
             world = pair.world;
             others = pair.others;
             same = pair.same;
-            awake = pair.awake;
+            rested = pair.rested;
             trace = pair.trace;
             mir = last_step pair.mir step;
             scheduled = omega only (pair.scheduled, count_last pair.mir step);
@@ -154,7 +254,7 @@ mod _ (link : Loaded) where
         world = pair.world;
         others = pair.others;
         same = pair.same;
-        awake = pair.awake;
+        rested = pair.rested;
         trace = rw trace pair.trace;
         mir = pair.mir;
         reached = continue_from pair.reached reaches;
@@ -182,7 +282,7 @@ mod _ (link : Loaded) where
           let past = first_step call.called pair.mir in
           let (answer, memory, history, result, map, step, one) =
             local_step source safe first call.initial (now.thread ∷ pair.others) w past setting
-              pair.process.perms now.touched 0 o next callers choice link.arm (rw here) pair.awake
+              (usable pair.process) now.touched 0 o next callers choice link.arm (rw here) awake
               (rw pair.same pair.mapped) (rw pair.same allowed) (rw pair.same possible) in
           (answer, memory, rw pair.same at result,
             record {
@@ -190,7 +290,7 @@ mod _ (link : Loaded) where
               world = record w { memory = memory; history = history };
               others = pair.others;
               same = refl;
-              awake = pair.awake;
+              rested = pair.rested;
               trace = pair.trace;
               mir = last_step pair.mir step;
               scheduled = omega only (pair.scheduled, one, count_last pair.mir step);
@@ -199,6 +299,66 @@ mod _ (link : Loaded) where
               current = pair.current;
               mapped = map;
             })
+
+      forget : Mapped setting (usable pair.process) now.memory []
+      forget =
+          let mapped = pair.mapped in
+          record {
+            pages = mapped.pages;
+            blocks = mapped.blocks;
+            apart = mapped.apart;
+            writes = λ _ _ never. absurd (cc only never);
+          }
+
+      -- A routine has returned, and MIR makes the step that its caller asked for.
+      served : {origin : State (cpu link)} (thread : Thread) (after : World)
+          → SameMeta origin now
+          → StepBy source.program
+              (now.thread ∷ pair.others)
+              pair.world 0 now.thread
+              (running (thread ∷ pair.others) after)
+          → after.memory ≡ pair.world.memory
+          → Rests after
+          → calls_in after.trace ≡ calls_in pair.world.trace
+          → Paired (record (after_step (cpu link) setting origin thread now.memory) {
+            cpu = now.cpu;
+            tables = now.tables;
+            touched = [];
+          })
+      served thread after meta move memory rests trace =
+          let step : Step source.program (running (now.thread ∷ pair.others) pair.world)
+              (running (thread ∷ pair.others) after) =
+            schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl awake move in
+          let past = last_step pair.mir step in
+          let threads = thread ∷ pair.others in
+          let (quiet, mir, count, rested, same, events) : (quiet : World) × (mir : Steps
+                source.program (running [ start.thread ] (first_world start.memory))
+                (running threads quiet))
+              × (schedule_count mir ≡ schedule_count past)
+              × (quiet.sleepers ≡ [])
+              × (quiet.memory ≡ after.memory)
+              × (quiet.trace ≡ after.trace) =
+            elim rests [
+              | inl rested ↦ (after, past, refl, rested, refl, refl)
+              | inr (asleep, rested) ↦
+                  let up = wakes_up threads after 0 asleep in
+                  (awaken 0 after, last_step past up, omega only (count_last past up), rested, refl,
+                    refl)
+            ] in
+          record {
+            process = pair.process;
+            world = quiet;
+            others = pair.others;
+            same = same ∙ memory ∙ pair.same;
+            rested = rested;
+            trace = pair.trace ∙ sym (ap calls_in events ∙ trace);
+            mir = mir;
+            scheduled = omega only (meta.steps, pair.scheduled, count, count_last pair.mir step);
+            retired = omega only (meta.instructions, pair.retired);
+            reached = pair.reached;
+            current = pair.current;
+            mapped = forget;
+          }
 
     pub record Completion : Type 0 where
       pub process : DarwinProcess
@@ -237,7 +397,7 @@ mod _ (link : Loaded) where
             trace = pair.world.trace;
             steps = first_step call.called (
                 last_step pair.mir (
-                  schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl pair.awake
+                  schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl (awake now pair)
                     stop));
             shown = rw (live, pair.trace) has_aborted;
           }
@@ -247,8 +407,8 @@ mod _ (link : Loaded) where
       finish_return safe out =
           let (p, flushes, context, trace, _) = drain_for_exit link pair.current in
           let (steps, ended) =
-            matches_return link config call safe now out pair.world pair.others pair.awake pair.mir
-              p (continue_from pair.reached flushes) context (rw trace pair.trace) in
+            matches_return link config call safe now out pair.world pair.others (awake now pair)
+              pair.mir p (continue_from pair.reached flushes) context (rw trace pair.trace) in
           ∥∥₁_map ended λ (code, _, _, s, (reached, shown)). record {
             process = record (resume p s) { ended = some (exited code) };
             reached = reached;
@@ -257,6 +417,17 @@ mod _ (link : Loaded) where
             steps = steps;
             shown = shown;
           }
+
+    -- MIR and the code are both about to call one of the linker's routines.
+    pub record Service (now : State (cpu link)) : Type 0 where
+      pub request : Builtin
+      pub next : BuiltinAnswer request → Computation
+      pub callers : List Caller
+      pub routine : Routine
+      pub args : List Value
+      pub at : now.thread ≡ at_builtin request next callers
+      pub does : IsRoutine request routine args
+      pub ready : IsCall (cpu link) setting routine args now
 
     -- This is the part of Reaches that still needs a synchronizing
     -- operation or a runtime call before local execution can continue.
@@ -270,13 +441,7 @@ mod _ (link : Loaded) where
           → IsAtomic setting now.memory now.thread access
           → InSync (cpu link) setting now
           → Request now
-      service :
-          {o : Builtin} {next : BuiltinAnswer o → Computation} {callers : List Caller}
-          {routine : Routine} {args : List Value}
-          → now.thread ≡ at_builtin o next callers
-          → IsRoutine o routine args
-          → IsCall (cpu link) setting routine args now
-          → Request now
+      service : Service now → Request now
 
     abbrev goal : State (cpu link) → State (cpu link) → Type 0
     goal origin now =
@@ -285,17 +450,17 @@ mod _ (link : Loaded) where
 
     -- The bound counts scheduled MIR steps after entry and retiring
     -- instructions. Neither a pause nor a store flush can increase it.
-    pub data Segment (bound : ℕ) : Type 0 where
+    pub data Segment (bound : ℕ) : Type 1 where
       completed : ∥ Completion ∥₁ → Segment bound
       continued : (now : State (cpu link)) (pair : Paired now)
           → call.runs.Invariant now
           → bound ≤ schedule_count pair.mir
           → bound ≤ advances pair.reached
           → Segment bound
-      pending : (origin now : State (cpu link))
+      pending : {Goal : State (cpu link) → Type 0} {now : State (cpu link)}
           → Paired now
           → Request now
-          → Reaches (cpu link) setting (goal origin) now
+          → Reaches (cpu link) setting Goal now
           → Segment bound
 
     -- The Stage 0 image has no instance cache.
@@ -304,91 +469,541 @@ mod _ (link : Loaded) where
     no_cache (writes _) bad = grind_qf only bad
     no_cache (updates _) bad = grind_qf only bad
 
-    mod _ (safe : IsSafe source) (bound : ℕ) (origin : State (cpu link))
-        (more : (now : State (cpu link))
-          → Paired now
-          → BothMoved (cpu link) setting origin now
-          → call.runs.Invariant now
-          → Segment bound) where
-      advance : {now : State (cpu link)}
-          → Reaches (cpu link) setting (goal origin) now
-          → Paired now
+    -- Goes on with the caller, for the answer that MIR and the routine have agreed on.
+    abbrev Resumes : {now : State (cpu link)} → Service now → ℕ → Type 1
+    Resumes {now} call bound =
+        (answer : BuiltinAnswer call.request) (later : State (cpu link))
+        → IsReturn (cpu link) setting call.routine call.args now
+            (routine_result call.request answer) later
+        → Paired
+            (record (after_step (cpu link) setting now (resumed (call.next answer) call.callers)
+              later.memory) { cpu = later.cpu; tables = later.tables; touched = [] })
+        → Segment bound
+
+    abbrev Serves : (State (cpu link) → Type 0) → ℕ → Type 1
+    Serves Goal bound =
+        (now : State (cpu link)) (call : Service now)
+        → Reaches (cpu link) setting Goal now
+        → Paired now
+        → Resumes call bound
+        → Segment bound
+
+    abbrev Faults :
+        (o : Builtin) (next : BuiltinAnswer o → Computation) (callers : List Caller)
+        (others : List Thread)
+        → World
+        → Type 0
+    Faults o next callers others w =
+        StepBy source.program (at_builtin o next callers ∷ others) w 0 (at_builtin o next callers)
+          (halted faulted w.trace)
+
+    -- One of MIR's answers, which leaves memory alone. Only a program at fault gets none.
+    record Answer (o : Builtin) : Type 0 where
+      answer : BuiltinAnswer o
+      step :
+          (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
+          (w : World)
+          → w.sleepers ≡ []
+          → Faults o next callers others w
+            ⊎ ((after : World) × StepBy source.program
+                  (at_builtin o next callers ∷ others)
+                  w 0
+                  (at_builtin o next callers)
+                  (running (resumed (next answer) callers ∷ others) after)
+                × (after.memory ≡ w.memory)
+                × Rests after
+                × (calls_in after.trace ≡ calls_in w.trace))
+
+    -- A routine that always answers zero. MIR lets the request fail.
+    record Refusal (o : Builtin) (routine : Routine) : Type 0 where
+      offset : ℕ
+      code : Present link offset remap_pages_code
+      entry : setting.image.entry routine ≡ some (base link + offset)
+      said : Answer o
+      zero : (memory : Memory)
+          → Represents
+              (IsPublic (Describes (base link) (places link.hints)) memory)
+              0
+              (routine_result o said.answer)
+
+    -- The kernel fails a call that names `address`, sets `errno` and returns -1.
+    abbrev Fails : (LibSysSym → Registers → Option ℕ) → (address : ℕ) → Type 0
+    Fails ask address =
+        (p : DarwinProcess) (symbol : LibSysSym) (before after : Registers)
+        → p.ended ≡ none
+        → p.tasks 0 ≡ DarwinTask.ready before
+        → p.loaded.table.resolve before.pc ≡ some symbol
+        → can_call_libsystem before p.mem 0 (p.envs 0).stack ≡ true
+        → ask symbol before ≡ some address
+        → preserves_aapcs64 before after ≡ true
+        → trunc 32 (after.x 0) ≡ int_failed
+        → (error : ℕ) × DarwinStep p (advancing 0) (record p {
+          tasks = set_task 0 (DarwinTask.ready after) p.tasks;
+          mem = record p.mem { ram = write_errno (p.envs 0).errno_addr error p.mem.ram };
+        })
+
+    -- Nobody is there to wake.
+    wake_fails : (address : ℕ) → Fails wake_call address
+    wake_fails address p symbol before after live task bound can asks keeps failed = (enoent,
+        DarwinStep.call_ulock_wake 0 symbol before after address _ live task bound asks can
+          (ulock_not_woken enoent refl keeps failed refl))
+
+    -- A signal interrupts the wait, unless its timeout is zero, which the kernel refuses.
+    wait_fails : (address : ℕ) → address % 4 ≡ 0 → Fails (waited link) address
+    wait_fails address aligned p symbol before after live task bound can asks keeps failed =
+        by_option (wait_call symbol before) (λ no. absurd (cc only (rw no at asks)))
+          λ it found.
+            let same : it.address ≡ address = some-injective _ _ (rw found at asks) in
+            let error = cond (may_wait it) eintr einval in
+            let allowed : any (eqb error) (wait_errors false it) ≡ true =
+              by_test (may_wait it) (λ yes. rw yes refl) λ no. rw no refl in
+            (error,
+              DarwinStep.call_ulock_wait_returns 0 symbol before after it _ live task bound found
+                can (rw same aligned) (ulock_failed error allowed keeps failed refl))
+
+    -- A routine that makes one libSystem call about the address in X0, and ignores its result.
+    record Sync (o : Builtin) (routine : Routine) (args : List Value) : Type 0 where
+      offset : ℕ
+      entry : setting.image.entry routine ≡ some (base link + offset)
+      ask : LibSysSym → Registers → Option ℕ
+      walk : (now : State (cpu link))
+          → Room link now
+          → now.cpu.registers.pc ≡ base link + offset
+          → Reaches (cpu link) setting (Calling link ask (now.cpu.registers.x 0) now unit) now
+      fails : (now : State (cpu link))
+          → IsCall (cpu link) setting routine args now
+          → (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
+            (w : World)
+          → w.sleepers ≡ []
+          → Faults o next callers others w ⊎ Fails ask (now.cpu.registers.x 0)
+      said : Answer o
+      nothing : routine_result o said.answer ≡ unit
+
+    refusal : {o : Builtin} {routine : Routine} {args : List Value}
+        → IsRoutine o routine args
+        → Option (Refusal o routine)
+    unfolding remap_pages_code spawn_code
+    refusal (remaps {pointer} {size} {new_size}) =
+        let (offset, found, code) = (core link).remaps in
+        some (record {
+          offset = offset;
+          code = code;
+          entry = runtime_linked link remap_pages Runtime.RemapPages offset refl found;
+          said = record {
+            answer = none;
+            step = λ next callers _ w rested. inr (w,
+                performs (Operations.remap_pages pointer size new_size) next callers none none w
+                  refl,
+                refl, inl rested, refl);
+          };
+          zero = λ _. (omega, refl, tt);
+        })
+    refusal (spawns {callee} {argument = argument} {asked}) =
+        let (offset, found, code) = (core link).spawns in
+        some (record {
+          offset = offset;
+          code = code;
+          entry = runtime_linked link spawn Runtime.Spawn offset refl found;
+          said = record {
+            answer = false;
+            step = λ next callers _ w rested.
+                inr (record w { trace = w.trace ++ [ spawn_refused asked ] },
+                  spawn_fails (Operations.call callee [ ptr argument ] (scalar Ty.unit)) next
+                    callers,
+                  refl, inl rested, drops_refusal w.trace asked);
+          };
+          zero = λ _. refl;
+        })
+    refusal _ = none
+
+    waits_once : (pointer : Pointer) (expected : ℕ) (has_timeout : Bool)
+        → let o = on_world (Operations.wait pointer expected has_timeout) in
+          (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
+          (w : World)
+          → w.sleepers ≡ []
+          → Faults o next callers others w
+            ⊎ ((after : World) × StepBy source.program
+                  (at_builtin o next callers ∷ others)
+                  w 0
+                  (at_builtin o next callers)
+                  (running (resumed (next tt) callers ∷ others) after)
+                × HasWaited pointer w (tt, after))
+    waits_once pointer expected has_timeout next callers others w rested =
+        by_result _ refl
+          (wait_leaves source.program.declarations.target pointer expected has_timeout w rested)
+      where
+        by_result : (r : Result (Unit {0} × World))
+            → perform source.program.declarations.target 0
+                (Operations.wait pointer expected has_timeout)
+                0 w
+              ≡ r
+            → Leaves (HasWaited pointer w) r
+            → Faults (on_world (Operations.wait pointer expected has_timeout)) next callers others w
+              ⊎ ((after : World) × StepBy source.program
+                    (at_builtin
+                        (on_world (Operations.wait pointer expected has_timeout))
+                        next callers
+                      ∷ others)
+                    w 0
+                    (at_builtin
+                      (on_world (Operations.wait pointer expected has_timeout))
+                      next callers)
+                    (running (resumed (next tt) callers ∷ others) after)
+                  × HasWaited pointer w (tt, after))
+        by_result (done (tt, after)) performed left = inr (after,
+            performs (Operations.wait pointer expected has_timeout) next callers 0 tt after
+              performed,
+            left)
+        by_result undefined fault _ =
+            inl (violates (Operations.wait pointer expected has_timeout) next callers 0 fault)
+        by_result impossible _ never = absurd never
+
+    sync : {o : Builtin} {routine : Routine} {args : List Value}
+        → IsRoutine o routine args
+        → Option (Sync o routine args)
+    sync (wakes {address} {count}) =
+        let (offset, found, code) = (core link).wakes in
+        some (record {
+          offset = offset;
+          entry = runtime_linked link wake Runtime.Wake offset refl found;
+          ask = wake_call;
+          walk = λ now has at. Waiting.wakes link now offset has code at;
+          fails = λ now _ _ _ _ _ _. inr (wake_fails (now.cpu.registers.x 0));
+          said = record {
+            answer = tt;
+            step = λ next callers _ w rested.
+                let request = Operations.wake address count in
+                let after = record w { history = after_wake 0 address w.history; sleepers = [] } in
+                inr (after,
+                  performs request next callers (λ _. 0) tt after
+                    (nobody_wakes source.program.declarations.target address count (λ _. 0) w
+                      rested),
+                  refl, inl refl, refl);
+          };
+          nothing = refl;
+        })
+    sync (waits {pointer} {expected} {has_timeout} {nanoseconds}) =
+        let (offset, found, code) = (core link).waits in
+        let declarations = source.program.declarations in
+        some (record {
+          offset = offset;
+          entry = runtime_linked link wait Runtime.Wait offset refl found;
+          ask = waited link;
+          walk = λ now has at. Waiting.waits link now offset has code at;
+          fails = λ now ready next callers others w rested.
+              let does =
+                waits {pointer = pointer} {expected = expected} {has_timeout = has_timeout}
+                  {nanoseconds = nanoseconds} in
+              let start = rw (signature_of_routine setting does).0 at ready.passes in
+              let same : now.cpu.registers.x 0 ≡ pointer.address =
+                (represents_of_holds (as_x86 declarations) refl
+                  (Describes (base link) (places link.hints)) now.memory (now.cpu.registers.x 0)
+                  (ptr pointer) _ refl (start.words.0 0 omega)
+                  (holds_to_x86 link.arm start.has_arguments.0)).1 in
+              elim (waits_once pointer expected has_timeout next callers others w rested) [
+                | inl fault ↦ inl fault
+                | inr (_, _, (aligned, _, _, _)) ↦
+                    inr (wait_fails (now.cpu.registers.x 0) (rw same aligned))
+              ];
+          said = record {
+            answer = tt;
+            step = λ next callers others w rested.
+                elim (waits_once pointer expected has_timeout next callers others w rested) [
+                  | inl fault ↦ inl fault
+                  | inr (after, step, (_, memory, trace, rests)) ↦
+                      inr (after, step, memory, rests, ap calls_in trace)
+                ];
+          };
+          nothing = refl;
+        })
+    sync _ = none
+
+    -- MIR's memory has no byte in the `errno` cell.
+    off_errno : {now : State (cpu link)} (pair : Paired now) (a : ℕ)
+        → any (has_byte a) now.memory ≡ true
+        → is_errno link a ≡ false
+    off_errno pair a present =
+        grind_qf only (real_byte setting (usable pair.process) pair.mapped a present)
+
+    callers_off_errno : {origin now : State (cpu link)} (pair : Paired now) (a : ℕ)
+        → now.memory ≡ origin.memory
+        → is_callers link origin a ≡ true
+        → is_errno link a ≡ false
+    callers_off_errno {origin} {now} pair a same mine =
+        by_test (any (has_byte a) now.memory) (λ present. off_errno pair a present)
+          λ absent. grind_qf only (mine, rw same at absent, link.valid)
+
+    -- The kernel fails the call and returns to the routine.
+    call_fails :
+        {ask : LibSysSym → Registers → Option ℕ} {origin now : State (cpu link)} {address : ℕ}
+        {value : Value}
+        → Room link origin
+        → Fails ask address
+        → Calling link ask address origin value now
+        → Paired now
+        → (later : State (cpu link)) × Paired later
+          × Reaches (cpu link) setting (Done link origin value) later
+    call_fails {origin = origin} {now} has fails calling pair =
+        let r = now.cpu.registers in
+        let framed = calling.framed in
+        let errno = link.launch.errno_addr in
+        let (q, steps, silent, cur, empty, perms, trace, _) = drain link _ pair.current refl in
+        let after : Registers = record (write_xzr true 0 int_failed r) { pc = r.x 30 } in
+        let seen : now.cpu.bytes ≡ q.mem.ram = cur.view ∙ rw empty refl in
+        let bound : q.loaded.table.resolve r.pc ≡ some calling.symbol =
+          rw (cur.active.bindings, calling.at)
+            (link.launch.table.round_trip calling.symbol calling.is_valid) in
+        let ready_to_call : can_call_libsystem r q.mem 0 (q.envs 0).stack ≡ true =
+          rw (cur.env, empty)
+            (grind_qf only (framed.sp, has.is_aligned, has.is_above, has.is_below, link.valid)) in
+        let (error, failing) =
+          fails q calling.symbol r after cur.active.alive cur.task bound ready_to_call calling.asks
+            (grind_qf only (framed.words.0 30 omega)) refl in
+        let ram = write_errno errno error q.mem.ram in
+        let step : DarwinStep q (advancing 0) (record q {
+          tasks = set_task 0 (DarwinTask.ready after) q.tasks;
+          mem = record q.mem { ram = ram };
+        }) =
+          rw cur.env at failing in
+        let keeps : (a : ℕ) → is_errno link a ≡ false → ram a ≡ q.mem.ram a =
+          λ a off. write_le_outside 4 error errno a q.mem.ram (grind_qf only off) in
+        let bounded : (a : ℕ) → ram a < 256 =
+          λ a. write_le_lt_256 4 error errno a q.mem.ram (cur.bounded a) in
+        let later : State (cpu link) = record now {
+          cpu = record { registers = after; bytes = ram };
+        } in
+        let same : (a : ℕ) → is_errno link a ≡ false → ram a ≡ now.cpu.bytes a =
+          λ a off. rw seen (keeps a off) in
+        let on_stack : (addr : ℕ)
+            → r.sp ≤ addr
+            → addr + 8 ≤ r.sp + 16
+            → load 8 addr ram ≡ load 8 addr now.cpu.bytes =
+          λ addr lo hi. load_cong 8 addr addr now.cpu.bytes ram λ i inside.
+            ap (λ n. n % 256)
+              (same (addr + i) (
+                grind_qf only
+                  (lo, hi, inside, framed.sp, has.is_above, has.is_below, link.valid))) in
+        let meta : SameMeta now later = record {
+          thread = refl;
+          memory = refl;
+          frames = refl;
+          touched = refl;
+          steps = refl;
+          tables = refl;
+          instructions = omega;
+        } in
+        let run = continue_from steps (step_then step stays) in
+        (later,
+          record {
+            process = _;
+            world = pair.world;
+            others = pair.others;
+            same = pair.same;
+            rested = pair.rested;
+            trace = ap calls_in trace ∙ pair.trace;
+            mir = pair.mir;
+            scheduled = pair.scheduled;
+            retired = omega only (pair.retired, count_from pair.reached run);
+            reached = continue_from pair.reached run;
+            current = after_call link after ram cur empty keeps bounded;
+            mapped = rw perms pair.mapped;
+          },
+          calling.resumes later (same_meta_trans calling.meta meta)
+            (record {
+              words = (λ i lt. grind_qf only (framed.words.0 i lt), framed.words.1);
+              sp = framed.sp;
+              gpr = λ i lo hi. grind_qf only (framed.gpr i lo hi, lo);
+              simd = framed.simd;
+              tpidrro = framed.tpidrro;
+              saved_fp = on_stack r.sp omega omega ∙ framed.saved_fp;
+              saved_lr = on_stack (r.sp + 8) omega omega ∙ framed.saved_lr;
+              memory = framed.memory;
+              tables = framed.tables;
+              bytes = λ a mine.
+                  same a (callers_off_errno {origin = origin} pair a framed.memory mine)
+                  ∙ framed.bytes a mine;
+            })
+            refl)
+
+    mod _ (safe : IsSafe source) (bound : ℕ) where
+      mod _ {Goal : State (cpu link) → Type 0}
+          (arrive : (now : State (cpu link)) → Goal now → Paired now → Segment bound)
+          (serve : Serves Goal bound) where
+        advance : {now : State (cpu link)}
+            → Reaches (cpu link) setting Goal now
+            → Paired now
+            → Segment bound
+        advance {now} (arrives goal) pair = arrive now goal pair
+        advance {now} (faults fault) pair = absurd (
+            reject_fault now pair safe (
+              schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl (awake now pair)
+                (halts now.thread faulted (faulted_ending 0 now.thread fault))))
+        advance {now} (panics at why) pair =
+            let cur = pair.current in
+            let trap =
+              panic_step link pair.process 0 now.cpu.registers cur.active.alive cur.task
+                (fetch link cur) at in
+            completed
+              ∣ finish_abort now pair user_abort
+                (halts now.thread (aborted user_abort) (panicking now.thread why)) trap ∣₁
+        advance {now} (aborts at why) pair =
+            let cur = pair.current in
+            let trap =
+              overflow_step link pair.process 0 now.cpu.registers cur.active.alive cur.task
+                (fetch link cur) at in
+            completed ∣ elim why [
+              | inl reason ↦
+                  let (kind, end, code) = overflowing now.thread reason in
+                  finish_abort now pair kind (halts now.thread (aborted kind) end) (rw code trap)
+              | inr (inl short) ↦
+                  finish_abort now pair stack_overflow (exhausts now.thread short) trap
+              | inr (inr short) ↦
+                  finish_abort now pair table_overflow (exhausts now.thread short) trap
+            ] ∣₁
+        advance {now} (assumes next) pair =
+            advance (next (valid link pair.current now refl pair.mapped)) pair
+        advance {now} (by_instruction may next) pair =
+            let permission = plain_rights (cpu link) setting now in
+            let (q, steps, one, after, move, _, current, perms, trace, _) =
+              execute link {Then = λ _. Unit} now permission pair.current
+                (covers_with_errno link.launch.errno_addr pair.process.perms permission
+                  (covers setting (usable pair.process) (cpu link) now pair.mapped))
+                (forbids_image setting (usable pair.process) (cpu link) now pair.mapped)
+                (may, λ _ _. tt) in
+            advance (next after move) (moved now pair q after steps one current perms trace)
+        advance (by_cache {access} _ word _ _ _ _) _ = absurd (no_cache access word)
+        advance {now} (by_step {thread} move next) pair = advance next (
+            silent now pair thread now.touched (moves (thread_step {program = source.program} move))
+              pair.mapped)
+        advance {now} (by_memory {o} {next} {callers} here choice allowed possible rest) pair =
+            let (answer, memory, done_at, later) =
+              local now pair safe o next callers choice here allowed (possible 0) in
+            advance (rest 0 answer memory done_at) later
+        advance {now} (by_finding {address} {next = after} finds sync next) pair =
+            let mapped = pair.mapped in
+            let describes = (the_cache (cpu link) setting).Describes now.tables in
+            elim (resolve source.program setting (usable pair.process) describes
+              (now.thread ∷ pair.others) pair.world 0 now.touched (rw pair.same mapped) finds) [
+                | inl tls ↦ pending pair (lookup tls finds sync) (by_finding finds sync next)
+                | inr (provenance, public, move) ↦
+                    let pointer : Pointer = record { address = address; provenance = provenance } in
+                    let reset = record now { touched = [] } in
+                    let renewed : Synchronizes (cpu link) setting now reset =
+                      synchronizes
+                        (becomes_itself setting now.memory now.cpu.bytes now.cpu.bytes λ _ _. refl)
+                        no_updates sync (valid link pair.current now refl mapped) in
+                    advance (next reset provenance renewed (rw pair.same at public))
+                      (silent now pair (after pointer) [] move (forget now pair))
+              ]
+        advance (by_atomic op sync may next) pair =
+            pending pair (atomic op sync) (by_atomic op sync may next)
+        advance {now}
+              (by_routine {o} {next = after} {callers} {routine} {arguments} at does ready next)
+              pair =
+            let call : Service now = record {
+              request = o;
+              next = after;
+              callers = callers;
+              routine = routine;
+              args = arguments;
+              at = at;
+              does = does;
+              ready = ready;
+            } in
+            serve now call (by_routine at does ready next) pair
+              λ answer later back. advance (next answer later back)
+
+      -- A routine's own body makes no further request.
+      stop : {Goal : State (cpu link) → Type 0} → Serves Goal bound
+      stop _ call rest pair _ = pending pair (service call) rest
+
+      -- A safe program never faults.
+      rejects : {origin now : State (cpu link)} (call : Service origin)
+          → SameMeta origin now
+          → (mine : Paired now) → Faults call.request call.next call.callers mine.others mine.world
           → Segment bound
-      advance {now} (arrives (inl exit)) pair = completed (finish_return now pair safe exit)
-      advance {now} (arrives (inr (progress, again))) pair = more now pair progress again
-      advance {now} (faults fault) pair = absurd (
-          reject_fault now pair safe (
-            schedules (now.thread ∷ pair.others) pair.world 0 now.thread refl pair.awake
-              (halts now.thread faulted (faulted_ending 0 now.thread fault))))
-      advance {now} (panics at why) pair =
-          let cur = pair.current in
-          let trap =
-            panic_step link pair.process 0 now.cpu.registers cur.active.alive cur.task
-              (fetch link cur) at in
-          completed
-            ∣ finish_abort now pair user_abort
-              (halts now.thread (aborted user_abort) (panicking now.thread why)) trap ∣₁
-      advance {now} (aborts at why) pair =
-          let cur = pair.current in
-          let trap =
-            overflow_step link pair.process 0 now.cpu.registers cur.active.alive cur.task
-              (fetch link cur) at in
-          completed ∣ elim why [
-            | inl reason ↦
-                let (kind, end, code) = overflowing now.thread reason in
-                finish_abort now pair kind (halts now.thread (aborted kind) end) (rw code trap)
-            | inr (inl short) ↦
-                finish_abort now pair stack_overflow (exhausts now.thread short) trap
-            | inr (inr short) ↦
-                finish_abort now pair table_overflow (exhausts now.thread short) trap
-          ] ∣₁
-      advance {now} (assumes next) pair =
-          advance (next (valid link pair.current now refl pair.mapped)) pair
-      advance {now} (by_instruction may next) pair =
-          let permission = plain_rights (cpu link) setting now in
-          let (q, steps, one, after, _, proceed, current, perms, trace, _) =
-            execute link
-              {Then = λ after.
-                Paired (after_instruction (cpu link) setting now after) → Segment bound}
-              now permission pair.current
-              (covers setting pair.process.perms (cpu link) now pair.mapped)
-              (forbids_image setting pair.process.perms (cpu link) now pair.mapped)
-              (may, λ after step. advance (next after step)) in
-          proceed (moved now pair q after steps one current perms trace)
-      advance (by_cache {access} _ word _ _ _ _) _ = absurd (no_cache access word)
-      advance {now} (by_step {thread} move next) pair = advance next (
-          silent now pair thread now.touched (moves (thread_step {program = source.program} move))
-            pair.mapped)
-      advance {now} (by_memory {o} {next} {callers} here choice allowed possible rest) pair =
-          let (answer, memory, done_at, later) =
-            local now pair safe o next callers choice here allowed (possible 0) in
-          advance (rest 0 answer memory done_at) later
-      advance {now} (by_finding {address} {next = after} finds sync next) pair =
-          let mapped = pair.mapped in
-          let describes = (the_cache (cpu link) setting).Describes now.tables in
-          elim (resolve source.program setting pair.process.perms describes
-            (now.thread ∷ pair.others) pair.world 0 now.touched (rw pair.same mapped) finds) [
-              | inl tls ↦
-                  pending origin now pair (lookup tls finds sync) (by_finding finds sync next)
-              | inr (provenance, public, move) ↦
-                  let pointer : Pointer = record { address = address; provenance = provenance } in
-                  let reset = record now { touched = [] } in
-                  let renewed : Synchronizes (cpu link) setting now reset =
-                    synchronizes
-                      (becomes_itself setting now.memory now.cpu.bytes now.cpu.bytes λ _ _. refl)
-                      no_updates sync (valid link pair.current now refl mapped) in
-                  let later = silent now pair (after pointer) [] move (record {
-                    pages = mapped.pages;
-                    blocks = mapped.blocks;
-                    apart = mapped.apart;
-                    writes = λ _ _ never. absurd (cc only never);
-                  }) in
-                  advance (next reset provenance renewed (rw pair.same at public)) later
-            ]
-      advance {now} (by_atomic op sync may next) pair =
-          pending origin now pair (atomic op sync) (by_atomic op sync may next)
-      advance {now} (by_routine at routine ready next) pair =
-          pending origin now pair (service at routine ready) (by_routine at routine ready next)
+      rejects {now = now} call meta mine fault =
+          let same : now.thread ≡ at_builtin call.request call.next call.callers =
+            meta.thread ∙ call.at in
+          absurd (
+            reject_fault now mine safe (
+              schedules (now.thread ∷ mine.others) mine.world 0 now.thread refl (awake now mine)
+                (rw (← same) at fault)))
+
+      -- The routine is back, so MIR's request gets its answer.
+      answers : {now : State (cpu link)} (call : Service now) (said : Answer call.request)
+          → Resumes call bound
+          → (later : State (cpu link)) → SameMeta now later
+          → Finished link now later (routine_result call.request said.answer)
+          → Paired later
+          → Segment bound
+      answers call said again later meta finished mine =
+          let answer = said.answer in
+          elim (said.step call.next call.callers mine.others mine.world mine.rested) [
+            | inl fault ↦ rejects call meta mine fault
+            | inr (after, move, memory, rests, trace) ↦
+                let same : later.thread ≡ at_builtin call.request call.next call.callers =
+                  meta.thread ∙ call.at in
+                again answer later (gives_back link answer call.does call.ready finished) (
+                  served later mine (resumed (call.next answer) call.callers) after meta
+                    (rw (← same) at move) memory rests trace)
+          ]
+
+      synchronize : {now : State (cpu link)} (call : Service now)
+          → Paired now
+          → Resumes call bound
+          → Sync call.request call.routine call.args
+          → Segment bound
+      synchronize {now} call pair again it =
+          let well_formed = (valid link pair.current now refl pair.mapped).0 in
+          let has = room link call.does call.ready well_formed in
+          advance {Goal = Calling link it.ask (now.cpu.registers.x 0) now unit}
+            (λ later calling mine.
+              elim (it.fails now call.ready call.next call.callers mine.others mine.world
+                mine.rested) [
+                  | inl fault ↦ rejects call calling.meta mine fault
+                  | inr fails ↦
+                      let (_, paired, rest) = call_fails has fails calling mine in
+                      advance {Goal = Done link now unit}
+                        (λ last (meta, finished) its.
+                          answers call it.said again last meta (rw it.nothing finished) its)
+                        stop rest paired
+                ])
+            stop (it.walk now has (some-injective _ _ (sym call.ready.is_at ∙ it.entry))) pair
+
+      -- Runs a refusing routine's body, and MIR's refusal once it is back.
+      refuse : {now : State (cpu link)} (call : Service now)
+          → Paired now
+          → Resumes call bound
+          → Refusal call.request call.routine
+          → Segment bound
+      unfolding remap_pages_code
+      refuse {now} call pair again it =
+          let (words, back) = started link call.does call.ready in
+          let answer = it.said.answer in
+          let result = routine_result call.request answer in
+          let Goal =
+            λ (later : State (cpu link)). SameMeta now later × Finished link now later result in
+          advance {Goal = Goal}
+            (λ later (meta, finished) mine. answers call it.said again later meta finished mine)
+            stop
+            (refuses link it.offset result it.code
+              (some-injective _ _ (sym call.ready.is_at ∙ it.entry)) words back
+              (holds_as_x86 link.arm (
+                holds_of_represents (as_x86 source.program.declarations) refl
+                  (Describes (base link) (places link.hints)) now.memory 0 result
+                  (it.zero now.memory)))
+              λ later meta finished. arrives (meta, finished))
+            pair
+
+      serve : {Goal : State (cpu link) → Type 0} → Serves Goal bound
+      serve _ call rest pair again = elim (refusal call.does) [
+        | some it ↦ refuse call pair again it
+        | none ↦ elim (sync call.does) [
+          | some it ↦ synchronize call pair again it
+          | none ↦ pending pair (service call) rest
+        ]
+      ]
 
     proceed : (safe : IsSafe source) (bound remaining : ℕ) (origin : State (cpu link))
         → Paired origin
@@ -400,17 +1015,20 @@ mod _ (link : Loaded) where
         continued now pair invariant (omega only (pair.scheduled, steps))
           (omega only (pair.retired, instr))
     proceed safe bound (suc remaining) origin pair invariant steps instr =
-        advance safe bound origin
-          (λ now later both again.
-            proceed safe bound remaining now later again (omega only (steps, both.0))
-              (omega only (instr, both.1)))
-          (call.runs.is_kept origin invariant) pair
+        advance safe bound {Goal = goal origin}
+          (λ now reached later. elim reached [
+            | inl exit ↦ completed (finish_return now later safe exit)
+            | inr (both, again) ↦
+                proceed safe bound remaining now later again (omega only (steps, both.0))
+                  (omega only (instr, both.1))
+          ])
+          (serve safe bound) (call.runs.is_kept origin invariant) pair
 
     no_request : {now : State (cpu link)} → Request now → Ordinary now.thread → ⊥
     no_request {now} (lookup tls _ _) = no_local_tls now.thread tls
     no_request (atomic acts _) = no_local_atomic acts
-    no_request (service {next} {callers} here routine _) =
-        λ plain. no_local_call next callers routine (rw here at plain)
+    no_request (service call) =
+        λ plain. no_local_call call.next call.callers call.does (rw call.at at plain)
 
     -- Use the bound on actual MIR schedules to rule out a continuing
     -- segment, and the reachable thread to rule out a pending request.
@@ -421,7 +1039,7 @@ mod _ (link : Loaded) where
           (limit first call.initial now.thread pair.others pair.world
             (first_step call.called pair.mir)).1 in
         absurd (omega only (few, enough))
-    finishes limit (pending _ now pair request _) =
+    finishes limit (pending {now} pair request _) =
         let ordinary =
           (limit first call.initial now.thread pair.others pair.world
             (first_step call.called pair.mir)).0 in
