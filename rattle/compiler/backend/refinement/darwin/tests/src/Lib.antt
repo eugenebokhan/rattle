@@ -105,16 +105,16 @@ from text.TextEquality use path_by_compare
 -- ## 1. Inhabited `TrampolineTable` and `dyld` symbol lookup
 
 abbrev fixed_symbols : List LibSysSym
-fixed_symbols = sym_main_return_exit ∷ sym_pthread_exit ∷ fixed_imports
+fixed_symbols = sym_main_return_exit ∷ fixed_imports
 
 abbrev sym_slot : LibSysSym → ℕ
 sym_slot sym_main_return_exit = 0
-sym_slot sym_pthread_exit = 1
-sym_slot sym_mmap = 2
-sym_slot sym_munmap = 3
-sym_slot sym_mprotect = 4
-sym_slot sym_pthread_create = 5
-sym_slot sym_pthread_detach = 6
+sym_slot sym_pthread_exit = 6
+sym_slot sym_mmap = 1
+sym_slot sym_munmap = 2
+sym_slot sym_mprotect = 3
+sym_slot sym_pthread_create = 4
+sym_slot sym_pthread_detach = 5
 sym_slot (sym_pthread thread_self) = 7
 sym_slot sym_ulock_wait = 8
 sym_slot sym_ulock_wait2 = 9

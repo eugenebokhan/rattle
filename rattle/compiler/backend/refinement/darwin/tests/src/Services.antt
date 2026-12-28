@@ -15,7 +15,8 @@ from RattleDarwinProcess.Dyld use
     sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread
 from RattleDarwinProcess.LibSystem use efault, eintr, einval, enomem, preserves_aapcs64, wait_errors
 from RattleDarwinProcess.Process use ThreadEnv
-from RattleDarwinProcess.Services use own_service, transfer_at, trap_service
+from RattleDarwinProcess.Services use
+    call_room, gone_back, own_service, spoils, transfer_at, trap_service
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind
 from RattleThreads.Kernel use
@@ -24,7 +25,7 @@ from RattleThreads.Operands use path_size
 from native.Bool use eqb
 from native.List use get_or
 from std.Bool use cond, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
@@ -151,3 +152,18 @@ pub refuses_bad_words :
       wait_errors false (record { address = address; expected = 0; timeout = none }) in
     (at 0 ≡ [ einval ]) × (at 0x5002 ≡ [ einval ]) × (at 0x5004 ≡ [ eintr, efault, enomem ])
 refuses_bad_words = (refl, refl, refl)
+
+-- On its way back, a call may have changed what lies below SP, as far down as its room goes.
+pub uses_the_stack_below_sp :
+    map (spoils (passing [])) [ 0x8000, 0x7fff, 0x8000 - call_room, 0x8000 - call_room - 1 ]
+    ≡ [ false, true, true, false ]
+uses_the_stack_below_sp = refl
+
+-- A new thread's first calls run on libpthread's stack for it, which no Rattle pointer reaches.
+pub own_stack_is_private :
+    map (spoils (record (passing []) { tpidrro = 0x9000 })) [ 0x8000, 0x7fff, 0x7000 ]
+    ≡ [ false, false, false ]
+own_stack_is_private = refl
+
+pub goes_home : (gone_back (record (passing []) { pc = 2 ^ 64 + 0x1000 })).pc ≡ 0x1000
+goes_home = refl

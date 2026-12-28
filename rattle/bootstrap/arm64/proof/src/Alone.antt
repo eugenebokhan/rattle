@@ -5,13 +5,15 @@
 -- of such a run too: here MIR's memory is empty, and the thread's stack is what the routine may
 -- overwrite.
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Processor use in_image, not_outside
 from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
-from RattleArm64.Step use Registers
+from RattleArm64.Step use Registers, fetch_word
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwinProcess.Process use ThreadEnv
-from RattleDarwinProcess.Services use darwin_kernel
+from RattleDarwinProcess.Services use call_room, darwin_kernel, gone_back, on_the_way, spoils
 from RattleFunction.Processor use Cpu, Processor, Rights, plain
+from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use State
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some
@@ -19,13 +21,17 @@ from RattleMachine.Thread use new_thread
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64Proof.Host use mini_abi
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host
+from RattleMiniArm64Proof.Main use is_low
 from RattleMiniArm64Proof.Services use Carries, Finished, setting_with
 from RattleMiniArm64Proof.Waiting use Ends, Goals
 from RattleThreads.Build use Build, Region
+from RattleThreads.Proofs.Solo.Systems use by_option
 from RattleThreads.Stubs use
     Condition, RunsTo, RunsWithin, has_run, knows_image, runs_one, stack_below
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use []
+from std.Logic use inl, inr
+from std.Option use none
 from std.Path use refl, ◌∙◌, ◌≡◌
 
 -- The program as the proof about threads sees it. The linker supplies the image and Darwin the
@@ -37,7 +43,7 @@ linked_build link main failure_size others = record others {
   host = record others.host {
     kernel =
         darwin_kernel link.launch.table main failure_size (host link).setting.image
-          (mini_abi (base link) (places link.hints));
+          (mini_abi (host link));
     image = (host link).setting.image;
   };
 }
@@ -129,8 +135,9 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
               reads_enough address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
             let less_written : Within _ writable = λ address allowed.
               writes_scratch address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
-            runs_one (may_run_more less_read less_written may) λ after step.
-              let (as_few, changes) = steps_as_few less_read less_written may step in
+            runs_one (inl (may_run_more less_read less_written may)) λ after step.
+              let (as_few, changes) =
+                steps_as_few less_read less_written may (in_image may.fetched step) in
               next after as_few origin readable writable writes_scratch reads_enough no_memory
                 untouched
                 λ address outside.
@@ -142,6 +149,40 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
               next has.1 origin readable writable writes_scratch reads_enough no_memory untouched
                 same;
     }
+
+    -- A call has its answer. Going back to the routine, it leaves the stack from SP up as it was.
+    pub goes_home : {Then : Condition build} (answered : Cpu Registers)
+        → link.sees_returns ≡ true
+        → on_the_way ≤ answered.registers.pc
+        → region.stack.start + call_room ≤ answered.registers.sp
+        → answered.registers.sp ≤ top
+        → ((last : Cpu Registers)
+            → last.registers ≡ gone_back answered.registers
+            → ((a : ℕ) → answered.registers.sp ≤ a → last.bytes a ≡ answered.bytes a)
+            → RunsWithin build scratch (λ _. false) Then last)
+        → RunsWithin build scratch (λ _. false) Then answered
+    goes_home answered sees high above below next readable writable writes_scratch reads_enough =
+        let r = answered.registers in
+        let missing : fetch_word (host link).setting.image r.pc ≡ none =
+          by_option (fetch_word (host link).setting.image r.pc) (λ no. no)
+            λ word found. absurd (grind_qf only (is_low link r.pc word found, high)) in
+        let is_scratch : (a : ℕ) → spoils r a ≡ true → scratch a ≡ true =
+          λ a spoiled. grind_qf only (spoiled, above, below, fits) in
+        runs_one {cpu = answered}
+          (inr (missing, (sees, (high, tt, λ a spoiled. writes_scratch a (is_scratch a spoiled)))))
+          λ last step.
+            let (_, (is_back, keeps)) = not_outside missing step in
+            runs_on build
+              (λ end (outside, holds).
+                (λ a hidden.
+                    outside a hidden
+                    ∙ keeps a (
+                        by_test (spoils r a)
+                          (λ spoiled. absurd (grind_qf only (is_scratch a spoiled, hidden)))
+                          λ kept. kept),
+                  holds))
+              (next last is_back (λ a from. keeps a (grind_qf only from)) readable writable
+                writes_scratch reads_enough)
 
     pub backs : Ends link own_stack Backs
     backs = record {

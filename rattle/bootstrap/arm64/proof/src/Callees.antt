@@ -562,7 +562,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   mod _ (scope : Scope this) (goal : GoalArm64 this) (h : Heap) (pc : ℕ) (cpu : Cpu Registers)
       (next : Value → Computation) where
     abbrev machine : RattleFunction.Processor.Processor
-    machine = arm64 (mini_abi image_base this.host.places)
+    machine = arm64 (mini_abi this.host)
 
     if_shallow : (test : Bool) (action : Option Action)
         → test ≡ false

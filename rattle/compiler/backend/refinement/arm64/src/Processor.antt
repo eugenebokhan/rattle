@@ -13,10 +13,17 @@ from RattleLanguage.Bytes use in_range
 from RattleLanguage.Value use Value
 from std.Bool use Bool, cond
 from std.List use List
-from std.Option use Option, none, some
-from std.Path use subst, sym, ◌≡◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use subst, sym, ◌∙◌, ◌≡◌
+
+-- What the platform's own code does as it goes back to the image.
+pub record Outside : Type 1 where
+  pub MayRun : Rights → Cpu Registers → Type 0
+  pub Step : (before after : Cpu Registers) → Type 0
 
 pub record Abi : Type 1 where
+  pub outside : Outside
   pub Tables : Type 0
   pub Passes :
       Setting
@@ -37,8 +44,12 @@ arm64 abi = record {
   Registers = Registers;
   program_counter = λ r. r.pc;
   paging = pages_16k;
-  MayRun = MayRun;
-  Step = Step;
+  MayRun = λ image rights cpu.
+      MayRun image rights cpu
+      ⊎ ((fetch_word image cpu.registers.pc ≡ none) × abi.outside.MayRun rights cpu);
+  Step = λ image rights before after.
+      Step image rights before after
+      ⊎ ((fetch_word image before.registers.pc ≡ none) × abi.outside.Step before after);
   Passes = abi.Passes;
   Returns = abi.Returns;
   frame_top = abi.frame_top;
@@ -49,6 +60,22 @@ arm64 abi = record {
 
 abbrev pub code_bytes : Image → ℕ → Option ℕ
 code_bytes image address = cond (in_range image.code address) (image.bytes address) none
+
+-- An instruction in the image isn't the platform's code.
+pub in_image :
+    {A B : Type 0} {word : Option ℕ} {found : ℕ} → word ≡ some found → A ⊎ ((word ≡ none) × B) → A
+in_image _ (inl own) = own
+in_image is (inr (missing, _)) = absurd (none-ne-some _ (sym missing ∙ is))
+
+pub not_outside : {image : Image} {rights : Rights} {before after : Cpu Registers} {A : Type 0}
+    → fetch_word image before.registers.pc ≡ none
+    → Step image rights before after ⊎ A
+    → A
+not_outside missing (inl (Step.retires word _ found _ _)) =
+    absurd (none-ne-some word (sym missing ∙ found))
+not_outside missing (inl (Step.stxr_fails word _ found _ _ _)) =
+    absurd (none-ne-some word (sym missing ∙ found))
+not_outside _ (inr other) = other
 
 pub fetch_same_code : (old new : Image) (address : ℕ)
     → code_bytes new ≡ code_bytes old

@@ -111,7 +111,7 @@ from_frame {before} {after} {r} {word} low small words valid bytes regs =
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : RattleFunction.Processor.Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   abbrev pointer : ℕ
   pointer = frame_pointer this
@@ -162,8 +162,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
       let effective : trunc 64 (read_sp cur.cpu.registers r_fp + (2 ^ 64 - depth % 2 ^ 64)) ≡ addr =
         omega only (inside, order.has_plan, order.has_frame, order.is_low, regs.fp) in
       let readable =
-        all_read_of_in {abi = mini_abi image_base this.host.places} {setting = this.host.setting}
-          {now = cur} addr 8
+        all_read_of_in {abi = mini_abi this.host} {setting = this.host.setting} {now = cur} addr 8
           λ a lo hi. grind_qf only (
             is_unreachable this {scope = scope} frame.in_frame valid.0 a
               (inr (omega only (lo, hi, inside, order.has_plan, order.has_frame)))) in
@@ -304,8 +303,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                   omega only (has.sp, fits, low, order.has_frame, order.is_low) in
                 let before = subst⁻¹ (λ m. IsLaidOut this scope m old) m1.memory frame in
                 let writable =
-                  all_write_of_in {abi = mini_abi image_base this.host.places}
-                    {setting = this.host.setting} {now = mid} addr 8
+                  all_write_of_in {abi = mini_abi this.host} {setting = this.host.setting}
+                    {now = mid} addr 8
                     λ a lo hi. grind_qf only (
                       is_unreachable this {scope = scope} before.in_frame valid.0 a (
                         inl (

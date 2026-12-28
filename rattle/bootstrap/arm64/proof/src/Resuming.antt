@@ -68,7 +68,7 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : RattleFunction.Processor.Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   abbrev pub Continuation : Scope this → ℕ → (Flow → Computation) → GoalArm64 this → Type 0
   Continuation scope end rest goal =
@@ -251,9 +251,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                   is_unreachable this {scope = scope} frame valid_now a
                     (inr (omega only (facts, lo, hi, nonempty))) in
               let can =
-                all_write_of_in {abi = mini_abi image_base this.host.places}
-                  {setting = this.host.setting} {now = later} place 8
-                  λ a lo hi. grind_qf only (mem, hidden a lo hi) in
+                all_write_of_in {abi = mini_abi this.host} {setting = this.host.setting}
+                  {now = later} place 8 λ a lo hi. grind_qf only (mem, hidden a lo hi) in
               let actual : trunc 64
                     (read_sp later.cpu.registers r_fp + (2 ^ 64 - home.depth % 2 ^ 64))
                   ≡ place =

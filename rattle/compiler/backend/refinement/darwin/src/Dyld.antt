@@ -82,7 +82,7 @@ pub data LibSysSym : Type 0 where
 
 abbrev pub libsys_name : LibSysSym → String
 libsys_name sym_main_return_exit = "__rattle_main_exit"
-libsys_name sym_pthread_exit = "__rattle_pthread_exit"
+libsys_name sym_pthread_exit = "_pthread_exit"
 libsys_name sym_mmap = "_mmap"
 libsys_name sym_munmap = "_munmap"
 libsys_name sym_mprotect = "_mprotect"
@@ -114,13 +114,13 @@ find_posix_row _ [] _ = none
 find_posix_row idx (r ∷ rest) name =
     cond (same_str name r.symbol) (some (sym_posix_row idx)) (find_posix_row (suc idx) rest name)
 
--- The two return trampolines are internal. Neither is a dylib export.
+-- The trampoline to which main returns is internal, and no dylib export.
 abbrev pub fixed_imports : List LibSysSym
 fixed_imports = [ sym_mmap, sym_munmap, sym_mprotect, sym_pthread_create, sym_pthread_detach,
-    sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, sym_os_sync_wait,
-    sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all, sym_tlv_bootstrap,
-    sym_error, sym_exit, sym_abort, sym_os_sync_wait_timeout, sym_pthread stack_addr,
-    sym_pthread stack_extent ]
+    sym_pthread_exit, sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake,
+    sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all,
+    sym_tlv_bootstrap, sym_error, sym_exit, sym_abort, sym_os_sync_wait_timeout,
+    sym_pthread stack_addr, sym_pthread stack_extent ]
 
 abbrev pub lookup_libsys_name : String → Option LibSysSym
 lookup_libsys_name name = elim (find (λ s. same_str name (libsys_name s)) fixed_imports) [

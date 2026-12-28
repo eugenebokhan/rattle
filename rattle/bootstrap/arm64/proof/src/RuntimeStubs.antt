@@ -9,7 +9,7 @@ from Rattle.object.types use symbol-Runtime as Runtime
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use
     holds_of_represents, holds_unit, represents_of_holds
-from RattleArm64.Step use MayRun, Registers, exec_instr
+from RattleArm64.Step use Registers, exec_instr
 from RattleArm64.Syntax use Instr, brk, trap, udf
 from RattleArm64.Words use trunc
 from RattleBehavior.Behavior use overflowed, panicked
@@ -22,7 +22,7 @@ from RattleDarwinProcess.LibSystem use
     WaitCall, map_failed, posix_row_of, preserves_aapcs64, wait_call
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use ThreadEnv
-from RattleDarwinProcess.Services use OwnAnswer, own_service, trap_service
+from RattleDarwinProcess.Services use OwnAnswer, gone_back, on_the_way, own_service, trap_service
 from RattleDenotation.Intrinsics use null
 from RattleDenotation.Operations use Builtin, Request, on_memory, on_world
 from RattleFunction.Operations use IsRoutine, number, wake_count
@@ -32,7 +32,7 @@ from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Moves use public_is_shared
 from RattleFunction.Simulation use State
 from RattleIntegers.Integer use ℤ
-from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.MemoryOp use MemoryOp
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use u32, u64
@@ -43,10 +43,10 @@ from RattleMemory.Memory use pointer_into
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, reserve
 from RattleMiniArm64Proof.Alone use
-    Alone, Backs, alone_carries, backs, beginning, linked_build, own_stack, runs_alone, then_on,
-    there
+    Alone, Backs, alone_carries, backs, beginning, goes_home, linked_build, own_stack, runs_alone,
+    then_on, there
 from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, runtime_linked
-from RattleMiniArm64Proof.Main use linked_word
+from RattleMiniArm64Proof.Main use is_low, linked_word
 use RattleMiniArm64Proof.Mapping
 from RattleMiniArm64Proof.Mapping use
     asked_pages, at_least_one, given_pages, maps_with, or_null, unmaps_with
@@ -64,7 +64,7 @@ from RattleThreads.Kernel use
 from RattleThreads.Stubs use
     Condition, Does, DoesUnmap, IsCalled, IsPublicIn, Knowledge, MakesRoom, ReturnsOn, ReturnsPages,
     ReturnsValue, RunsWithin, encoding_in, provenance_of, scratch_of
-from native.Bool use eqb
+from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, not, true, true≢false
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
@@ -73,7 +73,8 @@ from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (others : Build (cpu link))
     (region : Region) (is_region : IsRegion (linked_build link main failure_size others) region)
-    (arm : others.source.program.declarations.target ≡ apple_arm64) where
+    (arm : others.source.program.declarations.target ≡ apple_arm64)
+    (sees : link.sees_returns ≡ true) where
   abbrev pub build : Build (cpu link)
   build = linked_build link main failure_size others
 
@@ -84,19 +85,30 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
       → link.launch.table.resolve r.pc ≡ some symbol
   entered {symbol} valid at = rw at (link.launch.table.round_trip symbol valid)
 
+  pub symbol_is_low : {symbol : LibSysSym} {r : Registers}
+      → link.launch.table.resolve r.pc ≡ some symbol
+      → leb on_the_way r.pc ≡ false
+  symbol_is_low {r = r} found =
+      let table = link.launch.table in
+      by_test (in_range table.island r.pc) (λ inside. grind_qf only (inside, table.aligned_island))
+        λ outside. absurd (none-ne-some _ (sym (table.outside_island r.pc outside) ∙ found))
+
   pub asks_kernel : {symbol : LibSysSym} {r : Registers} {service : Service}
       → link.launch.table.resolve r.pc ≡ some symbol
       → posix_row_of symbol ≡ none
       → own_service main symbol r ≡ some service
       → build.host.kernel.service_at r ≡ some service
-  asks_kernel found own asks = rw (found, own) asks
+  asks_kernel {r = r} found own asks = rw (symbol_is_low {r = r} found, found, own) asks
 
   answers : {symbol : LibSysSym} {before after : Registers} {result : ℤ}
       → link.launch.table.resolve before.pc ≡ some symbol
       → posix_row_of symbol ≡ none
       → build.host.kernel.Resumes before result after
-      → (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
-  answers found own resumes = rw (found, own) at resumes
+      → on_the_way ≤ after.pc
+        × (preserves_aapcs64 before (gone_back after) ≡ true)
+        × OwnAnswer main symbol result (after.x 0)
+  answers found own (high, resumes) =
+      let both = rw (found, own) at resumes in (high, both.0, both.1)
 
   -- An instruction that runs isn't one of the two traps.
   not_a_trap : (rights : Rights) (instr : Instr) (cpu : Cpu Registers)
@@ -106,13 +118,15 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
   not_a_trap _ (trap brk _) _ runs = absurd (true≢false (sym runs))
   not_a_trap _ _ _ _ = refl
 
-  pub ordinary : (rights : Rights) (cpu : Cpu Registers)
-      → MayRun build.host.image rights cpu
-      → build.host.kernel.service_at cpu.registers ≡ none
-  ordinary rights cpu may =
-      rw ((linked_word link cpu.registers.pc may.word may.fetched).0, may.fetched, may.decoded,
-          not_a_trap rights may.instr cpu may.runs)
+  pub ordinary : (rights : Rights) (now : Cpu Registers)
+      → (cpu link).MayRun build.host.image rights now
+      → build.host.kernel.service_at now.registers ≡ none
+  ordinary rights now (inl may) =
+      let pc = now.registers.pc in
+      rw (is_low link pc may.word may.fetched, (linked_word link pc may.word may.fetched).0,
+          may.fetched, may.decoded, not_a_trap rights may.instr now may.runs)
         refl
+  ordinary _ _ (inr (_, (_, (high, _, _)))) = grind_qf only high
 
   pub overflows : (r : Registers)
       → build.host.image.entry overflow ≡ some r.pc
@@ -123,7 +137,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
       let read =
         fetches link offset (trap brk 1) 0xd4200020 r.pc code refl
           (some-injective _ _ (sym entry ∙ at)) in
-      rw ((linked_word link r.pc _ read).0, read) refl
+      rw (is_low link r.pc _ read, (linked_word link r.pc _ read).0, read) refl
 
   pub panics : (r : Registers)
       → build.host.image.entry panic ≡ some r.pc
@@ -133,7 +147,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
       let at = runtime_linked link panic Runtime.Panic offset refl found in
       let read =
         fetches link offset (trap udf 0) 0 r.pc code refl (some-injective _ _ (sym entry ∙ at)) in
-      rw ((linked_word link r.pc _ read).0, read) refl
+      rw (is_low link r.pc _ read, (linked_word link r.pc _ read).0, read) refl
 
   abbrev pub declarations : Declarations
   declarations = as_x86 others.source.program.declarations
@@ -301,7 +315,8 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         {A : Type 0} {ask : LibSysSym → Registers → Option A} {it : A} {gives : ℕ → ℕ}
         {now : State (cpu link)} (value : Value)
         (calling : Calling link stack Ending ask it first gives now) (after : Cpu Registers)
-        → preserves_aapcs64 now.cpu.registers after.registers ≡ true
+        → on_the_way ≤ after.registers.pc
+        → preserves_aapcs64 now.cpu.registers (gone_back after.registers) ≡ true
         → ((a : ℕ)
             → scratch_of build region known routine arguments start a ≡ true
             → after.bytes a ≡ now.cpu.bytes a)
@@ -312,30 +327,40 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
                 value
                 (word_bytes (gives (after.registers.x 0))))
         → ReturnsValue build region known routine arguments start value after
-    goes_back {gives = gives} {now} value calling after saves same holds =
-        let later : State (cpu link) = record now { cpu = after } in
-        let on : SameMeta now later = record {
-          thread = refl;
-          memory = refl;
-          frames = refl;
-          touched = refl;
-          steps = refl;
-          tables = refl;
-          instructions = omega;
-        } in
-        let meta = same_meta_trans calling.meta on in
+    goes_back {gives = gives} {now} value calling after high saves same holds =
         let (above, fits) = is_below in
         let room = has_room in
-        let framed =
-          answered link stack now.cpu.registers (refl, λ _ _ _. refl, refl, refl) calling.framed on
-            saves
-            (λ a inside from.
-              same a (grind_qf only (inside, from, calling.framed.sp, above, fits, room)))
-            λ a mine. same a (grind_qf only (mine, fits)) in
-        returns_with {later = later} value _ meta.memory meta.touched
-          (calling.resumes first later alone_room meta framed
-            (grind_qf only (saves, calling.framed.words.0 30 omega)))
-          holds
+        let sp = calling.framed.sp in
+        let same_sp : after.registers.sp ≡ now.cpu.registers.sp = grind_qf only saves in
+        goes_home link main failure_size others region top fits (omega only is_region.has_stack)
+          after sees high (omega only (same_sp, sp, room)) (omega only (same_sp, sp, above))
+          λ last is_back keeps.
+            let later : State (cpu link) = record now { cpu = last } in
+            let on : SameMeta now later = record {
+              thread = refl;
+              memory = refl;
+              frames = refl;
+              touched = refl;
+              steps = refl;
+              tables = refl;
+              instructions = omega;
+            } in
+            let meta = same_meta_trans calling.meta on in
+            let saved : preserves_aapcs64 now.cpu.registers last.registers ≡ true =
+              rw is_back saves in
+            let framed =
+              answered link stack now.cpu.registers (refl, λ _ _ _. refl, refl, refl) calling.framed
+                on saved
+                (λ a inside from.
+                  keeps a (omega only (same_sp, from))
+                  ∙ same a (grind_qf only (inside, from, sp, above, fits, room)))
+                λ a mine.
+                  keeps a (grind_qf only (mine, same_sp, sp))
+                  ∙ same a (grind_qf only (mine, fits)) in
+            returns_with {later = later} value _ meta.memory meta.touched
+              (calling.resumes first later alone_room meta framed
+                (grind_qf only (saved, calling.framed.words.0 30 omega)))
+              (rw is_back holds)
 
     pub begins_at : {offset : ℕ}
         → build.host.image.entry routine ≡ some (base link + offset)
@@ -382,8 +407,8 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         let found = entered {r = now.cpu.registers} calling.is_valid calling.at in
         there link main failure_size others region top {now = now} (asks_kernel found row asks,
           λ result after resumes same_bytes.
-            goes_back unit calling after (answers {before = now.cpu.registers} found row resumes).0
-              same_bytes
+            let (high, saves, _) = answers {before = now.cpu.registers} found row resumes in
+            goes_back unit calling after high saves same_bytes
               λ later _. holds_as_x86 arm (holds_unit declarations refl stands later.memory _))
 
   -- The words that the arguments are in.
@@ -643,20 +668,21 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
               there link main failure_size others region (top does called) {now = now}
                 (asks_kernel entry row asks,
                   (λ error after resumes same_bytes.
-                    let (saves, returned) =
+                    let (high, saves, returned) =
                       answers {before = now.cpu.registers} {after = after.registers} entry row
                         resumes in
                     let failed : after.registers.x 0 ≡ map_failed = rw is at returned in
                     inl (
-                      goes_back does called (ptr null) calling after saves same_bytes
+                      goes_back does called (ptr null) calling after high saves same_bytes
                         λ later _. a_word_holds (rw failed omega) (rw failed refl) tt),
-                  λ address block low high after resumes same_bytes.
-                    let (saves, returned) =
+                  λ address block low below after resumes same_bytes.
+                    let (high, saves, returned) =
                       answers {before = now.cpu.registers} {after = after.registers} entry row
                         resumes in
                     let given : after.registers.x 0 ≡ address = rw is at returned in
                     let kept : or_null (after.registers.x 0) ≡ address =
-                      rw given (grind_qf only high) in
-                    goes_back does called (ptr (pointer_into block address)) calling after saves
-                      same_bytes
-                      λ later is_public. a_word_holds (rw kept (omega only high)) kept is_public))))
+                      rw given (grind_qf only below) in
+                    goes_back does called (ptr (pointer_into block address)) calling after high
+                      saves same_bytes
+                      λ later is_public.
+                        a_word_holds (rw kept (omega only below)) kept is_public))))

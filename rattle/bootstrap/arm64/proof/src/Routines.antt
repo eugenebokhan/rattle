@@ -76,7 +76,7 @@ signature_of_routine _ _ = (refl, refl)
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : RattleFunction.Processor.Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   -- An unresolved symbol emits invalid code, which cannot be placed in the image.
   location : {pc : ℕ} (symbol : Runtime) (args : List Passed) (home : Home)

@@ -29,15 +29,15 @@ from RattleDenotation.Intrinsics use null
 use RattleDenotation.Operations
 from RattleDenotation.Operations use
     Builtin, BuiltinAnswer, RequestAnswer, abort, on_memory, on_world
-from RattleDenotation.Platform use Event, calls_in, map_refused, spawn_refused
+from RattleDenotation.Platform use Event, calls_in, map_refused
 from RattleFunction.Agreement use Agree, Encodes, IsPublic, has_byte, own_part
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, IsExit
 from RattleFunction.Operations use
     Finds, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin, maps, number,
-    perform_local, remaps, resumed, routine_result, spawns, touched_after, unmaps, waits, wakes
+    perform_local, remaps, resumed, routine_result, touched_after, unmaps, waits, wakes
 from RattleFunction.Processor use
-    Access, Cpu, Routine, Setting, reads, remap_pages, spawn, updates, wait, wake, writes
+    Access, Cpu, Routine, Setting, reads, remap_pages, updates, wait, wake, writes
 from RattleFunction.Proofs.Blocks use any_at, by_test
 from RattleFunction.Proofs.Frame use private_unless_owned
 from RattleFunction.Simulation use
@@ -50,14 +50,12 @@ from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, map_pages, unmap_pages
 from RattleLanguage.Options use any, bind
 from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, u64, user_abort
 from RattleLanguage.Target use Target, apple_arm64
-from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Pointer, Provenance, Value, ptr, unit
 use RattleMachine.History
 from RattleMachine.History use after_wake, join
 from RattleMachine.Machine use
     Outcome, Step, StepBy, Steps, aborted, awaken, ending, exhausts, faulted, first_step, halted,
-    halts, is_asleep, moves, no_steps, performs, returned, running, schedules, spawn_fails,
-    violates, wakes_up
+    halts, is_asleep, moves, no_steps, performs, returned, running, schedules, violates, wakes_up
 from RattleMachine.Proofs.Progress use
     Goes, by_option, latest_goes, load_goes, record_goes, required_goes, skips_none
 from RattleMachine.Thread use Caller, Computation, Thread, new_thread
@@ -65,7 +63,7 @@ from RattleMachine.World use RequestChoice, World, access_at, perform, plain_acc
 from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, perform_memory, pointer_into
 from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
 from RattleMiniArm64.Directory use places
-from RattleMiniArm64.Runtime use remap_pages_code, spawn_code
+from RattleMiniArm64.Runtime use remap_pages_code
 from RattleMiniArm64Proof.A64.State use WordsWellFormed, words_hold
 from RattleMiniArm64Proof.InitialMemory use launched
 from RattleMiniArm64Proof.Linker use
@@ -104,7 +102,7 @@ from RattleThreads.Proofs.Sharing.Cutting use cutting_found, cutting_is_possible
 from RattleThreads.Proofs.Steps.Settle use faulted_ending
 from native.Bool use all_below, eqb, leb, of_all_below
 from native.List use length
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some, some-injective
@@ -248,7 +246,8 @@ Back link origin word =
 reaches_back : (link : Loaded) → Ends link (whole_stack link) (Back link)
 reaches_back link = record { carries = λ _ _. reaches_carries; done = arrives }
 
-mod _ (link : Loaded) where
+-- This theorem doesn't follow libSystem on its way back.
+mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
   abbrev setting : Setting
   setting = (host link).setting
 
@@ -710,7 +709,7 @@ mod _ (link : Loaded) where
     refusal : {o : Builtin} {routine : Routine} {args : List Value}
         → IsRoutine o routine args
         → Option (Refusal o routine)
-    unfolding remap_pages_code spawn_code
+    unfolding remap_pages_code
     refusal (remaps {pointer} {size} {new_size}) =
         let (offset, found, code) = (core link).remaps in
         some (record {
@@ -725,22 +724,6 @@ mod _ (link : Loaded) where
                 refl, inl rested, refl);
           };
           zero = λ _. (omega, refl, tt);
-        })
-    refusal (spawns {callee} {argument = argument} {asked}) =
-        let (offset, found, code) = (core link).spawns in
-        some (record {
-          offset = offset;
-          code = code;
-          entry = runtime_linked link spawn Runtime.Spawn offset refl found;
-          said = record {
-            answer = false;
-            step = λ next callers _ w rested.
-                inr (record w { trace = w.trace ++ [ spawn_refused asked ] },
-                  spawn_fails (Operations.call callee [ ptr argument ] (scalar Ty.unit)) next
-                    callers,
-                  refl, inl rested, drops_refusals w.trace [ spawn_refused asked ] refl);
-          };
-          zero = λ _. refl;
         })
     refusal _ = none
 
@@ -1056,7 +1039,9 @@ mod _ (link : Loaded) where
             ] ∣₁
         advance {now} (assumes next) pair =
             advance (next (valid link pair.current now refl pair.mapped)) pair
-        advance {now} (by_instruction may next) pair =
+        advance (by_instruction (inr (_, (seen, _))) _) _ =
+            absurd (false≢true (sym no_returns ∙ seen))
+        advance {now} (by_instruction (inl may) next) pair =
             let permission = plain_rights (cpu link) setting now in
             let (q, steps, one, after, move, _, current, perms, trace, _) =
               execute link {Then = λ _. Unit} now permission pair.current
@@ -1064,7 +1049,7 @@ mod _ (link : Loaded) where
                   (covers setting (usable pair.process) (cpu link) now pair.mapped))
                 (forbids_image setting (usable pair.process) (cpu link) now pair.mapped)
                 (may, λ _ _. tt) in
-            advance (next after move) (moved now pair q after steps one current perms trace)
+            advance (next after (inl move)) (moved now pair q after steps one current perms trace)
         advance (by_cache {access} _ word _ _ _ _) _ = absurd (no_cache access word)
         advance {now} (by_step {thread} move next) pair = advance next (
             silent now pair thread now.touched (moves (thread_step {program = source.program} move))

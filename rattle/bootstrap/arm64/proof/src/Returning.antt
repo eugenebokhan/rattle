@@ -82,11 +82,10 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev processor : RattleFunction.Processor.Processor
-  processor = arm64 (mini_abi image_base this.host.places)
+  processor = arm64 (mini_abi this.host)
 
   abbrev pub Exits : GoalArm64 this
-  Exits =
-      IsExit (arm64 (mini_abi image_base this.host.places)) this.host.setting this.site this.start
+  Exits = IsExit (arm64 (mini_abi this.host)) this.host.setting this.site this.start
 
   abbrev pub finish : Flow → Computation
   finish flow = or_fault (returned_value this.prepared.context this.prepared.f.result flow)
@@ -199,21 +198,17 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           let readable : (address : ℕ)
               → fp ≤ address
               → address < fp + 16
-              → may_read_at {abi = mini_abi image_base this.host.places} this.host.setting st1
-                  address
-                ≡ true =
+              → may_read_at {abi = mini_abi this.host} this.host.setting st1 address ≡ true =
             λ a lo hi.
               let private_slot =
                 is_unreachable this {scope = scope} frame wf a (inr (omega only (lo, hi))) in
               grind_qf only (private_slot, memory) in
           let read_fp =
-            all_read_of_in {abi = mini_abi image_base this.host.places}
-              {setting = this.host.setting} {now = st1} fp 8
+            all_read_of_in {abi = mini_abi this.host} {setting = this.host.setting} {now = st1} fp 8
               λ a lo hi. readable a lo (omega only hi) in
           let read_lr =
-            all_read_of_in {abi = mini_abi image_base this.host.places}
-              {setting = this.host.setting} {now = st1} (fp + 8) 8
-              λ a lo hi. readable a (omega only lo) (omega only hi) in
+            all_read_of_in {abi = mini_abi this.host} {setting = this.host.setting} {now = st1}
+              (fp + 8) 8 λ a lo hi. readable a (omega only lo) (omega only hi) in
           let ok2 : exec_instr (plain_rights processor this.host.setting st1) i2 c1 ≡ some c2 =
             grind_qf only (read_fp, read_lr, aligned, order.is_low, read_le_eq_load 8 fp s.bytes,
               read_le_eq_load 8 (fp + 8) s.bytes, saved_fp, saved_lr, ends_low_arm64 p2,

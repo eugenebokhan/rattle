@@ -423,7 +423,7 @@ pub data UlockWakeOutcome (address : ℕ) (every : Bool) (is_asleep is_woken : T
 pub record ExitCallEffect (before : Registers) (code : ℕ) : Type 0 where
   pub exit_code : code ≡ before.x 0 % 256
 
--- `__rattle_pthread_exit()` terminates only a non-main worker thread.
+-- `_pthread_exit()` terminates only a non-main worker thread.
 pub record PthreadExitEffect (tid : ThreadId) : Type 0 where
   pub not_main : ¬ (tid ≡ 0)
 

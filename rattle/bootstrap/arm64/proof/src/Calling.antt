@@ -89,7 +89,7 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : RattleFunction.Processor.Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   abbrev declarations : RattleLanguage.Types.Declarations
   declarations = this.host.setting.program.declarations

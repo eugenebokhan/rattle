@@ -6,7 +6,7 @@
 pub mod Litmus
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
 from RattleArm64.Decode use decode, encode, svc_not_decoded
-from RattleArm64.Processor use Abi, arm64
+from RattleArm64.Processor use Abi, arm64, in_image
 use RattleArm64.Simd as Sm
 from RattleArm64.Step use
     MayRun, Registers, Step, exec_instr, fetch_word, is_stxr_fail, step_outcome
@@ -476,6 +476,7 @@ pub record PassesTwoPtrs (encoding : Encoding) (arguments : List Value) (cpu : C
 
 abbrev pub test_abi : Abi
 test_abi = record {
+  outside = record { MayRun = λ _ _. ⊥; Step = λ _ _. ⊥ };
   Tables = Unit {0};
   cache = λ _. no_cache;
   Passes = λ _ _ encoding _ _ arguments cpu. PassesTwoPtrs encoding arguments cpu;
@@ -720,11 +721,12 @@ copy_implemented site start has_id entered =
                                   subst⁻¹
                                     (λ th. Reaches P test_setting Goal (record s1 { thread = th }))
                                     s1_st
-                                    (by_instruction mr0 λ cpu1 st1.
+                                    (by_instruction (inl mr0) λ cpu1 st1.
                                       let cpu1_eq : cpu1 ≡ exp1 =
                                         step_non_stxr test_setting.image rights1 s1.cpu cpu1 exp1
                                           0x39400002 (load_store a1 load_u (unsigned_off 0) 0 2)
-                                          mr0.fetched decode_0 (λ f. f) exec0 st1 in
+                                          mr0.fetched decode_0 (λ f. f) exec0
+                                          (in_image mr0.fetched st1) in
                                       let s1b =
                                         after_instruction P test_setting
                                           (record s1 {
@@ -848,7 +850,7 @@ copy_implemented site start has_id entered =
                                               Reaches P test_setting Goal
                                                 (record s2 { thread = th }))
                                             (ap (λ top. at_node top site.callers) (root-node _))
-                                            (by_instruction mr1 λ cpu2 st2.
+                                            (by_instruction (inl mr1) λ cpu2 st2.
                                               let cpu2_eq : cpu2 ≡ exp2 =
                                                 step_non_stxr test_setting.image rights2 exp1 cpu2
                                                   exp2 0x39000022
@@ -856,7 +858,7 @@ copy_implemented site start has_id entered =
                                                   fetch_1 decode_1 (λ f. f) exec1
                                                   (subst
                                                     (λ c. Step test_setting.image rights2 c cpu2)
-                                                    cpu1_eq st2) in
+                                                    cpu1_eq (in_image mr1.fetched st2)) in
                                               let s4 = after_instruction P test_setting s2 cpu2 in
                                               let exp3 : Cpu Registers = record exp2 {
                                                 registers = record exp2.registers {
@@ -877,14 +879,14 @@ copy_implemented site start has_id entered =
                                                     decoded = decode_2;
                                                     runs = refl;
                                                   }) in
-                                              by_instruction mr2 λ cpu3 st3.
+                                              by_instruction (inl mr2) λ cpu3 st3.
                                                 let cpu3_eq : cpu3 ≡ exp3 =
                                                   step_non_stxr test_setting.image rights4 exp2 cpu3
                                                     exp3 0xd65f03c0 (branch_reg ret 30) fetch_2
                                                     decode_2 (λ f. f) exec2
                                                     (subst
                                                       (λ c. Step test_setting.image rights4 c cpu3)
-                                                      cpu2_eq st3) in
+                                                      cpu2_eq (in_image mr2.fetched st3)) in
                                                 arrives (inl (record {
                                                   result = unit;
                                                   is_returning = refl;

@@ -102,6 +102,24 @@ pub mod intrinsics {
     pub const fn truncating_cast<From, To>(a: From) -> To;
 }
 
+pub mod threads {
+    /// Returns whether it started a thread. A stack size of 0 means the default.
+    #[intrinsic = "spawn"]
+    pub unsafe fn spawn<T>(entry: unsafe fn(*mut T), argument: *mut T, stack_size: u64) -> bool;
+
+    #[intrinsic = "wait"]
+    pub unsafe fn wait(word: *const u32, expected: u32);
+
+    #[intrinsic = "wake"]
+    pub fn wake_all(word: *const u32);
+
+    #[intrinsic = "atomic_load"]
+    pub unsafe fn atomic_load<T>(source: *const T) -> T;
+
+    #[intrinsic = "fetch_add"]
+    pub unsafe fn fetch_add<T>(target: *mut T, amount: T) -> T;
+}
+
 pub mod darwin {
     #[system_call = "getpid"]
     pub unsafe fn getpid() -> isize;

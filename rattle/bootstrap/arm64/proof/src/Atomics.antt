@@ -11,7 +11,7 @@ from Rattle.assembler.specs.Machine use byte_count, load, stored
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit, holds_weaken, represents_of_holds
 from RattleArm64.Decode use decode, encode
-from RattleArm64.Processor use arm64
+from RattleArm64.Processor use arm64, in_image
 from RattleArm64.Step use
     Registers, bits_of, exec_instr, is_stxr_fail, read_gpr_w, step_outcome, write_xzr
 from RattleArm64.Syntax use
@@ -326,7 +326,7 @@ mod _ (setting : Setting) (order : Ordering) (cpu : Cpu Registers) (address : �
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   -- MIR can't reach this function's homes, or its callers' bytes.
   record IsHidden (memory : Memory) : Type 0 where
@@ -448,14 +448,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                     let it =
                       matches shared bytes after memory at_pc grows new_frame well_formed
                         performed in
-                    (record {
+                    (inl (record {
                       word = word;
                       instr = i;
                       fetched = has_word;
                       decoded = decoded;
                       runs = rw it.runs refl;
-                    },
-                      λ last step. elim (step_outcome has_word decoded step) [
+                    }),
+                      λ last step. elim (step_outcome has_word decoded (in_image has_word step)) [
                         | inl result ↦
                             let is_last = some-injective last it.last (sym result ∙ it.runs) in
                             rw is_last it.frame.is_laid_out.in_frame.agree
@@ -476,7 +476,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                     let it =
                       matches shared bytes after memory at_pc grows new_frame well_formed
                         performed in
-                    elim (step_outcome has_word decoded step) [
+                    elim (step_outcome has_word decoded (in_image has_word step)) [
                       | inl result ↦
                           let is_last = some-injective last it.last (sym result ∙ it.runs) in
                           synchronizing {scope = scope} {locals = locals}

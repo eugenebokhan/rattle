@@ -129,8 +129,8 @@ pub record Activation (image_base : ℕ) : Type 1 where
   pub links : Linkage host
   pub site : CallSite
   pub prepared : PreparedFunction host site.callee
-  pub start : State (arm64 (mini_abi image_base host.places))
-  pub is_entry : IsOwnEntry (arm64 (mini_abi image_base host.places)) host.setting site start
+  pub start : State (arm64 (mini_abi host))
+  pub is_entry : IsOwnEntry (arm64 (mini_abi host)) host.setting site start
   pub is_valid : IsWellFormed host.setting start.memory start.cpu.bytes
   pub by_words : site.way ≡ 1
   pub returns_expected_type : prepared.result ≡ site.result_type
@@ -140,7 +140,7 @@ pub record Activation (image_base : ℕ) : Type 1 where
 
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev pub GoalArm64 : Type 1
-  GoalArm64 = State (arm64 (mini_abi image_base this.host.places)) → Type 0
+  GoalArm64 = State (arm64 (mini_abi this.host)) → Type 0
 
   abbrev pub entry_cpu : Cpu Registers
   entry_cpu = this.start.cpu
@@ -161,7 +161,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
 
   abbrev pub the_start : Start this.host.setting
   the_start =
-      let abi = mini_abi image_base this.host.places in
+      let abi = mini_abi this.host in
       record {
         top =
             abi.frame_top this.host.setting (routine_of this.site) this.site.arguments
@@ -253,14 +253,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev pub At :
       (Goal : GoalArm64) → List Stack.Frame → Computation → Heap → (pc : ℕ) → Cpu Registers → Type 0
   At Goal frames tree h pc cpu =
-      (cur : State (arm64 (mini_abi image_base this.host.places)))
+      (cur : State (arm64 (mini_abi this.host)))
       → cur.thread ≡ resumed tree this.site.callers
       → cur.memory ≡ h.memory
       → cur.frames ≡ frames
       → cur.touched ≡ h.touched
       → cur.cpu ≡ cpu
       → cpu.registers.pc ≡ pc
-      → Reaches (arm64 (mini_abi image_base this.host.places)) this.host.setting Goal cur
+      → Reaches (arm64 (mini_abi this.host)) this.host.setting Goal cur
 
   pub record IsOwed (scope : Scope) (command : Command) (changed : Locals) (h : Heap)
       (cpu : Cpu Registers) : Type 0 where
@@ -408,9 +408,9 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   is_aside_of _ is_not = grind_qf only (is_not, is_ordered.has_reserve)
 
   unfoldable pub station_of :
-      {scope : Scope} {bytes : ℕ → ℕ} (cur : State (arm64 (mini_abi image_base this.host.places)))
+      {scope : Scope} {bytes : ℕ → ℕ} (cur : State (arm64 (mini_abi this.host)))
       → IsLaidOut scope cur.memory bytes
-      → IsValid (arm64 (mini_abi image_base this.host.places)) this.host.setting cur
+      → IsValid (arm64 (mini_abi this.host)) this.host.setting cur
       → Station this.host.setting cur
   unfolding readable_low writable_low is_aside_of
   station_of {scope} cur frame valid =
@@ -471,24 +471,24 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
 
   pub command_finishes :
       {Goal : GoalArm64} {scope : Scope} {command : Command} {bytes : ℕ → ℕ} {h : Heap} {pc : ℕ}
-      {cpu : Cpu Registers} (cur : State (arm64 (mini_abi image_base this.host.places)))
+      {cpu : Cpu Registers} (cur : State (arm64 (mini_abi this.host)))
       → cur.memory ≡ h.memory
       → cur.touched ≡ h.touched
       → cur.cpu ≡ cpu
       → cpu.registers.pc ≡ pc
-      → IsValid (arm64 (mini_abi image_base this.host.places)) this.host.setting cur
+      → IsValid (arm64 (mini_abi this.host)) this.host.setting cur
       → IsLaidOut scope h.memory bytes
       → HasRegisters cpu
       → load 8 (frame_pointer - image_depth) cpu.bytes ≡ image_base
       → CanRun the_frame (rights_in h) cpu.bytes command
       → AtArm64 this.host.setting.image (command_code this.host.places command) pc
-      → ((later : State (arm64 (mini_abi image_base this.host.places)))
+      → ((later : State (arm64 (mini_abi this.host)))
           → SameMeta cur later
           → later.cpu.registers.pc ≡ past (command_code this.host.places command) pc
           → HasRegisters later.cpu
           → AgreeOutside later.cpu.bytes (after the_frame command cpu.bytes)
-          → Reaches (arm64 (mini_abi image_base this.host.places)) this.host.setting Goal later)
-      → Reaches (arm64 (mini_abi image_base this.host.places)) this.host.setting Goal cur
+          → Reaches (arm64 (mini_abi this.host)) this.host.setting Goal later)
+      → Reaches (arm64 (mini_abi this.host)) this.host.setting Goal cur
   unfolding station_of
   command_finishes {scope} {command} {bytes} {h} {pc} {cpu} cur m_eq t_eq c_eq pc_eq valid frame
         registers image can placed next =

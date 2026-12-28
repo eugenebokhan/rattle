@@ -14,6 +14,7 @@ from Rattle.x64_refinement.specs.Interface use result_of
 from RattleArm64.Processor use Abi
 from RattleArm64.Step use Registers
 from RattleBehavior.Locals use layout_of_local
+from RattleDarwinProcess.Services use going_back
 from RattleFunction.Processor use Cpu, Encoding, Routine, Setting, function
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Layout use Layout
@@ -108,8 +109,24 @@ mod _ (setting : Setting) (signature : Signature) (start : Cpu Registers) where
         (i : ℕ) → 8 ≤ i → i ≤ 15 → s.registers.v i % 2 ^ 64 ≡ start.registers.v i % 2 ^ 64
     pub keeps_tpidrro : s.registers.tpidrro ≡ start.registers.tpidrro
 
-abbrev pub mini_abi : (image_base : ℕ) → Places → Abi
-mini_abi image_base places = record {
+-- Addresses referenced by code must fit both the instruction sequence and the user address space.
+
+pub record Host (image_base : ℕ) : Type 1 where
+  pub places : Places
+  pub sees_returns : Bool  -- libSystem's way back is a step of its own
+  pub setting : Setting
+  pub is_for_arm64 : setting.program.declarations.target ≡ apple_arm64
+  pub is_not_null : 0 < image_base
+  pub places_fit : (item : Item) (offset : ℕ)
+      → places item ≡ some offset
+      → offset < 2 ^ 31 × image_base + offset + 8 < 2 ^ 47
+
+abbrev pub mini_abi : {image_base : ℕ} → Host image_base → Abi
+mini_abi {image_base} host = record {
+  outside = record {
+    MayRun = λ rights cpu. (host.sees_returns ≡ true) × going_back.MayRun rights cpu;
+    Step = going_back.Step;
+  };
   Tables = Unit;
   Passes = λ setting _ Stands is_private routine arguments start.
       IsStartArm64 setting (signature_for setting routine arguments) start Stands is_private
@@ -121,19 +138,8 @@ mini_abi image_base places = record {
   is_lent = λ setting routine arguments start. in_range (
       result_place_arm64 setting (signature_for setting routine arguments) start
         (result_of routine));
-  cache = λ _ _. no_cache image_base places;
+  cache = λ _ _. no_cache image_base host.places;
 }
-
--- Addresses referenced by code must fit both the instruction sequence and the user address space.
-
-pub record Host (image_base : ℕ) : Type 1 where
-  pub places : Places
-  pub setting : Setting
-  pub is_for_arm64 : setting.program.declarations.target ≡ apple_arm64
-  pub is_not_null : 0 < image_base
-  pub places_fit : (item : Item) (offset : ℕ)
-      → places item ≡ some offset
-      → offset < 2 ^ 31 × image_base + offset + 8 < 2 ^ 47
 
 -- A direct call jumps to the linked way 1 entry for the selected function.
 abbrev pub DirectCallsLinked : {image_base : ℕ} → Host image_base → Type 0

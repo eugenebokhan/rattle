@@ -4,9 +4,9 @@
 -- The services that the runtime's routines ask of libSystem, by the registers that name them, for
 -- the proof about threads that every platform shares.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode
-from RattleArm64.Processor use Abi, arm64
+from RattleArm64.Processor use Abi, Outside, arm64
 from RattleArm64.Step use Registers, fetch_word
 from RattleArm64.Syntax use Instr, brk, trap, udf
 from RattleArm64.Words use trunc
@@ -23,14 +23,15 @@ from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use ThreadEnv
 from RattleFunction.Processor use Image
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use range
+from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use bind, only_if, ◌>>=◌
+from RattleThreads.Buffers use IsPlain, lets_write
 from RattleThreads.Kernel use
     Kernel, Service, Transfer, claims_stack, ends_process, finds_transfer, maps, sets_up, unmaps,
     waits, wakes, yields
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.List use length
-from std.Bool use cond, not, true, ◌&&◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
 from std.List use [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -74,15 +75,51 @@ OwnAnswer main (sym_pthread stack_addr) result returned =
 OwnAnswer main (sym_pthread query) _ returned = returned ≡ thread_value query main.handle main.stack
 OwnAnswer _ _ _ _ = Unit
 
+-- How much of its caller's stack a call may use.
+abbrev pub call_room : ℕ
+call_room = 4048
+
+-- While libSystem goes back to an address, PC is this far above it, where no instruction is.
+abbrev pub on_the_way : ℕ
+on_the_way = 2 ^ 64
+
+abbrev pub gone_back : Registers → Registers
+gone_back r = record r { pc = r.pc - on_the_way }
+
+-- Libpthread puts the stack that it gives a thread right below what TPIDRRO points to.
+abbrev pub is_on_own_stack : Registers → Bool
+is_on_own_stack r = in_range (range (r.tpidrro - 8192) 8192) r.sp
+
+-- What a call may have overwritten by the time it goes back. The stack that libpthread gives a
+-- thread is no part of the memory that the proof about threads knows.
+abbrev pub spoils : Registers → (address : ℕ) → Bool
+spoils r address = not (is_on_own_stack r) && leb r.sp (address + call_room) && ltb address r.sp
+
+abbrev pub going_back : Outside
+going_back = record {
+  MayRun = λ rights cpu.
+      on_the_way ≤ cpu.registers.pc
+      × IsPlain rights
+      × ((address : ℕ) → spoils cpu.registers address ≡ true → lets_write rights address ≡ true);
+  Step = λ before after.
+      (after.registers ≡ gone_back before.registers)
+      × ((address : ℕ)
+          → spoils before.registers address ≡ false
+          → after.bytes address ≡ before.bytes address);
+}
+
 mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) where
-  abbrev pub service_at : Image → Registers → Option Service
-  service_at image r = elim (table.resolve r.pc) [
+  abbrev pub service_of : Image → Registers → Option Service
+  service_of image r = elim (table.resolve r.pc) [
     | some symbol ↦ elim (posix_row_of symbol) [
       | some row ↦ only_if (not row.exits) (finds_transfer (transfer_at row r))
       | none ↦ own_service main symbol r
     ]
     | none ↦ bind (bind (fetch_word image r.pc) decode) trap_service
   ]
+
+  abbrev pub service_at : Image → Registers → Option Service
+  service_at image r = cond (leb on_the_way r.pc) none (service_of image r)
 
   -- After a failed call, a wrapper gives back its variadic argument's room and asks for `errno`.
   -- No other code sees `errno`, so here all that is one step, which ends this far on.
@@ -102,14 +139,17 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
       × (preserves_aapcs64 (past_failure row before) after ≡ true)
       × (after.x 0 ≡ 2 ^ 64 - suc n)
 
-  abbrev pub Resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
-  Resumes before result after = elim (table.resolve before.pc) [
+  abbrev pub Answers : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  Answers before result after = elim (table.resolve before.pc) [
     | some symbol ↦ elim (posix_row_of symbol) [
       | some row ↦ RowAnswers row before result after
       | none ↦ (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
     ]
     | none ↦ ⊥
   ]
+
+  abbrev pub Resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  Resumes before result after = on_the_way ≤ after.pc × Answers before result (gone_back after)
 
   -- The runtime starts no threads yet.
   abbrev pub darwin_kernel : Image → (abi : Abi) → Kernel (arm64 abi)

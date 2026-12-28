@@ -23,6 +23,7 @@ from RattleDarwinProcess.Process use
     fetch_exec_word, flush_first, flushing, image_of_process, init_process,
     init_process_preserves_wx, reachable_unkilled_when_alive, ready, set_task, snapshot, stays,
     step_then
+from RattleDarwinProcess.Services use on_the_way
 from RattleDenotation.Platform use Event, calls_in
 from RattleFunction.Cache use no_updates
 from RattleFunction.Frames use call_frame
@@ -30,7 +31,7 @@ from RattleFunction.Function use Implements, IsEntry, IsExit
 from RattleFunction.Processor use Cpu, Rights
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Compose use WholeSimulation, functions_compose
-from RattleFunction.Simulation use Executes, IsValid, State, plain_rights
+from RattleFunction.Simulation use IsValid, State, plain_rights
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Syntax use u8
@@ -59,7 +60,7 @@ from RattleThreads.Proofs.Steps.Mir use shows_exit_code
 from RattleTrees.Node use ret
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use pure
-from native.Bool use of_all_below
+from native.Bool use leb, of_all_below
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map
@@ -90,6 +91,11 @@ mod _ (link : Loaded) where
   linked_word pc w read =
       fetched_word link.dest (file link) link.launch link.valid refl pc w
         (sym (fetch_same_code (image_of_process initial) (image link) pc (same_code link)) ∙ read)
+
+  pub is_low : (pc w : ℕ) → fetch_word (image link) pc ≡ some w → leb on_the_way pc ≡ false
+  is_low pc w found =
+      by_test (in_range (image link).code pc) (λ inside. grind_qf only (inside, link.valid))
+        λ outside. absurd (grind_qf only (outside, found))
 
   -- The main thread's `errno`, which a failed call writes.
   abbrev pub is_errno : ℕ → Bool
@@ -313,7 +319,8 @@ mod _ (link : Loaded) where
       → Executing p tid now.cpu
       → Covers p.perms rights
       → ((a n : ℕ) → (image link).bytes a ≡ some n → may_write_at rights a ≡ false)
-      → Executes (cpu link) (host link).setting rights now Then
+      → MayRun (image link) rights now.cpu
+        × ((after : Cpu Registers) → ProcessorStep (image link) rights now.cpu after → Then after)
       → (q : DarwinProcess) × (steps : Reachable p q) × (advances steps ≡ 1)
         × (after : Cpu Registers) × ProcessorStep (image link) rights now.cpu after
         × Then after

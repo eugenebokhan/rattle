@@ -9,7 +9,7 @@ from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Widt
 from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Machine use byte_count, load, stored
 from RattleArm64.Decode use decode, encode
-from RattleArm64.Processor use Abi, arm64
+from RattleArm64.Processor use Abi, arm64, in_image
 from RattleArm64.Step use
     MayRun, Registers, all_read, all_write, exec_instr, fetch_word, is_stxr_fail, read_sp, read_xzr,
     step_outcome, write_sp, write_xzr
@@ -363,7 +363,10 @@ pub record Moves {abi : Abi} (Holds : State (arm64 abi) → Type 0) : Type 0 whe
 instance abbrev pub reaches_moves :
     {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0}
     → Moves (Reaches (arm64 abi) setting Goal)
-reaches_moves {setting} = record { setting = setting; by_one = by_instruction }
+reaches_moves {setting} = record {
+  setting = setting;
+  by_one = λ may next. by_instruction (inl may) λ cpu step. next cpu (in_image may.fetched step);
+}
 
 pub same_meta_after :
     {abi : Abi} {setting : Setting} {now : State (arm64 abi)} {after : Cpu Registers}

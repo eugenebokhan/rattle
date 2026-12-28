@@ -195,7 +195,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   statement_tree = run_statement this.prepared.context (local_types this.prepared.f)
 
   abbrev machine : RattleFunction.Processor.Processor
-  machine = arm64 (mini_abi image_base this.host.places)
+  machine = arm64 (mini_abi this.host)
 
   abbrev Supported : Body → Type 0
   Supported body = supports_body this.prepared.context this.prepared.plan this.links body ≡ true

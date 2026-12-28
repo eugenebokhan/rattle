@@ -186,7 +186,7 @@ pub record Guarded (plan : Plan) (entry s : Cpu Registers) : Type 0 where
 
 mod _ {image_base : ℕ} (host : Host image_base) where
   abbrev cpu : RattleFunction.Processor.Processor
-  cpu = arm64 (mini_abi image_base host.places)
+  cpu = arm64 (mini_abi host)
 
   pub relative_address : {goal : State cpu → Type 0} (offset pc address : ℕ) (cur : State cpu)
       → (pc + (2 ^ 64 - offset % 2 ^ 64)) % 2 ^ 64 ≡ address

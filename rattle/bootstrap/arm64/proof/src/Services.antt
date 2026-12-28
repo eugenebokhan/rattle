@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^�
 from Prim.Native.String use String
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
-from RattleArm64.Processor use Abi
+from RattleArm64.Processor use Abi, in_image
 from RattleArm64.Step use MayRun, Registers, Step, all_read, all_write, exec_instr, write_xzr
 from RattleArm64.Syntax use
     a8, add_sub_imm, add_sub_shift, adr, branch_reg, load_store, load_store_pair, load_u, mov_wide,
@@ -53,7 +53,7 @@ from native.Bool use leb
 from native.List use get_elem?
 from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List
-from std.Logic use ◌≢◌
+from std.Logic use inl, ◌≢◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
@@ -84,7 +84,7 @@ instance pub reaches_carries : {link : Loaded} {Goal : State (cpu link) → Type
     → Carries link (whole_stack link) (Reaches (cpu link) (host link).setting Goal)
 reaches_carries {link} = record {
   stack_is_low = grind_qf only link.valid;
-  by_one = by_instruction;
+  by_one = λ may next. by_instruction (inl may) λ cpu step. next cpu (in_image may.fetched step);
   by_image = λ next. assumes λ valid. next valid.0.has_image;
 }
 
@@ -93,7 +93,7 @@ mod _ (link : Loaded) (stack : Range) where
   setting = setting_with link stack
 
   abbrev abi : Abi
-  abi = mini_abi (base link) (places link.hints)
+  abi = mini_abi (host link)
 
   pub stepped : (now : State (cpu link)) (after : Cpu Registers)
       → SameMeta now (after_instruction (cpu link) setting now after)
@@ -283,7 +283,7 @@ mod _ (link : Loaded) (stack : Range) where
     instance abbrev pub moves : Moves Goal
     moves = record { setting = setting; by_one = carries.by_one }
 
-    -- Thread creation and remapping both answer zero at once.
+    -- Remapping answers zero at once.
     pub refuses : {now : State (cpu link)} (offset : ℕ)
         → Present link offset (emit (mov_wide true movz 0 0 0) ++ emit (branch_reg ret 30))
         → now.cpu.registers.pc ≡ base link + offset

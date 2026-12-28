@@ -44,7 +44,8 @@ abbrev pub core_imports : List String
 core_imports = [ "_mmap", "_munmap", "_os_sync_wait_on_address",
     "_os_sync_wait_on_address_with_timeout", "_os_sync_wake_by_address_any",
     "_os_sync_wake_by_address_all", "___error", "__exit", "_pthread_self",
-    "_pthread_get_stackaddr_np", "_pthread_get_stacksize_np" ]
+    "_pthread_get_stackaddr_np", "_pthread_get_stacksize_np", "_pthread_create", "_pthread_detach",
+    "_pthread_exit" ]
 
 abbrev pub row_imports_of : List DarwinRow → List String
 row_imports_of [] = []
