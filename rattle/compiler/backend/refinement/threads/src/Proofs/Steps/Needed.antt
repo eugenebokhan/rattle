@@ -17,13 +17,14 @@ from RattleThreads.Kernel use Service
 from RattleThreads.Machine use Process, Task, entered, in_kernel
 from RattleThreads.Needs use
     IsNeeded, MaySpawn, to_advise, to_discard, to_end, to_end_thread, to_map, to_map_region,
-    to_remap, to_start_thread, to_transfer, to_unmap, to_unmap_region, to_wait, to_wake, to_yield
+    to_pause, to_remap, to_start_thread, to_transfer, to_unmap, to_unmap_region, to_wait, to_wake,
+    to_yield
 from RattleThreads.Proofs.Foresight use Tags
 from RattleThreads.Proofs.Past use HasPast, is_reached
 from RattleThreads.Proofs.Protocol use
-    Sequel, Serves, Spare, for_advice, for_discard, for_end, for_map, for_release, for_remap,
-    for_reserve, for_spawn, for_transfer, for_unmap, for_unreserve, for_wait, for_wake, for_yield,
-    may_transfer
+    Sequel, Serves, Spare, for_advice, for_discard, for_end, for_map, for_pause, for_release,
+    for_remap, for_reserve, for_spawn, for_transfer, for_unmap, for_unreserve, for_wait, for_wake,
+    for_yield, may_transfer
 from RattleThreads.Proofs.Steps.Accounts use leftovers
 from RattleThreads.Proofs.Steps.Invariant use
     Behaves, Core, Delay, Ghost, IsIn, Premises, leaving, living, slice_of, unborn
@@ -86,6 +87,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           by_equality (ghost.used new_threads) 0
             (λ none_yet. past.has_spawned (omega only (has_tried, has_one, none_yet)))
             λ some_did. past.has_tried (omega only some_did))
+    serves_a_need (for_pause is_child _) = to_pause (was_spawned is_child is_in.thread)
     serves_a_need (for_end _ is_child _ _ _ _ _) =
         to_unmap_region (was_spawned is_child is_in.thread)
     serves_a_need _ = to_end

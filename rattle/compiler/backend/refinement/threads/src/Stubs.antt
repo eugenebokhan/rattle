@@ -23,7 +23,7 @@ from RattleInstances.Behavior use MayReach
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Bytes, Range, end_of, in_range, range
 from RattleLanguage.MemoryOp use MemoryOp
-from RattleLanguage.Options use is_some
+from RattleLanguage.Options use any, is_some
 from RattleLanguage.Syntax use i64, u8
 from RattleLanguage.Value use
     BlockId, Pointer, Provenance, Value, bool, fits, int, no_provenance, ptr, uninit, unit
@@ -34,7 +34,7 @@ from RattleThreads.Build use
     slot_at, slot_value, source_in
 from RattleThreads.Kernel use
     IsEnough, IsPageMultiple, LentStack, Service, Transfer, advises, discards, ends_process,
-    ends_thread, finds_transfer, in_lent, in_ranges, kernel_reads, maps, remaps, sent_from,
+    ends_thread, finds_transfer, in_lent, in_ranges, kernel_reads, maps, pauses, remaps, sent_from,
     starts_thread, unmaps, waits, wakes, yields
 from RattleThreads.Machine use HasReturn
 from native.Bool use eqb, ltb
@@ -87,6 +87,14 @@ HasBuilt built contents bytes =
 abbrev pub IsStored : Encoding → (actual : ℕ → ℕ) → Buffer → (contents : Bytes) → Type 0
 IsStored Stands actual it contents =
     (i : ℕ) → i < it.size → Stands (contents i) (actual (it.start.address + i))
+
+-- The byte is in one of the words that start here.
+abbrev pub is_told : (starts : List ℕ) (address : ℕ) → Bool
+is_told starts address = any (λ start. in_range (range start 8) address) starts
+
+abbrev pub words_from : (count from : ℕ) → List ℕ
+words_from zero _ = []
+words_from (suc count) from = from ∷ words_from count (from + 8)
 
 abbrev pub AllShared : Memory → List Buffer → Type 0
 AllShared memory buffers =
@@ -222,18 +230,27 @@ mod _ {processor : Processor} (build : Build processor) where
       Requests scratch (unmaps (kept_at build start))
         λ cpu. (result : ℤ) → OnResult scratch result Then cpu
 
-  -- It stores 0 in this many words.
-  abbrev pub Clears : (scratch : ℕ → Bool) (count from : ℕ) → Condition → Condition
-  Clears _ zero _ Then = Then
-  Clears scratch (suc count) from Then =
+  -- It stores these bytes in the words that start here.
+  abbrev pub Tells : (scratch : ℕ → Bool) (starts : List ℕ) (bytes : ℕ → ℕ) → Condition → Condition
+  Tells _ [] _ Then = Then
+  Tells scratch (start ∷ rest) bytes Then =
       RunsWithin scratch (λ _. false)
         λ cpu.
           HasImage cpu.bytes
-          → RunsOnce (atomic (writes (range from 8))) cpu.bytes
+          → RunsOnce (atomic (writes (range start 8))) cpu.bytes
               (λ after next.
-                ((address : ℕ) → in_range (range from 8) address ≡ true → after address ≡ 0)
-                × Clears scratch count (from + 8) Then next)
+                ((address : ℕ)
+                  → in_range (range start 8) address ≡ true
+                  → after address ≡ bytes address)
+                × Tells scratch rest bytes Then next)
               cpu
+
+  -- It asks the kernel for this many things that change nothing.
+  abbrev pub Pauses : (scratch : ℕ → Bool) (count : ℕ) → Condition → Condition
+  Pauses _ zero Then = Then
+  Pauses scratch (suc count) Then =
+      Requests scratch pauses
+        λ cpu. (result : ℤ) → OnResult scratch result (Pauses scratch count Then) cpu
 
   -- It leaves its region in the slot and ends, if the slot is empty.
   abbrev pub Offers : (region : Region) (index : ℕ) (IfFull : Condition) → Condition
@@ -269,12 +286,11 @@ mod _ {processor : Processor} (build : Build processor) where
 
   -- A new thread calls its function, and then finishes. To find the function it may read the cache's
   -- fixed bytes, given that memory holds the cache.
-  abbrev pub Begins : ThreadId → (region : Region) → Knowledge → Invocation → Condition
-  Begins id region known (call callee arguments result_type) first =
+  abbrev pub CallsFunction : ThreadId → (region : Region) → Knowledge → Invocation → Condition
+  CallsFunction id region known (call callee arguments result_type) first =
       let setting = setting_of build region in
       let cache = the_cache processor setting in
-      Updates cache (λ _. true) cache.empty known.tables
-      → HoldsTables processor setting known.tables first.bytes
+      HoldsTables processor setting known.tables first.bytes
       → RunsWithin (stack_below region (end_of region.stack))
           (λ address. in_cache build.host.image address && cache.is_fixed known.tables address)
           (λ start.
@@ -285,6 +301,15 @@ mod _ {processor : Processor} (build : Build processor) where
                       last
                   → Finishes id region result last))
           first
+
+  -- A thread may pause before its call, but the main one doesn't.
+  abbrev pub Begins : ThreadId → (region : Region) → Knowledge → Invocation → Condition
+  Begins id region known invocation first =
+      let cache = the_cache processor (setting_of build region) in
+      Updates cache (λ _. true) cache.empty known.tables
+      → (count : ℕ) × (id ≡ 0 → count ≡ 0)
+        × Pauses (stack_below region (end_of region.stack)) count
+            (CallsFunction id region known invocation) first
 
 -- One call of a routine.
 mod _ {processor : Processor} (build : Build processor) (region : Region) (known : Knowledge build)
@@ -448,14 +473,24 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       Requests build scratch_of (unmaps new)
         λ cpu. (result : ℤ) → OnResult build scratch_of result (MakesRoom (bool false)) cpu
 
+  -- It may leave a message for the new thread on that thread's stack.
   abbrev pub StartsThread : Invocation → (new : Range) → Condition build
-  StartsThread invocation new = Requests build scratch_of starts_thread λ cpu.
-      ((number : ℕ) → ReturnsOn (pos (suc number)) (bool true) cpu)
-      × ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) cpu)
-      × ((n : ℕ) (later : Knowledge build) (child : Cpu processor.Registers)
-          → build.host.kernel.Forks cpu.registers child.registers
-          → ((it : Provenance) → IsPublicIn build known it → IsPublicIn build later it)
-          → Begins build (suc n) (region_in build new) later invocation child)
+  StartsThread invocation new cpu =
+      (starts : List ℕ) × (message : ℕ → ℕ) × ((address : ℕ)
+        → is_told starts address ≡ true
+        → in_range (region_in build new).stack address ≡ true)
+      × Tells build scratch_of starts message
+          (Requests build scratch_of starts_thread λ asking.
+            ((number : ℕ) → ReturnsOn (pos (suc number)) (bool true) asking)
+            × ((error : ℕ) → OnResult build scratch_of (negsuc error) (GivesBack new) asking)
+            × ((n : ℕ) (later : Knowledge build) (child : Cpu processor.Registers)
+                → build.host.kernel.Forks asking.registers child.registers
+                → ((it : Provenance) → IsPublicIn build known it → IsPublicIn build later it)
+                → ((address : ℕ)
+                    → is_told starts address ≡ true
+                    → child.bytes address ≡ message address)
+                → Begins build (suc n) (region_in build new) later invocation child))
+          cpu
 
   -- It maps a region and starts a thread on it, and unmaps the region if that fails.
   abbrev pub MapsRegion : Invocation → (asked : ℕ) → Condition build
@@ -472,7 +507,8 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
       let new = kept_at build address in
       (count : ℕ) × (8 * count ≡ build.locals_size)
       × build.locals_size ≤ new.size
-      × Clears build scratch_of count (region_in build new).locals (StartsThread invocation new) cpu
+      × Tells build scratch_of (words_from count (region_in build new).locals) (λ _. 0)
+          (StartsThread invocation new) cpu
 
   abbrev pub DoesSpawn : Invocation → (asked : ℕ) → Type 0
   DoesSpawn invocation asked =

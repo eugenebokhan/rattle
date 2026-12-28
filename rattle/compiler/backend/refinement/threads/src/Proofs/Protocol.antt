@@ -42,8 +42,8 @@ from RattleThreads.Build use
     setting_of, slot_at, slot_value, source_in
 from RattleThreads.Kernel use
     IsEnough, IsFound, IsPageMultiple, LentStack, Service, Transfer, advises, bytes_in, discards,
-    ends_process, ends_thread, finds_transfer, in_ranges, kernel_reads, maps, remaps, sent_from,
-    starts_thread, transfers, unmaps, waits, wakes, whole_pages, yields
+    ends_process, ends_thread, finds_transfer, in_ranges, kernel_reads, maps, pauses, remaps,
+    sent_from, starts_thread, transfers, unmaps, waits, wakes, whole_pages, yields
 from RattleThreads.Machine use HasReturn
 from RattleThreads.Proofs.Forward use IsAccessible
 from RattleThreads.Proofs.Lending use MayLend, MayShow, SameBeside
@@ -51,7 +51,7 @@ from RattleThreads.Stubs use Loads, loads_of, transfer_of, with_built, with_foun
 from RattleTrees.Node use ret
 from native.Bool use eqb
 from native.List use get_elem?
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
@@ -77,20 +77,20 @@ mod _ (a b : ℕ → ℕ) where
           λ address low high. same address (grind_qf only (low, high)))
         (same_sent parts λ address later. same address (grind_qf only later))
 
--- Pages for a thread's region. A byte is 0 unless it may be dirty.
+-- Pages for a thread's region, and the bytes there that the thread knows.
 pub record Reserve : Type 0 where
   pub pages : Range
-  pub is_dirty : (address : ℕ) → Bool
+  pub holds : (address : ℕ) → Option ℕ
 
 abbrev pub fresh : Range → Reserve
-fresh pages = record { pages = pages; is_dirty = λ _. false }
+fresh pages = record { pages = pages; holds = λ _. some 0 }
 
 abbrev pub used : Range → Reserve
-used pages = record { pages = pages; is_dirty = λ _. true }
+used pages = record { pages = pages; holds = λ _. none }
 
-abbrev pub cleared : (word : Range) → Reserve → Reserve
-cleared word it = record it {
-  is_dirty = λ address. not (in_range word address) && it.is_dirty address;
+abbrev pub told : (word : Range) (bytes : ℕ → ℕ) → Reserve → Reserve
+told word bytes it = record it {
+  holds = λ address. cond (in_range word address) (some (bytes address)) (it.holds address);
 }
 
 -- A region that a thread holds for another. A spawn may map one and unmap one, and no more.
@@ -173,7 +173,11 @@ mod _ {processor : Processor} (build : Build processor) where
   IsClean it =
       (address : ℕ)
       → in_range (locals_in build (region_in build it.pages)) address ≡ true
-      → it.is_dirty address ≡ false
+      → it.holds address ≡ some 0
+
+  abbrev pub noted_in : Reserve → (address : ℕ) → Option ℕ
+  noted_in it address =
+      cond (in_range (whole_pages processor.paging it.pages) address) (it.holds address) none
 
   pub record IsNewborn (id : ThreadId) (region : Region) (invocation : Invocation)
       (now : State processor) : Type 0 where
@@ -378,6 +382,13 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
             → build.host.kernel.Resumes now.cpu.registers result registers
             → sequel.AfterCode no_spare (with_registers build now registers))
         → Serves (unmaps part.pages)
+    -- A new thread may ask for this before it calls its function.
+    for_pause :
+        ¬ (id ≡ 0)
+        → ((result : ℤ) (registers : processor.Registers)
+            → build.host.kernel.Resumes now.cpu.registers result registers
+            → sequel.AfterCode spare (with_registers build now registers))
+        → Serves pauses
     for_spawn :
         {asked : ℕ} (part : Reserve) (invocation : Invocation) (next : Bool → Computation)
         (callers : List Caller)
@@ -391,6 +402,7 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
             → ¬ (child_id ≡ 0)
             → build.host.kernel.Forks now.cpu.registers child.cpu.registers
             → IsNewborn build child_id (region_in build part.pages) invocation child
+            → Holds child.cpu.bytes (noted_in build part)
             → Updates
                 (the_cache processor (setting_of build region))
                 (λ _. true)
@@ -482,14 +494,14 @@ mod _ {processor : Processor} (build : Build processor) (id : ThreadId) (region 
                       (taken build to_spawn (slot_value build index found))
                       (stepped build now cpu.registers))
         → CodeMove
-    clears : (part : Reserve) (word : Range)
+    tells : (part : Reserve) (word : Range) (bytes : ℕ → ℕ)
         → spare ≡ reserved part
         → ((address : ℕ)
             → in_range word address ≡ true
             → in_range (whole_pages processor.paging part.pages) address ≡ true)
         → Executes processor (setting_of build region) (atomic (writes word)) now (λ cpu.
-          ((address : ℕ) → in_range word address ≡ true → cpu.bytes address ≡ 0)
-          × sequel.AfterCode (reserved (cleared word part)) (stepped build now cpu.registers))
+          ((address : ℕ) → in_range word address ≡ true → cpu.bytes address ≡ bytes address)
+          × sequel.AfterCode (reserved (told word bytes part)) (stepped build now cpu.registers))
         → CodeMove
     -- The thread leaves its region in the slot if that is empty.
     offers : (index : ℕ) (value : Value)

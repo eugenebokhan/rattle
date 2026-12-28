@@ -250,50 +250,54 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           (call callee [ ptr argument ] (scalar Ty.unit))
           first
   child_begins n pages are_pages known callee origin argument first is_function is_public begins
-        is_reachable holds_tables =
-      let region = region_in build pages in
-      let (usable, is_whole) = stack_fits pages are_pages in
-      let scratch = stack_below build region (stack_of region).top in
-      let in_tables = λ (address : ℕ).
-        in_cache build.host.image address
-        && ((abi_for chip interface).cache build.source.program build.host.image).is_fixed
-            known.tables address in
-      let readable =
-        λ (address : ℕ). is_some (build.host.image.bytes address) || in_tables address in
-      let thunk = load 8 (origin - 8) first.bytes in
-      let descriptor = λ (has_image : HasImage build first.bytes).
-        built.has_descriptors region known first.bytes origin callee is_reachable holds_tables
-          has_image is_function in
-      gets_reading built readable scratch in_tables _
-        (IsChildsCall build.host.image linked (defaults built) (stack_of region) origin
-          argument.address thunk)
-        _ (core_of chip first) (λ _ wanted. grind_qf only wanted)
-        (λ has_image.
-          let it = descriptor has_image in
-          begins readable scratch (it.has_room, it.is_readable) (may_push region usable)
-            (rw it.has_code (symbol_is_low linked it.symbol)))
-        (λ _ last has_image (is_call, has_argument, has_descriptor) registers shows.
-          let now = same_call shows is_call in
-          let in_rdi : chip.register registers Rdi ≡ argument.address =
-            rw shows.register has_argument in
-          let in_r10 : chip.register registers R10 ≡ origin = rw shows.register has_descriptor in
-          let it = descriptor has_image in
-          (suc it.way,
-            ((built.entry (Routine.function callee (scalar Ty.unit) (suc it.way)) it.has_symbol
-                ∙ ap some (sym (now.is_at ∙ it.has_code)),
-              is_start region usable _ _ _ _ callee [ ptr argument ] (scalar Ty.unit) now refl
-                (by_test interface.returns_by_size (λ is. rw is) λ is. rw is)
-                (write_pointer (Described known) known.memory _ built.is_for_x86 argument _
-                    (built.follows.are_words registers Rdi) is_public in_rdi,
-                  tt)
-                (rw in_r10 it.is_in_cache)),
-            λ _ _ final returned.
-              child_ends pages are_pages _ (core_of chip final) _ refl
-                (rw (← returned.is_back.0) at (
-                  now.afterwards (core_of chip final)
-                    (ap (λ saved. get_or saved 0 0) returned.keeps_registers, returned.is_back.1)))
-                final.registers (shows_itself built.follows final))))
-        first.registers (shows_itself built.follows first)
+        is_reachable =
+      (0, λ _. refl,
+        λ holds_tables.
+          let region = region_in build pages in
+          let (usable, is_whole) = stack_fits pages are_pages in
+          let scratch = stack_below build region (stack_of region).top in
+          let in_tables = λ (address : ℕ).
+            in_cache build.host.image address
+            && ((abi_for chip interface).cache build.source.program build.host.image).is_fixed
+                known.tables address in
+          let readable =
+            λ (address : ℕ). is_some (build.host.image.bytes address) || in_tables address in
+          let thunk = load 8 (origin - 8) first.bytes in
+          let descriptor = λ (has_image : HasImage build first.bytes).
+            built.has_descriptors region known first.bytes origin callee is_reachable holds_tables
+              has_image is_function in
+          gets_reading built readable scratch in_tables _
+            (IsChildsCall build.host.image linked (defaults built) (stack_of region) origin
+              argument.address thunk)
+            _ (core_of chip first) (λ _ wanted. grind_qf only wanted)
+            (λ has_image.
+              let it = descriptor has_image in
+              begins readable scratch (it.has_room, it.is_readable) (may_push region usable)
+                (rw it.has_code (symbol_is_low linked it.symbol)))
+            (λ _ last has_image (is_call, has_argument, has_descriptor) registers shows.
+              let now = same_call shows is_call in
+              let in_rdi : chip.register registers Rdi ≡ argument.address =
+                rw shows.register has_argument in
+              let in_r10 : chip.register registers R10 ≡ origin =
+                rw shows.register has_descriptor in
+              let it = descriptor has_image in
+              (suc it.way,
+                ((built.entry (Routine.function callee (scalar Ty.unit) (suc it.way)) it.has_symbol
+                    ∙ ap some (sym (now.is_at ∙ it.has_code)),
+                  is_start region usable _ _ _ _ callee [ ptr argument ] (scalar Ty.unit) now refl
+                    (by_test interface.returns_by_size (λ is. rw is) λ is. rw is)
+                    (write_pointer (Described known) known.memory _ built.is_for_x86 argument _
+                        (built.follows.are_words registers Rdi) is_public in_rdi,
+                      tt)
+                    (rw in_r10 it.is_in_cache)),
+                λ _ _ final returned.
+                  child_ends pages are_pages _ (core_of chip final) _ refl
+                    (rw (← returned.is_back.0) at (
+                      now.afterwards (core_of chip final)
+                        (ap (λ saved. get_or saved 0 0) returned.keeps_registers,
+                          returned.is_back.1)))
+                    final.registers (shows_itself built.follows final))))
+            first.registers (shows_itself built.follows first))
 
   same_both : (test : Bool) (passing : Convention.Passing) → cond test passing passing ≡ passing
   same_both true _ = refl
@@ -330,33 +334,35 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       → Begins build 0 region known
           (call (record { id = id; generic_args = [] }) [] (scalar (Ty.int u8)))
           first
-  main_begins way id entry known first region has_entry usable begins _ _ =
-      let scratch = stack_below build region (stack_of region).top in
-      gets_reading built scratch scratch _ _
-        (IsFirstCall linked (stack_of region) (linked.address entry) (MainEnds build.host.image)) _
-        (core_of chip first) (λ _ wanted. rw wanted)
-        (λ _. begins scratch scratch (may_push region usable))
-        (λ _ last _ is_call registers shows.
-          let now = same_call shows is_call in
-          let same = main_signature way id in
-          let entered = core_of chip (record { registers = registers; bytes = last.bytes }) in
-          (way,
-            ((built.entry (main_routine way id) has_entry ∙ ap some (sym now.is_at),
-              is_start region usable _ _ _ _ (record { id = id; generic_args = [] }) []
-                (scalar (Ty.int u8)) now
-                (ap (λ it. arguments_end (setting_of build region) it entered) same)
-                (ap (λ it. result_place (setting_of build region) it entered (scalar (Ty.int u8)))
-                  same)
-                (rw same tt) λ _ is_generic. absurd (omega only is_generic)),
-            λ after result final returned code is_code.
-              let ends =
-                now.afterwards (core_of chip final)
-                  (ap (λ saved. get_or saved 0 0) returned.keeps_registers, returned.is_back.1)
-                  scratch in
-              let has_code =
-                read_u8 (Described after) after.memory _ built.is_for_x86 code
-                  (chip.register final.registers Rax) (rw (is_code, same) at returned.has_result) in
-              asks built (λ _. Unit) (rw (← returned.is_back.0) at ends)
-                (subst (λ it. Means _ (ends_process (exited it))) has_code to_exit) (λ _ _. tt)
-                final.registers (shows_itself built.follows final))))
-        first.registers (shows_itself built.follows first)
+  main_begins way id entry known first region has_entry usable begins _ = (0, λ _. refl,
+      λ _.
+        let scratch = stack_below build region (stack_of region).top in
+        gets_reading built scratch scratch _ _
+          (IsFirstCall linked (stack_of region) (linked.address entry) (MainEnds build.host.image))
+          _ (core_of chip first) (λ _ wanted. rw wanted)
+          (λ _. begins scratch scratch (may_push region usable))
+          (λ _ last _ is_call registers shows.
+            let now = same_call shows is_call in
+            let same = main_signature way id in
+            let entered = core_of chip (record { registers = registers; bytes = last.bytes }) in
+            (way,
+              ((built.entry (main_routine way id) has_entry ∙ ap some (sym now.is_at),
+                is_start region usable _ _ _ _ (record { id = id; generic_args = [] }) []
+                  (scalar (Ty.int u8)) now
+                  (ap (λ it. arguments_end (setting_of build region) it entered) same)
+                  (ap (λ it. result_place (setting_of build region) it entered (scalar (Ty.int u8)))
+                    same)
+                  (rw same tt) λ _ is_generic. absurd (omega only is_generic)),
+              λ after result final returned code is_code.
+                let ends =
+                  now.afterwards (core_of chip final)
+                    (ap (λ saved. get_or saved 0 0) returned.keeps_registers, returned.is_back.1)
+                    scratch in
+                let has_code =
+                  read_u8 (Described after) after.memory _ built.is_for_x86 code
+                    (chip.register final.registers Rax)
+                    (rw (is_code, same) at returned.has_result) in
+                asks built (λ _. Unit) (rw (← returned.is_back.0) at ends)
+                  (subst (λ it. Means _ (ends_process (exited it))) has_code to_exit) (λ _ _. tt)
+                  final.registers (shows_itself built.follows final))))
+          first.registers (shows_itself built.follows first))

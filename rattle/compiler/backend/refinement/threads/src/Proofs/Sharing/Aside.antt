@@ -7,9 +7,10 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
 from RattleFunction.Processor use Processor
 from RattleLanguage.Bytes use in_range
 from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Holds
 from RattleThreads.Build use Build, kept_at, slot_at, slot_value
 from RattleThreads.Kernel use whole_pages
-from RattleThreads.Proofs.Protocol use Reserve
+from RattleThreads.Proofs.Protocol use Reserve, noted_in
 from RattleThreads.Proofs.Sharing.Space use Map, Regions, is_aside
 from std.Bool use Bool, false, true
 from std.Option use none, some
@@ -39,11 +40,9 @@ mod _ {processor : Processor} (build : Build processor) where
       pub is_full : kept index ≡ true
 
     pub record Aside : Type 0 where
-      pub zeros : (id : ThreadId) (it : Reserve) (address : ℕ)
+      pub holds : (id : ThreadId) (it : Reserve)
           → chart.spares id ≡ some it
-          → in_range (whole_pages processor.paging it.pages) address ≡ true
-          → it.is_dirty address ≡ false
-          → flat address ≡ 0
+          → Holds flat (noted_in build it)
       pub empty : (index : ℕ)
           → index < 2
           → chart.kept index ≡ none
@@ -67,9 +66,11 @@ mod _ {processor : Processor} (build : Build processor) where
         λ index below. same_value index new flat λ address inside.
           same address (ap is_aside (regions.has_slots address (grind_qf only (below, inside)))) in
       record {
-        zeros = λ id it address found inside clean.
+        holds = λ id it found address value has.
+            let inside : in_range (whole_pages processor.paging it.pages) address ≡ true =
+              grind_qf only has in
             same address (ap is_aside ((regions.has_spare id it found).1 address inside))
-            ∙ old.zeros id it address found inside clean;
+            ∙ old.holds id it found address value has;
         empty = λ index below is_empty.
             let it = old.empty index below is_empty in (value index below ∙ it.0, it.1);
         full = λ index giver is_full.

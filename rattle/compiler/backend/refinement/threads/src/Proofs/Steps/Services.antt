@@ -26,8 +26,8 @@ from RattleThreads.Kernel use Service, ends_process, whole_pages
 from RattleThreads.Machine use
     Host, KernelStep, Phase, Process, abandons, answered, clobbers, clobbers_early, copies, ends,
     entered, gathers, grants_pages, grants_stack, grants_thread, has_advised, has_copied,
-    has_discarded, has_set_up, has_told, has_yielded, in_kernel, keeps_pages, moves_pages,
-    refuses_move, refuses_pages, refuses_stack, refuses_thread, removes_pages, replies,
+    has_discarded, has_paused, has_set_up, has_told, has_yielded, in_kernel, keeps_pages,
+    moves_pages, refuses_move, refuses_pages, refuses_stack, refuses_thread, removes_pages, replies,
     reserves_pages, retries, sends, set_up, settles, skips_sleep, sleeps, starts_discard,
     stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, with_task, withdraws
 from RattleThreads.Proofs.Foresight use Retags, Tags
@@ -42,7 +42,7 @@ from RattleThreads.Proofs.Steps.Invariant use
 from RattleThreads.Proofs.Steps.Mir use Leads, requests
 from RattleThreads.Proofs.Steps.Moves use Followed, IsAwake
 from RattleThreads.Proofs.Steps.Pages use
-    follows_advice, follows_advised, follows_discard, follows_grant, follows_refusal,
+    follows_advice, follows_advised, follows_discard, follows_grant, follows_pause, follows_refusal,
     follows_request, follows_unmap
 from RattleThreads.Proofs.Steps.Remapping use follows_no_remap, follows_remap
 from RattleThreads.Proofs.Steps.Serving use
@@ -225,6 +225,9 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
   by_service (has_yielded result) is_task _ =
       let it = has_entered given id core is_task tt in
       with_same_tags (follows_yield given id core (poise given id core it) it.serves result)
+  by_service (has_paused result) is_task _ =
+      let it = has_entered given id core is_task tt in
+      with_same_tags (follows_pause given id core (poise given id core it) it.serves result)
   by_service (stops_sleeping result) is_task _ =
       with_same_tags (follows_waking given id core result is_task)
   by_service (wakes_some is_woken result drained were_asleep enough) is_task _ =

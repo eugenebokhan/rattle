@@ -21,14 +21,15 @@ from RattleMachine.World use World
 from RattleMemory.Memory use Memory, ThreadId, pointer_into
 from RattleThreads.Buffers use assigned
 from RattleThreads.Build use ArePages, pages_under, setting_of, source_in
-from RattleThreads.Kernel use Service, advises, claims_stack, discards, maps, unmaps, whole_pages
+from RattleThreads.Kernel use
+    Service, advises, claims_stack, discards, maps, pauses, unmaps, whole_pages
 from RattleThreads.Machine use
     Process, answered, charged, cost, in_kernel, pages_from, with_task, working
 from RattleThreads.Proofs.Foresight use Tags
 from RattleThreads.Proofs.Protocol use
     Serves, Spare, after_map, being_mapped, discarded, for_advice, for_discard, for_end, for_map,
-    for_release, for_reserve, for_unmap, for_unreserve, fresh, left_over, may_advise, no_spare,
-    reserved
+    for_pause, for_release, for_reserve, for_unmap, for_unreserve, fresh, left_over, may_advise,
+    no_spare, reserved
 from RattleThreads.Proofs.SharingLaws use
     AreFreePages, HasGot, Local, OnceRenewed, as_spare, renewed, with_local, without_pages
 from RattleThreads.Proofs.Steps.Accounts use
@@ -348,6 +349,26 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
             now = it.now;
             is_in =
                 subst (λ spare. IsIn (slice_of ghost id) it.region spare it.now) has_none it.is_in;
+            awake = λ _. it.awake;
+            goes_on = λ found is_result new went. goes_on result new (
+                resumes_from given id core it (
+                  subst (λ answer. given.build.host.kernel.Resumes registers answer new) is_result
+                    went));
+          })))
+        (inr (inr (inr (sym it.has_delay, refl))))
+
+  pub follows_pause :
+      Offers given id core it pauses → (result : ℤ) → Answers given id core it now pauses result
+  follows_pause (for_pause _ goes_on) result =
+      followed given id core false now tags (in_kernel registers pauses (answered result))
+        (in_service it.code) (no_moves given id tags ghost) core.books core.shared
+        (λ _ _. (refl, refl)) (λ _ away. away)
+        (living (
+          plainly_answered given id pauses result refl (record {
+            region = it.region;
+            spare = it.spare;
+            now = it.now;
+            is_in = it.is_in;
             awake = λ _. it.awake;
             goes_on = λ found is_result new went. goes_on result new (
                 resumes_from given id core it (

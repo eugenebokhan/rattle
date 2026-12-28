@@ -13,7 +13,7 @@ from RattleLanguage.MemoryOp use map_pages, unmap_pages
 from RattleLanguage.Value use Pointer, Value
 from RattleThreads.Kernel use
     Service, Size, Transfer, advises, claims_stack, discards, ends_process, ends_thread, maps,
-    reads_size, remaps, sets_up, starts_thread, transfers, unmaps, waits, wakes, yields
+    pauses, reads_size, remaps, sets_up, starts_thread, transfers, unmaps, waits, wakes, yields
 from std.Bool use Bool, true
 from std.List use List
 from std.Option use Option
@@ -47,6 +47,7 @@ pub data IsNeeded (source : Source) : Service → Type 0 where
   to_yield : (pointer : Pointer) (expected : ℕ)
       → MayReach source (on_world (wait pointer expected true))
       → IsNeeded source yields
+  to_pause : MaySpawn source → IsNeeded source pauses
   to_wake : {address : ℕ} {asked : Option ℕ} (count : Option ℕ)
       → MayReach source (on_world (wake address count))
       → IsNeeded source (wakes address asked)

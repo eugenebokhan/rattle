@@ -3,7 +3,6 @@
 
 -- Formal and executable smoke tests for `RattleMiniArm64`.
 
-from RattleGuarantees.Calls use is_named
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Prim.Native.String use String
 from Rattle.base.specs.Item use item_id
@@ -29,6 +28,7 @@ from RattleDarwinProcess.Process use
 from RattleDarwinProcessTests use
     Reached, answer_call, continue_from, run_calls, run_main, runtime_call, test_launch, test_page
 from RattleDenotation.Program use Program
+from RattleGuarantees.Calls use is_named
 from RattleGuarantees.Crates use CrateCode, link, with_id
 from RattleGuarantees.Guarantee use main_call
 from RattleGuarantees.Typed use CrateHeaders, ProgramIsTyped, next_crate, no_crates

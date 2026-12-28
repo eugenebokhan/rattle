@@ -15,8 +15,8 @@ from RattleThreads.Kernel use Service, memory_size, stack_limit
 from RattleThreads.Machine use Task, entered, in_kernel
 from RattleThreads.Needs use
     IsNeeded, to_advise, to_claim_stack, to_discard, to_end, to_end_thread, to_map, to_map_region,
-    to_read_size, to_remap, to_set_up, to_start_thread, to_transfer, to_unmap, to_unmap_region,
-    to_wait, to_wake, to_yield
+    to_pause, to_read_size, to_remap, to_set_up, to_start_thread, to_transfer, to_unmap,
+    to_unmap_region, to_wait, to_wake, to_yield
 from RattleThreads.Runs use AsksOnly
 from X86.Init use ◌∈◌
 from X86User.Abi.Sysno use Sysno
@@ -57,6 +57,7 @@ mod _ {source : Source} where
       inr (on_world (wait pointer expected true), reached, is_first same)
   needs_its_call _ (to_yield pointer expected reached) _ same =
       inr (on_world (wait pointer expected true), reached, ◌∈◌.tail (is_first same))
+  needs_its_call _ (to_pause _) _ never = absurd never
   needs_its_call _ (to_wake {address} count reached) _ same =
       inr (on_world (wake address count), reached, same)
   needs_its_call _ (to_transfer {it} operands reached) _ same =

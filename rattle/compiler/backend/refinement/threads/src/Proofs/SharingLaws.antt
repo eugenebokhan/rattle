@@ -34,8 +34,8 @@ from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, new_block, pages, p
 from RattleMemory.Result use done, impossible, undefined
 from RattleMemory.ThreadLocals use cleanup
 from RattleThreads.Buffers use
-    Action, Buffered, CanAct, IsWithin, Patch, Permits, Store, after_action, assigned, lets_read,
-    lets_write, moved_memory, no_patch, patched, seen_by, written_by
+    Action, Buffered, CanAct, Holds, IsWithin, Patch, Permits, Store, after_action, assigned,
+    lets_read, lets_write, moved_memory, no_patch, patched, seen_by, written_by
 from RattleThreads.Build use
     ArePages, Build, IsSlotValue, Region, in_slots, kept_at, pages_under, region_in, setting_of,
     slot_at, slot_value
@@ -45,7 +45,7 @@ from RattleThreads.Machine use word_at
 from RattleThreads.Proofs.Foresight use IsFirstDue, Retags, Tag, Tags
 from RattleThreads.Proofs.Forward use IsRecent
 from RattleThreads.Proofs.Protocol use
-    AreShared, HasList, IsClean, Reserve, cleared, fresh, ranges_of, used
+    AreShared, HasList, IsClean, Reserve, fresh, noted_in, ranges_of, told, used
 from RattleThreads.Runs use is_buffered, is_update
 from native.Bool use eqb
 from native.List use get_elem?, length
@@ -425,7 +425,7 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → own.spare ≡ some part
         → in_range (whole_pages processor.paging part.pages) address ≡ true
         → IsAside build whole address
-    pub on_clear : (part : Reserve) (word : Range) (action : Action) (tags : Tags)
+    pub on_tell : (part : Reserve) (word : Range) (bytes : ℕ → ℕ) (action : Action) (tags : Tags)
         → own.spare ≡ some part
         → ((address : ℕ)
             → in_range word address ≡ true
@@ -435,12 +435,12 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → RetagsFor build whole id action tags
         → ((address : ℕ)
             → in_range word address ≡ true
-            → patched (written_by action) own.bytes address ≡ 0)
+            → patched (written_by action) own.bytes address ≡ bytes address)
         → Shared (
             with_local build
               (record whole { real = after_action whole.real id action; tags = tags })
               id
-              (record own { spare = some (cleared word part) }))
+              (record own { spare = some (told word bytes part) }))
 
   -- The thread has loaded or stored a system call's buffers, and its picture now agrees with `bytes`.
   pub record HoldsBuffers (whole : Whole processor) (id : ThreadId) (own : Local processor)
@@ -680,6 +680,7 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
           × ((block : BlockId)
               → block_is is_real own.memory block ≡ true
               → block_is is_real memory block ≡ true)
+          × Holds bytes (noted_in build part)
           × OnceRenewed
               (with_local build
                 (record whole {

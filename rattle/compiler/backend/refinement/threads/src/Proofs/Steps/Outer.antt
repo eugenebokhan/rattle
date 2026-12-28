@@ -20,12 +20,12 @@ from RattleThreads.Machine use
     KernelStep, Label, Phase, Process, Task, UserStep, abandoned, abandons, absent, acts, advancing,
     answered, asking, asleep, begins, charged, clobbers, clobbers_early, copies, copying,
     count_below, ends, entered, enters, executing, gathers, grants_pages, grants_stack,
-    grants_thread, has_advised, has_copied, has_discarded, has_set_up, has_told, has_yielded,
-    holding, in_kernel, keeps_pages, leaves, moves_pages, other_step, ready, refuses_move,
-    refuses_pages, refuses_stack, refuses_thread, removes_pages, replies, reserves_pages, resumes,
-    retires, retries, sends, set_up, settles, skips_sleep, sleeps, sleeps_at, starts_discard,
-    stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some, with_action, with_task,
-    withdrawn, withdraws, woken_up, word_at, working
+    grants_thread, has_advised, has_copied, has_discarded, has_paused, has_set_up, has_told,
+    has_yielded, holding, in_kernel, keeps_pages, leaves, moves_pages, other_step, ready,
+    refuses_move, refuses_pages, refuses_stack, refuses_thread, removes_pages, replies,
+    reserves_pages, resumes, retires, retries, sends, set_up, settles, skips_sleep, sleeps,
+    sleeps_at, starts_discard, stops_sleeping, takes_advice, tells_size, uses_stack, wakes_some,
+    with_action, with_task, withdrawn, withdraws, woken_up, word_at, working
 from RattleThreads.Proofs.Foresight use Foresees, Foresight, KeepsProphecy, Retags, Tags, phase_of
 from RattleThreads.Proofs.Lending use filled_is_written
 from RattleThreads.Proofs.Steps.Background use
@@ -611,6 +611,9 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
       kernel_keeps_core (has_yielded result) is_at = inl (
           answers is_at result now tidy_now.tasks has.clean (has_yielded result) (tt, refl)
             has.veils nobody_else)
+      kernel_keeps_core (has_paused result) is_at = inl (
+          answers is_at result now tidy_now.tasks has.clean (has_paused result) (tt, refl) has.veils
+            nobody_else)
       kernel_keeps_core (stops_sleeping {service} {may_retry} result) is_at = inl λ new foresees.
           let task : Task processor = in_kernel registers service (answered result) in
           let last : old.will_retry id ≡ false =

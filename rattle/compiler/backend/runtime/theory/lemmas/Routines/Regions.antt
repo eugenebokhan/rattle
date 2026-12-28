@@ -31,7 +31,7 @@ from RattleDenotation.Intrinsics use null
 from RattleDenotation.Operations use Invocation, call
 from RattleFunction.Processor use Cpu, Routine
 from RattleIntegers.Integer use negsuc, pos
-from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use Ty, u64
 from RattleLanguage.Types use scalar
@@ -42,7 +42,7 @@ from RattleThreads.Stubs use
     Condition, DoesMap, DoesSpawn, HasImage, IsAtLock, Knowledge, MakesRoom, MapsRegion, Releases,
     Reuses, StartsThread, Takes
 from native.Bool use eqb
-from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use Bool, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
@@ -153,31 +153,34 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           → At chip
               (StartsThread build region known Routine.spawn arguments start invocation new)
               pc s
-      starts_thread new is_new _ _ clones =
+      starts_thread new is_new _ _ clones registers shows =
           let (has_origin, is_function) = has_pointer Rdi is_called.1.has_arguments.0 in
           let (has_argument, is_public) = has_pointer Rsi is_called.1.has_arguments.1.0 in
-          asks built _ clones (to_clone (omega only (stack_fits built new is_new).0.0))
-            λ cpu cloning.
-              (λ number.
-                  on_result built (pos (suc number)) _ cloning λ it _ _ is_word is_thread after.
-                    let sign = sign_of it is_word (pos (suc number)) is_thread in
-                    gives_bool [ in_word, in_word, in_word ] true
-                      (after.succeeded (omega only sign) sign.1),
-                λ error. on_result built (negsuc error) _ cloning λ it _ _ is_word is_error after.
-                  asks built _ (after.failed (sign_of it is_word (negsuc error) is_error))
-                    (unmaps_region built new is_new new.size refl)
-                    λ _ unmapping result. on_result built result _ unmapping λ _ _ _ _ _. gives_up,
-                λ n after child forks still_knows.
-                  let (is_next, is_zero, same) =
-                    built.is_linux.forks cpu.registers child.registers cloning.pc
-                      cloning.request.call cloning.shows.is_at forks in
-                  let begins =
-                    (cloning.request.after 0 cloning.s omega λ _ _. refl).in_child
-                      (core_of chip child) is_zero (rw cloning.shows.register at same) in
-                  child_begins built n new is_new after callee origin argument child
-                    (still_knows (to_function origin callee) is_function)
-                    (still_knows argument.provenance is_public)
-                    (rw (← has_origin, ← has_argument, is_next) begins))
+          let asking =
+            asks built _ clones (to_clone (omega only (stack_fits built new is_new).0.0))
+              λ cpu cloning.
+                (λ number.
+                    on_result built (pos (suc number)) _ cloning λ it _ _ is_word is_thread after.
+                      let sign = sign_of it is_word (pos (suc number)) is_thread in
+                      gives_bool [ in_word, in_word, in_word ] true
+                        (after.succeeded (omega only sign) sign.1),
+                  λ error. on_result built (negsuc error) _ cloning λ it _ _ is_word is_error after.
+                    asks built _ (after.failed (sign_of it is_word (negsuc error) is_error))
+                      (unmaps_region built new is_new new.size refl)
+                      λ _ unmapping result.
+                        on_result built result _ unmapping λ _ _ _ _ _. gives_up,
+                  λ n after child forks still_knows _.
+                    let (is_next, is_zero, same) =
+                      built.is_linux.forks cpu.registers child.registers cloning.pc
+                        cloning.request.call cloning.shows.is_at forks in
+                    let begins =
+                      (cloning.request.after 0 cloning.s omega λ _ _. refl).in_child
+                        (core_of chip child) is_zero (rw cloning.shows.register at same) in
+                    child_begins built n new is_new after callee origin argument child
+                      (still_knows (to_function origin callee) is_function)
+                      (still_knows argument.provenance is_public)
+                      (rw (← has_origin, ← has_argument, is_next) begins)) in
+          ([], λ _. 0, λ _ never. absurd (false≢true never), asking registers shows)
 
       on_top : (new : Range) → HasLocalsOnTop linked (stack_of built (region_in build new))
       on_top _ = (rw built.has_align.0, built.has_align.1)

@@ -33,7 +33,8 @@ from RattleThreads.Build use ArePages, Build, kept_at, slot_at, slot_value
 from RattleThreads.Kernel use unmaps
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
-    Clears, HasImage, IsAtLock, Leaves, OnResult, Releases, Requests, leaves_next, with_found
+    HasImage, IsAtLock, Leaves, OnResult, Releases, Requests, Tells, leaves_next, with_found,
+    words_from
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.Option use some
@@ -241,7 +242,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
     pub clears : (count from : ℕ)
         → (from % 8 ≡ 0) × IsUserAddress (from + 8 * count)
         → (pc : ℕ) (s : Core) → Clearing build.host.image scratch count from Then pc s
-        → At chip (Clears build scratch count from Done) pc s
+        → At chip (Tells build scratch (words_from count from) (λ _. 0) Done) pc s
     clears zero _ _ pc s done = afterwards pc s done
     clears (suc count) from fits _ _ runs = gets built _ runs λ pc s it registers shows has_image.
         let (may_run, steps) =

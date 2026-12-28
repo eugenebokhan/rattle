@@ -63,6 +63,7 @@ pub data Service : Type 0 where
   waits : (address expected : ℕ) (timeout : Option Range) → Service  -- where the timeout is stored
   wakes : (address : ℕ) (count : Option ℕ) → Service  -- `none` wakes them all
   yields : Service
+  pauses : Service  -- for an answer that nobody needs, as to manage the thread itself
   transfers : Transfer → Service
   finds_transfer : ((bytes : ℕ → ℕ) → Option Transfer) → Service  -- as memory says where a path ends
   sets_up : (settings : Range) → Service  -- as the process must before its first transfer

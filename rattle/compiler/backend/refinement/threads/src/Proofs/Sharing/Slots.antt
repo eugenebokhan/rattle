@@ -240,15 +240,15 @@ mod _ {processor : Processor} (build : Build processor) where
             (keeps_tags (ap (λ (it : ThreadId → _). length (it id)) (locks_slot action permits).1))
             (λ _ spare found. (spare, found, refl))
             (record {
-              zeros = λ other spare address found inside clean.
+              holds = λ other spare found address value has.
                   elim (patched_cases (written_by action) address) [
                     | inr (_, same) ↦
-                        same g.flat ∙ core.aside.zeros other spare address found inside clean
+                        same g.flat ∙ core.aside.holds other spare found address value has
                     | inl (_, wrote, _) ↦ absurd (
-                        grind_qf only
-                          ((core.space.regions.has_spare other spare found).1 address inside,
-                            in_slot index address below
-                              ((locks_slot action permits).2 address (ap is_some wrote))))
+                        grind_qf only (has,
+                          (core.space.regions.has_spare other spare found).1 address,
+                          in_slot index address below
+                            ((locks_slot action permits).2 address (ap is_some wrote))))
                   ];
               empty = λ other small is_empty. elim (assigned_cases g.chart.kept index giver other) [
                 | inl (same, is_new) ↦

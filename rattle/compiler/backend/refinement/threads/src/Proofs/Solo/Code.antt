@@ -31,20 +31,20 @@ from RattleMachine.World use plain_access
 from RattleMemory.Memory use ThreadId
 from RattleMemory.Result use done
 from RattleThreads.Build use Build, IsRegion, Region, kept_at, pages_under, setting_of, source_in
-from RattleThreads.Kernel use Service, ends_process, unmaps
+from RattleThreads.Kernel use Service, ends_process, pauses, unmaps
 from RattleThreads.Proofs.Protocol use
-    IsNewborn, RealMove, atomically, finding, for_abort, for_end, for_panic, for_return,
+    IsNewborn, RealMove, atomically, finding, for_abort, for_end, for_panic, for_pause, for_return,
     has_faulted, locally, misaccesses, misreturns, no_spare, on_cache, silently
 from RattleThreads.Proofs.Solo.Plans use
     FirstCall, Given, Milestone, Plan, Prospect, Seed, Tail, after_code, after_mir, assuming,
     at_last, in_code, is_undefined, known_in, newborn, recounted, seeded, sequel_of, simulation_of
-from RattleThreads.Proofs.Solo.Ranks use if_cached, if_found, if_performed, one_way
+from RattleThreads.Proofs.Solo.Ranks use if_cached, if_found, if_performed, if_resumed, one_way
 from RattleThreads.Proofs.Solo.Slots use by_offering
 from RattleThreads.Proofs.Solo.Stretches use IsFreeBelow, after_stretch, by_plain_instruction, moved
 from RattleThreads.Proofs.Solo.Systems use routine_plan
 from RattleThreads.Stubs use
-    Begins, Condition, Finishes, IsCalled, Knowledge, Offers, Requests, UnmapsOwn, encoding_in,
-    stack_below
+    Begins, CallsFunction, Condition, Finishes, IsCalled, Knowledge, Offers, Pauses, Requests,
+    UnmapsOwn, encoding_in, stack_below
 from RattleTrees.Node use ret
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use pure
@@ -362,10 +362,8 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
       → FullPlan false false now
   start_plan (call callee arguments result_type) now is_region is_newborn has_start =
       assuming λ is_valid.
-        after_stretch now _ false (end_of region.stack) _ (is_free _) is_newborn.in_sync
-          (λ _ is_fixed. is_fixed) (has_start is_valid.1 is_valid.2)
-          λ cpu n _ in_sync holds. (calling cpu n in_sync holds.0 holds.1.0 holds.1.1 false,
-            calling cpu n in_sync holds.0 holds.1.0 holds.1.1 true)
+        let (count, only_children, begins) = has_start is_valid.1 in
+        after_pauses count only_children false now.cpu now.instructions is_newborn.in_sync begins
     where
       is_free : (top : ℕ) → IsFreeBelow (setting_of build region) top now.memory
       is_free _ number block found =
@@ -425,6 +423,40 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
               (sym is_newborn.thread) (calls invocation pure []))
             (invariant_plan it first (simulation_of given id region it).at_start true code
               first.steps n)
+
+      after_pauses : (count : ℕ)
+          → (id ≡ 0 → count ≡ 0)
+          → (code : Bool) (cpu : Cpu processor.Registers) (n : ℕ)
+          → InSync processor (setting_of build region) (moved now cpu n)
+          → Pauses build
+              (stack_below build region (end_of region.stack))
+              count
+              (CallsFunction build id region
+                (known_in build now)
+                (call callee arguments result_type))
+              cpu
+          → FullPlan false code (moved now cpu n)
+      after_pauses zero _ code cpu n in_sync goes = assuming λ is_valid.
+          after_stretch (moved now cpu n) _ code (end_of region.stack) _ (is_free _) in_sync
+            (λ _ is_fixed. is_fixed) (goes is_valid.2)
+            λ last k _ synced holds. (calling last k synced holds.0 holds.1.0 holds.1.1 code,
+              calling last k synced holds.0 holds.1.0 holds.1.1 true)
+      after_pauses (suc count) only_children code cpu n in_sync asks =
+          let is_child : ¬ (id ≡ 0) = λ is_main. omega (only_children is_main) in
+          after_stretch (moved now cpu n) _ code (end_of region.stack) (λ _. false) (is_free _)
+            in_sync (λ _ never. absurd (false≢true never)) asks
+            λ last k _ synced holds.
+              let plan : (has_moved : Bool) → FullPlan false has_moved (moved now last k) = λ _.
+                after_code (some pauses) holds.0 (if_resumed last.registers) (λ _. no_spare)
+                  (λ way. moved now (record last { registers = way.1 }) k)
+                  (λ _ next.
+                    for_pause is_child
+                      λ result registers is_resumed. next (result, registers, is_resumed))
+                  λ way.
+                    after_pauses count (λ is_main. absurd (is_child is_main)) true
+                      (record last { registers = way.1 }) k synced
+                      (holds.1 way.0 (record last { registers = way.1 }) way.2 λ _ _. refl) in
+              (plan code, plan true)
 
   pub seed_plan : {now : State processor} → Seed given id region now → FullPlan false false now
   seed_plan (newborn invocation now is_region is_newborn has_start) =
