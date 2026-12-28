@@ -10,7 +10,7 @@ from Rattle.assembler.specs.Machine use load
 from Rattle.object.types use symbol-Runtime as Runtime
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use
-    Represents, holds_of_represents, represents_of_holds
+    Represents, holds_of_represents, holds_unit, represents_of_holds
 from RattleArm64.Step use Registers, write_xzr
 from RattleArm64.Words use write_le_lt_256, write_le_outside
 from RattleBehavior.Behavior use Ledger, Shows, exited, has_aborted, overflowed, status_for
@@ -18,13 +18,13 @@ from RattleBehavior.Proofs.Behavior use count_last, last_step, schedule_count
 from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe
 from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_none, prot_rw, sym_mmap
 from RattleDarwinProcess.LibSystem use
-    can_call_libsystem, eintr, einval, enoent, enomem, map_failed, may_wait, mmap_ok, mmap_refused,
+    can_call_libsystem, eintr, einval, enomem, map_failed, may_wait, mmap_ok, mmap_refused,
     preserves_aapcs64, ulock_failed, ulock_not_woken, ulock_woke, wait_call, wait_errors, wake_call,
     write_errno
 from RattleDarwinProcess.MachO use align_up_16k, darwin_page_size
 from RattleDarwinProcess.Process use
     DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process, is_asleep_at,
-    reachable_unkilled_when_alive, set_task, snapshot, stays, step_then
+    reachable_unkilled_when_alive, snapshot, stays, step_then
 from RattleDenotation.Intrinsics use null
 use RattleDenotation.Operations
 from RattleDenotation.Operations use
@@ -88,14 +88,15 @@ from RattleMiniArm64Proof.RelocationLoop use resume
 from RattleMiniArm64Proof.Relocations use first_world
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Services use
-    Finished, Framed, Room, refuses, returned as gives_back, room, started
+    Finished, Framed, Room, reaches_carries, refuses, returned as gives_back, room, started,
+    whole_stack
 from RattleMiniArm64Proof.Stack use overflow_step, panic_step
 from RattleMiniArm64Proof.Startup use StackRoom, advances, continue_from, count_from
 from RattleMiniArm64Proof.StaticBytes use image_off_errno
 from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
 use RattleMiniArm64Proof.Waiting
-from RattleMiniArm64Proof.Waiting use Calling, Done, Tail, waited
+from RattleMiniArm64Proof.Waiting use Calling, Done, Ends, Goals, Tail, waited
 from RattleMiniProof.Host use Describes
 from RattleThreads.Proofs.Sharing.Blocks use becomes_itself, block_at, block_cases
 from RattleThreads.Proofs.Sharing.Cutting use cutting_found, cutting_is_possible
@@ -237,6 +238,14 @@ overflowing : (thread : Thread)
 overflowing (at_builtin (abort user_abort) _ _) never = absurd never
 overflowing (at_builtin (abort kind) _ _) _ = (kind, refl, refl)
 overflowing _ never = absurd never
+
+-- The whole program goes on until a routine that it called is back.
+abbrev Back : (link : Loaded) → Goals link (whole_stack link)
+Back link origin word =
+    Reaches (cpu link) (host link).setting (Done link (whole_stack link) origin word)
+
+reaches_back : (link : Loaded) → Ends link (whole_stack link) (Back link)
+reaches_back link = record { carries = λ _ _. reaches_carries; done = arrives }
 
 mod _ (link : Loaded) where
   abbrev setting : Setting
@@ -650,7 +659,9 @@ mod _ (link : Loaded) where
               refl))
 
     -- A signal interrupts the wait, unless its timeout is zero, which the kernel refuses.
-    wait_answers : (address : ℕ) → address % 4 ≡ 0 → Answers map_failed (waited link) address
+    wait_answers : (address : ℕ)
+        → address % 4 ≡ 0
+        → Answers map_failed (waited link (whole_stack link)) address
     wait_answers address aligned p symbol before live task bound can asks keeps =
         by_option (wait_call symbol before) (λ no. absurd (cc only (rw no at asks)))
           λ it found.
@@ -679,9 +690,13 @@ mod _ (link : Loaded) where
       entry : setting.image.entry routine ≡ some (base link + offset)
       ask : LibSysSym → Registers → Option ℕ
       walk : (now : State (cpu link))
-          → Room link now
+          → Room link (whole_stack link) now
           → now.cpu.registers.pc ≡ base link + offset
-          → Reaches (cpu link) setting (Calling link ask (now.cpu.registers.x 0) now λ _. 0) now
+          → Reaches
+              (cpu link)
+              setting
+              (Calling link (whole_stack link) (Back link) ask (now.cpu.registers.x 0) now λ _. 0)
+              now
       answers : (now : State (cpu link))
           → IsCall (cpu link) setting routine args now
           → (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
@@ -784,7 +799,12 @@ mod _ (link : Loaded) where
           offset = offset;
           entry = runtime_linked link wake Runtime.Wake offset refl found;
           ask = wake_call;
-          walk = λ now has at. Waiting.wakes link now offset has code at;
+          walk = λ now has at.
+              Waiting.wakes link (whole_stack link) (reaches_back link)
+                {Goal = Reaches (cpu link) setting (
+                  Calling link (whole_stack link) (Back link) wake_call (now.cpu.registers.x 0) now
+                    λ _. 0)}
+                now offset has code at λ _. arrives;
           answers = λ now _ _ _ _ _ _. inr (wake_answers (now.cpu.registers.x 0));
           said = record {
             answer = tt;
@@ -805,8 +825,13 @@ mod _ (link : Loaded) where
         some (record {
           offset = offset;
           entry = runtime_linked link wait Runtime.Wait offset refl found;
-          ask = waited link;
-          walk = λ now has at. Waiting.waits link now offset has code at;
+          ask = waited link (whole_stack link);
+          walk = λ now has at.
+              Waiting.waits link (whole_stack link) (reaches_back link)
+                {Goal = Reaches (cpu link) setting (
+                  Calling link (whole_stack link) (Back link) (waited link (whole_stack link))
+                    (now.cpu.registers.x 0) now λ _. 0)}
+                now offset has code at λ _. arrives;
           answers = λ now ready next callers others w rested.
               let does =
                 waits {pointer = pointer} {expected = expected} {has_timeout = has_timeout}
@@ -859,8 +884,9 @@ mod _ (link : Loaded) where
     enter :
         {A : Type 0} {ask : LibSysSym → Registers → Option A} {it : A} {gives : ℕ → ℕ}
         {origin now : State (cpu link)}
-        → Room link origin
-        → (calling : Calling link ask it origin gives now) (pair : Paired now)
+        → Room link (whole_stack link) origin
+        → (calling : Calling link (whole_stack link) (Back link) ask it origin gives now)
+          (pair : Paired now)
         → Entered now pair calling.symbol
     enter has calling pair =
         let (q, steps, _, cur, empty, perms, trace, _) = drain link _ pair.current refl in
@@ -884,13 +910,13 @@ mod _ (link : Loaded) where
 
     -- The routine's frame outlives a call that leaves MIR's bytes and the stack alone.
     frame_stays : {origin now : State (cpu link)} (value : ℕ) (ram : ℕ → ℕ)
-        → Room link origin
-        → Framed link origin now
+        → Room link (whole_stack link) origin
+        → Framed link (whole_stack link) origin now
         → value < 2 ^ 64
         → ((a : ℕ)
             → any (has_byte a) now.memory || in_range setting.stack a ≡ true
             → ram a ≡ now.cpu.bytes a)
-        → Framed link origin (record now {
+        → Framed link (whole_stack link) origin (record now {
           cpu = record { registers = back_with value now.cpu.registers; bytes = ram };
         })
     frame_stays {origin} {now} value ram has framed fits same =
@@ -921,13 +947,13 @@ mod _ (link : Loaded) where
         {ask : LibSysSym → Registers → Option ℕ} {gives : ℕ → ℕ} {origin now : State (cpu link)}
         {it value : ℕ}
         → value < 2 ^ 64
-        → Room link origin
+        → Room link (whole_stack link) origin
         → Answers value ask it
-        → Calling link ask it origin gives now
+        → Calling link (whole_stack link) (Back link) ask it origin gives now
         → Paired now
         → (later : State (cpu link)) × Paired later
           × SameMeta origin later
-          × Framed link origin later
+          × Framed link (whole_stack link) origin later
           × (later.cpu.registers.pc ≡ now.cpu.registers.x 30)
           × (later.cpu.registers.x 0 ≡ value)
     call_answers {origin = origin} {now} {value = value} fits has answers calling pair =
@@ -1101,76 +1127,6 @@ mod _ (link : Loaded) where
               schedules (now.thread ∷ mine.others) mine.world 0 now.thread refl (awake now mine)
                 (rw (← same) at fault)))
 
-      -- The routine is back, so MIR's request gets its answer.
-      answers : {now : State (cpu link)} (call : Service now) (said : Answer call.request)
-          → Resumes call bound
-          → (later : State (cpu link)) → SameMeta now later
-          → Finished link now later (routine_result call.request said.answer)
-          → Paired later
-          → Segment bound
-      answers call said again later meta finished mine =
-          let answer = said.answer in
-          elim (said.step call.next call.callers mine.others mine.world mine.rested) [
-            | inl fault ↦ rejects call meta mine fault
-            | inr (after, move, memory, rests, trace) ↦
-                let same : later.thread ≡ at_builtin call.request call.next call.callers =
-                  meta.thread ∙ call.at in
-                again answer later (gives_back link answer call.does call.ready finished) (
-                  served later mine (resumed (call.next answer) call.callers) after meta
-                    (rw (← same) at move) memory rests trace)
-          ]
-
-      synchronize : {now : State (cpu link)} (call : Service now)
-          → Paired now
-          → Resumes call bound
-          → Sync call.request call.routine call.args
-          → Segment bound
-      synchronize {now} call pair again it =
-          let well_formed = (valid link pair.current now refl pair.mapped).0 in
-          let has = room link call.does call.ready well_formed in
-          advance {Goal = Calling link it.ask (now.cpu.registers.x 0) now λ _. 0}
-            (λ later calling mine.
-              elim (it.answers now call.ready call.next call.callers mine.others mine.world
-                mine.rested) [
-                  | inl fault ↦ rejects call calling.meta mine fault
-                  | inr (_, fits, gives) ↦
-                      let (mid, paired, meta, framed, back, _) =
-                        call_answers fits has gives calling mine in
-                      advance {Goal = Done link now unit}
-                        (λ last (meta, finished) its.
-                          answers call it.said again last meta (rw it.nothing finished) its)
-                        stop
-                        (calling.resumes now mid unit has meta framed back
-                          (Waiting.zero_holds link now.memory))
-                        paired
-                ])
-            stop (it.walk now has (some-injective _ _ (sym call.ready.is_at ∙ it.entry))) pair
-
-      -- Runs a refusing routine's body, and MIR's refusal once it is back.
-      refuse : {now : State (cpu link)} (call : Service now)
-          → Paired now
-          → Resumes call bound
-          → Refusal call.request call.routine
-          → Segment bound
-      unfolding remap_pages_code
-      refuse {now} call pair again it =
-          let (words, back) = started link call.does call.ready in
-          let answer = it.said.answer in
-          let result = routine_result call.request answer in
-          let Goal =
-            λ (later : State (cpu link)). SameMeta now later × Finished link now later result in
-          advance {Goal = Goal}
-            (λ later (meta, finished) mine. answers call it.said again later meta finished mine)
-            stop
-            (refuses link it.offset result it.code
-              (some-injective _ _ (sym call.ready.is_at ∙ it.entry)) words back
-              (holds_as_x86 link.arm (
-                holds_of_represents (as_x86 source.program.declarations) refl
-                  (Describes (base link) (places link.hints)) now.memory 0 result
-                  (it.zero now.memory)))
-              λ later meta finished. arrives (meta, finished))
-            pair
-
       abbrev Stands : Provenance → Type 0
       Stands = Describes (base link) (places link.hints)
 
@@ -1185,12 +1141,88 @@ mod _ (link : Loaded) where
           holds_of_represents (as_x86 source.program.declarations) refl Stands memory word value
             same)
 
+      returns_nothing : (memory : Memory) → Returns memory unit 0
+      returns_nothing memory =
+          holds_as_x86 link.arm
+            (holds_unit (as_x86 source.program.declarations) refl Stands memory _)
+
+      -- The routine is back, so MIR's request gets its answer.
+      answers :
+          {now : State (cpu link)} {word : ℕ} (call : Service now) (said : Answer call.request)
+          → Resumes call bound
+          → (later : State (cpu link)) → SameMeta now later
+          → Returns now.memory (routine_result call.request said.answer) word
+          → Finished link (whole_stack link) now later word
+          → Paired later
+          → Segment bound
+      answers call said again later meta holds finished mine =
+          let answer = said.answer in
+          elim (said.step call.next call.callers mine.others mine.world mine.rested) [
+            | inl fault ↦ rejects call meta mine fault
+            | inr (after, move, memory, rests, trace) ↦
+                let same : later.thread ≡ at_builtin call.request call.next call.callers =
+                  meta.thread ∙ call.at in
+                again answer later
+                  (gives_back link (whole_stack link) answer call.does call.ready holds finished)
+                  (served later mine (resumed (call.next answer) call.callers) after meta
+                    (rw (← same) at move) memory rests trace)
+          ]
+
+      synchronize : {now : State (cpu link)} (call : Service now)
+          → Paired now
+          → Resumes call bound
+          → Sync call.request call.routine call.args
+          → Segment bound
+      synchronize {now} call pair again it =
+          let well_formed = (valid link pair.current now refl pair.mapped).0 in
+          let has = room link (whole_stack link) call.does call.ready well_formed in
+          advance
+            {Goal = Calling link (whole_stack link) (Back link) it.ask (now.cpu.registers.x 0) now
+              λ _. 0}
+            (λ later calling mine.
+              elim (it.answers now call.ready call.next call.callers mine.others mine.world
+                mine.rested) [
+                  | inl fault ↦ rejects call calling.meta mine fault
+                  | inr (_, fits, gives) ↦
+                      let (mid, paired, meta, framed, back, _) =
+                        call_answers fits has gives calling mine in
+                      advance {Goal = Done link (whole_stack link) now 0}
+                        (λ last (meta, finished) its.
+                          answers call it.said again last meta
+                            (rw it.nothing (returns_nothing now.memory)) finished its)
+                        stop (calling.resumes now mid has meta framed back) paired
+                ])
+            stop (it.walk now has (some-injective _ _ (sym call.ready.is_at ∙ it.entry))) pair
+
+      -- Runs a refusing routine's body, and MIR's refusal once it is back.
+      refuse : {now : State (cpu link)} (call : Service now)
+          → Paired now
+          → Resumes call bound
+          → Refusal call.request call.routine
+          → Segment bound
+      unfolding remap_pages_code
+      refuse {now} call pair again it =
+          let (words, back) = started link (whole_stack link) call.does call.ready in
+          let answer = it.said.answer in
+          let result = routine_result call.request answer in
+          let Goal = λ (later : State (cpu link)).
+            SameMeta now later × Finished link (whole_stack link) now later 0 in
+          advance {Goal = Goal}
+            (λ later (meta, finished) mine.
+              answers call it.said again later meta
+                (returns_scalar now.memory 0 result (it.zero now.memory)) finished mine)
+            stop
+            (refuses link (whole_stack link) {Goal = Reaches (cpu link) setting Goal} it.offset
+              it.code (some-injective _ _ (sym call.ready.is_at ∙ it.entry)) words back
+              λ later meta finished. arrives (meta, finished))
+            pair
+
       -- The kernel and MIR have both mapped or unmapped `part`, and only the routine's tail is left.
       -- It runs as if its caller had called it with the new memory.
       crosses :
           {origin now : State (cpu link)} {part : Range} {gives : ℕ → ℕ} (call : Service origin)
           (mine : Paired now) (answer : BuiltinAnswer call.request) (w : World)
-          → Room link origin
+          → Room link (whole_stack link) origin
           → SameMeta origin now
           → StepBy source.program
               (now.thread ∷ mine.others)
@@ -1202,14 +1234,14 @@ mod _ (link : Loaded) where
           → calls_in q.trace ≡ calls_in mine.process.trace
           → (cpu' : Cpu Registers) → Executing link q 0 cpu'
           → Remade setting (usable q) part now.memory w.memory
-          → Framed link origin (record now { cpu = cpu' })
+          → Framed link (whole_stack link) origin (record now { cpu = cpu' })
           → (Agree Stands now.memory cpu'.bytes → Agree Stands w.memory cpu'.bytes)
-          → Tail link gives cpu'.registers.pc
+          → Tail link (whole_stack link) (Back link) gives cpu'.registers.pc
           → Returns w.memory (routine_result call.request answer) (gives (cpu'.registers.x 0))
           → Resumes call bound
           → Segment bound
-      crosses {origin} {now} call mine answer w has meta move rested trace q run silent cpu' cur
-            remade framed agrees tail holds again =
+      crosses {origin} {now} {gives = gives} call mine answer w has meta move rested trace q run
+            silent cpu' cur remade framed agrees tail holds again =
           let thread = resumed (call.next answer) call.callers in
           let value = routine_result call.request answer in
           let caller : State (cpu link) =
@@ -1241,7 +1273,7 @@ mod _ (link : Loaded) where
           } in
           let well_formed = (valid link cur mid refl remade.mapped).0 in
           let becomes = remade.becomes cpu'.bytes in
-          let room' : Room link caller = record {
+          let room' : Room link (whole_stack link) caller = record {
             words = has.words;
             can_return = has.can_return;
             is_aligned = has.is_aligned;
@@ -1272,7 +1304,7 @@ mod _ (link : Loaded) where
             tables = meta.tables;
             instructions = meta.instructions;
           } in
-          let framed' : Framed link caller mid = record {
+          let framed' : Framed link (whole_stack link) caller mid = record {
             words = framed.words;
             sp = framed.sp;
             gpr = framed.gpr;
@@ -1284,7 +1316,7 @@ mod _ (link : Loaded) where
             tables = framed.tables;
             bytes = λ _ _. refl;
           } in
-          advance {Goal = Done link caller value}
+          advance {Goal = Done link (whole_stack link) caller (gives (cpu'.registers.x 0))}
             (λ last (since, finished) its.
               let old : Agree Stands now.memory cpu'.bytes = λ id b a found has_it.
                 let mine_too : any (has_byte a) origin.memory ≡ true =
@@ -1302,7 +1334,7 @@ mod _ (link : Loaded) where
                       rw (kept, finished.bytes a (rw there refl)) (new id b a found' has_it);
                   returns = rw signature (record {
                     words = finished.words;
-                    has_result = rw kept finished.result;
+                    has_result = rw (kept, finished.result) holds;
                     is_back = (finished.pc, finished.sp);
                     keeps_gpr = finished.gpr;
                     keeps_simd = finished.simd;
@@ -1328,7 +1360,7 @@ mod _ (link : Loaded) where
                     touched = [];
                   })
                   since.thread refl since.steps since.instructions refl refl))
-            stop (tail caller mid value room' begun framed' refl holds) paired
+            stop (tail caller mid room' begun framed' refl) paired
         where
           -- The same run, seen from the caller's step.
           relabel : (last : State (cpu link)) (its : Paired last) (other : State (cpu link))
@@ -1407,9 +1439,12 @@ mod _ (link : Loaded) where
           (at : now.thread ≡ asks_to_map size next callers)
           (ready : IsCall (cpu link) setting Routine.map_pages [ number u64 size ] now)
           → asked ≡ at_least_one size
-          → Room link now
-          → (calling : Calling link asked_pages asked now or_null mid) (mine : Paired mid)
-            (entered : Entered mid mine calling.symbol)
+          → Room link (whole_stack link) now
+          → (calling : Calling link
+              (whole_stack link)
+              (Back link)
+              asked_pages asked now or_null mid)
+            (mine : Paired mid) (entered : Entered mid mine calling.symbol)
           → is_free entered.process.perms asked start ≡ true
           → Resumes (map_service size next callers at ready) bound
           → Segment bound
@@ -1535,7 +1570,9 @@ mod _ (link : Loaded) where
           → Segment bound
       map_call {now} size next callers at ready pair again =
           let call = map_service size next callers at ready in
-          let has = room link call.does ready (valid link pair.current now refl pair.mapped).0 in
+          let has =
+            room link (whole_stack link) call.does ready
+              (valid link pair.current now refl pair.mapped).0 in
           let (offset, found, code) = (core link).maps in
           let entry = runtime_linked link Routine.map_pages Runtime.MapPages offset refl found in
           let start = rw (signature_of_routine setting call.does).0 at ready.passes in
@@ -1550,26 +1587,30 @@ mod _ (link : Loaded) where
                   performs (Operations.plain (map_pages size)) more its_callers none none _ refl,
                   refl, inl rested, drops_refusals w.trace [ map_refused size ] refl);
           } in
-          advance {Goal = Calling link asked_pages asked now or_null}
+          advance {Goal = Calling link (whole_stack link) (Back link) asked_pages asked now or_null}
             (λ mid calling mine.
               let entered = enter has calling mine in
               elim (search (2 ^ 47) (is_free entered.process.perms asked)) [
                 | none ↦
                     let (later, paired, meta, framed, back, failed) =
                       call_answers {value = map_failed} omega has (map_fails asked) calling mine in
-                    advance {Goal = Done link now (ptr null)}
+                    advance
+                      {Goal = Done link (whole_stack link) now (or_null (later.cpu.registers.x 0))}
                       (λ last (since, finished) its.
-                        answers call said again last since finished its)
-                      stop
-                      (calling.resumes now later (ptr null) has meta framed back
-                        (rw failed (returns_scalar now.memory 0 (ptr null) (omega, refl, tt))))
-                      paired
+                        answers call said again last since
+                          (rw failed (returns_scalar now.memory 0 (ptr null) (omega, refl, tt)))
+                          finished its)
+                      stop (calling.resumes now later has meta framed back) paired
                 | some (at_base, free) ↦
                     map_at size asked at_base next callers at ready (ap at_least_one is_size) has
                       calling mine entered free again
               ])
             stop
-            (Mapping.maps link now offset has code (some-injective _ _ (sym ready.is_at ∙ entry)))
+            (Mapping.maps link (whole_stack link)
+              {Goal = Reaches (cpu link) setting
+                (Calling link (whole_stack link) (Back link) asked_pages asked now or_null)}
+              (reaches_back link) now offset has code (some-injective _ _ (sym ready.is_at ∙ entry))
+              λ _. arrives)
             pair
 
       abbrev unmap_service :
@@ -1604,7 +1645,9 @@ mod _ (link : Loaded) where
           → Segment bound
       unmap_call {now} pointer size next callers at ready pair again =
           let call = unmap_service pointer size next callers at ready in
-          let has = room link call.does ready (valid link pair.current now refl pair.mapped).0 in
+          let has =
+            room link (whole_stack link) call.does ready
+              (valid link pair.current now refl pair.mapped).0 in
           let (offset, found, code) = (core link).unmaps in
           let entry =
             runtime_linked link Routine.unmap_pages Runtime.UnmapPages offset refl found in
@@ -1620,7 +1663,7 @@ mod _ (link : Loaded) where
           let target = source.program.declarations.target in
           let part = whole (range pointer.address size) in
           let errno = link.launch.errno_addr in
-          advance {Goal = Unmapping link now}
+          advance {Goal = Unmapping link (whole_stack link) (Back link) now}
             (λ mid reached mine.
               let old = usable mine.process in
               let meta : SameMeta now mid = elim reached [
@@ -1736,11 +1779,12 @@ mod _ (link : Loaded) where
                         ]
                   ])
             stop
-            (Mapping.unmaps link now offset has code (some-injective _ _ (sym ready.is_at ∙ entry)))
+            (Mapping.unmaps link (whole_stack link)
+              {Goal = Reaches (cpu link) setting
+                (Unmapping link (whole_stack link) (Back link) now)}
+              (reaches_back link) now offset has code (some-injective _ _ (sym ready.is_at ∙ entry))
+              λ _. arrives)
             pair
-        where
-          returns_nothing : (memory : Memory) → Returns memory unit 0
-          returns_nothing = Waiting.zero_holds link
 
       -- Every routine that has a proof runs to its end.
       serve_as :

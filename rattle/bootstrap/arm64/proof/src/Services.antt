@@ -8,7 +8,7 @@ from Prim.Native.String use String
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from RattleArm64.Processor use Abi
-from RattleArm64.Step use Registers, all_read, all_write, exec_instr, write_xzr
+from RattleArm64.Step use MayRun, Registers, Step, all_read, all_write, exec_instr, write_xzr
 from RattleArm64.Syntax use
     a8, add_sub_imm, add_sub_shift, adr, branch_reg, load_store, load_store_pair, load_u, mov_wide,
     movz, pair_offset, ret, unsigned_off
@@ -23,8 +23,9 @@ from RattleFunction.Operations use IsRoutine, routine_result
 from RattleFunction.Processor use Cpu, Routine, Setting
 from RattleFunction.Proofs.Blocks use any_at
 from RattleFunction.Proofs.Frame use private_unless_owned, stack_is_low
-from RattleFunction.Simulation use IsCall, IsReturn, Reaches, State, after_instruction, plain_rights
-from RattleLanguage.Bytes use end_of, in_range
+from RattleFunction.Simulation use
+    IsCall, IsReturn, Reaches, State, after_instruction, assumes, by_instruction, plain_rights
+from RattleLanguage.Bytes use Range, end_of, in_range
 from RattleLanguage.Options use any
 from RattleLanguage.Value use Value
 from RattleMini.Code use ◌++◌
@@ -44,8 +45,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_mov64_fixed, split_arm64
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Step use
-    Runs, SameMeta, emit_runs, mov64_fixed_runs, reaches_moves, read_le_eq_load, same_meta_after,
-    same_meta_trans, step_det, write_le_eq_stored
+    Leads, Moves, SameMeta, emit_runs, mov64_fixed_runs, reaches_moves, read_le_eq_load,
+    same_meta_after, same_meta_trans, step_det, write_le_eq_stored
 from RattleMiniProof.Host use Describes
 from RattleMiniProof.Machine.Placed use past
 from native.Bool use leb
@@ -56,15 +57,43 @@ from std.Logic use ◌≢◌
 from std.Option use some, some-injective
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
-mod _ (link : Loaded) where
+-- The program's own setting, except that the code may only use this stack.
+abbrev pub setting_with : (link : Loaded) (stack : Range) → Setting
+setting_with link stack = record (host link).setting { stack = stack }
+
+-- What the code of a routine can establish: this holds if it holds after the next instruction, and
+-- the code may rely on the image that is in memory.
+pub record Carries (link : Loaded) (stack : Range) (Holds : State (cpu link) → Type 0)
+    : Type 0 where
+  pub stack_is_low : end_of stack < 2 ^ 47
+  pub by_one : {now : State (cpu link)}
+      → let setting = setting_with link stack in
+        MayRun setting.image (plain_rights (cpu link) setting now) now.cpu
+        → ((after : Cpu Registers)
+            → Step setting.image (plain_rights (cpu link) setting now) now.cpu after
+            → Holds (after_instruction (cpu link) setting now after))
+        → Holds now
+  pub by_image : {now : State (cpu link)}
+      → (((a n : ℕ) → (host link).setting.image.bytes a ≡ some n → now.cpu.bytes a ≡ n) → Holds now)
+      → Holds now
+
+abbrev pub whole_stack : Loaded → Range
+whole_stack link = (host link).setting.stack
+
+instance pub reaches_carries : {link : Loaded} {Goal : State (cpu link) → Type 0}
+    → Carries link (whole_stack link) (Reaches (cpu link) (host link).setting Goal)
+reaches_carries {link} = record {
+  stack_is_low = grind_qf only link.valid;
+  by_one = by_instruction;
+  by_image = λ next. assumes λ valid. next valid.0.has_image;
+}
+
+mod _ (link : Loaded) (stack : Range) where
   abbrev setting : Setting
-  setting = (host link).setting
+  setting = setting_with link stack
 
   abbrev abi : Abi
   abi = mini_abi (base link) (places link.hints)
-
-  stack_top_is_low : end_of setting.stack < 2 ^ 47
-  stack_top_is_low = grind_qf only link.valid
 
   pub stepped : (now : State (cpu link)) (after : Cpu Registers)
       → SameMeta now (after_instruction (cpu link) setting now after)
@@ -75,7 +104,7 @@ mod _ (link : Loaded) where
   is_callers now a =
       any (has_byte a) now.memory || in_range setting.stack a && leb now.cpu.registers.sp a
 
-  pub record Finished (now later : State (cpu link)) (value : Value) : Type 0 where
+  pub record Finished (now later : State (cpu link)) (word : ℕ) : Type 0 where
     pub words : WordsWellFormed later.cpu.registers
     pub pc : later.cpu.registers.pc ≡ now.cpu.registers.x 30
     pub sp : later.cpu.registers.sp ≡ now.cpu.registers.sp
@@ -83,23 +112,23 @@ mod _ (link : Loaded) where
     pub simd :
         (i : ℕ) → 8 ≤ i → i ≤ 15 → later.cpu.registers.v i % 2 ^ 64 ≡ now.cpu.registers.v i % 2 ^ 64
     pub tpidrro : later.cpu.registers.tpidrro ≡ now.cpu.registers.tpidrro
-    pub result :
-        Holds setting.program.declarations
-          (Encodes (Describes (base link) (places link.hints)) now.memory)
-          value
-          (word_bytes (later.cpu.registers.x 0))
+    pub result : later.cpu.registers.x 0 ≡ word
     pub memory : later.memory ≡ now.memory
     pub tables : later.tables ≡ now.tables
     pub bytes : (a : ℕ) → is_callers now a ≡ true → later.cpu.bytes a ≡ now.cpu.bytes a
 
   pub returned :
       {o : Builtin} {routine : Routine} {args : List Value} {now later : State (cpu link)}
-      (answer : BuiltinAnswer o)
+      {word : ℕ} (answer : BuiltinAnswer o)
       → IsRoutine o routine args
       → IsCall (cpu link) setting routine args now
-      → Finished now later (routine_result o answer)
+      → Holds setting.program.declarations
+          (Encodes (Describes (base link) (places link.hints)) now.memory)
+          (routine_result o answer)
+          (word_bytes word)
+      → Finished now later word
       → IsReturn (cpu link) setting routine args now (routine_result o answer) later
-  returned {args} {now} {later} answer does ready done =
+  returned {args} {now} {later} answer does ready holds done =
       let (signature, _) = signature_of_routine setting does in
       let same = done.memory in
       record {
@@ -110,7 +139,7 @@ mod _ (link : Loaded) where
             rw (same, done.bytes a (rw mine refl)) (ready.in_sync id b a old has);
         returns = rw signature (record {
           words = done.words;
-          has_result = rw same done.result;
+          has_result = rw (same, done.result) holds;
           is_back = (done.pc, done.sp);
           keeps_gpr = done.gpr;
           keeps_simd = done.simd;
@@ -127,54 +156,6 @@ mod _ (link : Loaded) where
         tables = rw done.tables no_updates;
       }
 
-  -- Thread creation and remapping both answer zero at once.
-  pub refuses :
-      {Goal : State (cpu link) → Type 0} {now : State (cpu link)} (offset : ℕ) (value : Value)
-      → Present link offset (emit (mov_wide true movz 0 0 0) ++ emit (branch_reg ret 30))
-      → now.cpu.registers.pc ≡ base link + offset
-      → WordsWellFormed now.cpu.registers
-      → (now.cpu.registers.x 30 % 4 ≡ 0) × (now.cpu.registers.x 30 < 2 ^ 47)
-      → Holds setting.program.declarations
-          (Encodes (Describes (base link) (places link.hints)) now.memory)
-          value
-          (word_bytes 0)
-      → ((later : State (cpu link))
-          → SameMeta now later
-          → Finished now later value
-          → Reaches (cpu link) setting Goal later)
-      → Reaches (cpu link) setting Goal now
-  refuses {Goal} {now} offset value code at_pc words can_return holds next =
-      let clear = mov_wide true movz 0 0 0 in
-      let back = branch_reg ret 30 in
-      let pc = base link + offset in
-      let r = now.cpu.registers in
-      let (clear_at, back_at) =
-        split_arm64 (emit clear) (emit back) (size_of_emit_mod4 clear)
-          (loaded_at link offset _ code) in
-      let one : Cpu Registers = record now.cpu {
-        registers = record (write_xzr true 0 0 r) { pc = pc + 4 };
-      } in
-      let two : Cpu Registers = record one { registers = record one.registers { pc = r.x 30 } } in
-      emit_runs {Holds = Reaches _ _ _} clear pc now one clear_at (rt_movz 0 0 0) (λ _ never. never)
-        (grind_qf only (at_pc, ends_low_arm64 clear_at)) refl at_pc
-        λ mid m1 mid_pc mid_cpu.
-          step_det {Holds = Reaches _ _ _} back back (past (emit clear) pc) mid two back_at
-            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-            (grind_qf only (mid_cpu, mid_pc, can_return)) mid_pc
-            (next _ (same_meta_trans m1 (same_meta_after {setting = setting})) (record {
-              words = (λ i low. grind_qf only (words.0 i low), words.1);
-              pc = refl;
-              sp = refl;
-              gpr = λ i low _. grind_qf only low;
-              simd = λ _ _ _. refl;
-              tpidrro = refl;
-              result = holds;
-              memory = m1.memory;
-              tables = m1.tables;
-              bytes = λ _ _. refl;
-            }))
-
-  -- A caller hands over well-formed registers and a return address.
   pub started : {o : Builtin} {routine : Routine} {args : List Value} {now : State (cpu link)}
       → IsRoutine o routine args
       → IsCall (cpu link) setting routine args now
@@ -252,45 +233,6 @@ mod _ (link : Loaded) where
         write_le_eq_stored 8 (r.x 29) fp now.cpu.bytes,
         write_le_eq_stored 8 (r.x 30) (fp + 8) (stored 8 fp (r.x 29) now.cpu.bytes))
 
-  pub push_runs : {Goal : State (cpu link) → Type 0} (pc : ℕ) (now : State (cpu link))
-      → Room now
-      → AtArm64 setting.image push_fp_lr pc
-      → Runs {setting = setting} {Goal = Goal} push_fp_lr pc now λ cpu. cpu ≡ pushed pc now.cpu
-  unfolding ◌++◌
-  push_runs {Goal} pc now has placed at_pc next =
-      let r = now.cpu.registers in
-      let lower = add_sub_imm 1 1 0 0 16 31 31 in
-      let pair = load_store_pair false false false 8 pair_offset 0 31 29 30 in
-      let (lower_at, pair_at) =
-        split_arm64 (emit lower) (emit pair) (size_of_emit_mod4 lower) placed in
-      let used = size_of_emit_valid lower lower_at.placed.is_valid in
-      let used' = size_of_emit_valid pair pair_at.placed.is_valid in
-      let low = ends_low_arm64 pair_at in
-      let one : Cpu Registers = record now.cpu {
-        registers = record r { pc = pc + 4; sp = r.sp - 16 };
-      } in
-      let two = pushed pc now.cpu in
-      let mid = after_instruction (cpu link) setting now one in
-      let may = λ (addr : ℕ) (lo : r.sp ≤ addr + 16) (hi : addr + 8 ≤ r.sp).
-        all_write_of_in {abi = abi} {setting = setting} {now = mid} addr 8 λ a before after.
-          let own = has.hidden a (omega only (has.is_above, lo, before)) (omega only (after, hi)) in
-          rw own refl in
-      let top = stack_top_is_low in
-      step_det {Holds = Reaches _ _ _} lower lower pc now one lower_at
-        (rt_add_sub_imm 1 1 0 0 16 31 31) (λ _ never. never)
-        (grind_qf only (at_pc, used, low, has.is_above, has.is_below, top, has.words.1)) at_pc
-        (step_det {Holds = Reaches _ _ _} pair pair (past (emit lower) pc) mid two pair_at
-          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-          (store_pair (r.sp - 16) (pc + 4) (pc + 8) mid refl refl
-            (omega only (has.is_aligned, has.is_above))
-            (omega only (has.is_above, has.is_below, top)) (omega only (low, used, used')) omega
-            (has.words.0 29 omega) (has.words.0 30 omega)
-            (may (r.sp - 16) (omega only has.is_above) (omega only has.is_above))
-            (may (r.sp - 16 + 8) (omega only has.is_above) (omega only has.is_above)))
-          (omega only used)
-          (next _ (same_meta_trans (stepped now one) (stepped mid two)) (omega only (used, used'))
-            refl))
-
   pub record Bound (source target : Cpu Registers) (address : ℕ) : Type 0 where
     pub there : target.registers.x 16 ≡ address
     pub bytes : target.bytes ≡ source.bytes
@@ -299,126 +241,6 @@ mod _ (link : Loaded) where
     pub x : (i : ℕ) → i ≢ 16 → i ≢ 17 → target.registers.x i ≡ source.registers.x i
     pub v : target.registers.v ≡ source.registers.v
     pub tpidrro : target.registers.tpidrro ≡ source.registers.tpidrro
-
-  -- The linker has bound the slot, and the image is read-only.
-  pub slot_runs :
-      {Goal : State (cpu link) → Type 0} (here idx : ℕ) (name : String) (symbol : LibSysSym)
-      (now : State (cpu link))
-      → 8 * (idx + 1) ≤ darwin_page_size
-      → get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true
-      → get_elem? import_names idx ≡ some name
-      → lookup_libsys_name name ≡ some symbol
-      → is_valid_libsys_sym symbol ≡ true
-      → ((a n : ℕ) → setting.image.bytes a ≡ some n → now.cpu.bytes a ≡ n)
-      → AtArm64 setting.image
-          (image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx)
-          (base link + here)
-      → Runs {setting = setting} {Goal = Goal}
-          (image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx)
-          (base link + here)
-          now
-          λ cpu. Bound now.cpu cpu (link.launch.table.addr_of symbol)
-  unfolding image_base_at ◌++◌ emit
-  slot_runs {Goal} here idx name symbol now fits enabled named found ok image placed at_pc next =
-      let sizes = link.hints.sizes in
-      let l = link.launch in
-      let f = file link in
-      let initial = init_process f l in
-      let pc = base link + here in
-      let cell = l.slide + f.data_const.vmaddr + 8 * idx in
-      let target = l.table.addr_of symbol in
-      let offset = got_slot_offset sizes idx in
-      let get_pc = adr false 0 16 in
-      let sub = add_sub_shift true true false lsl 17 0 16 16 in
-      let add = add_sub_shift true false false lsl 17 0 16 16 in
-      let load = load_store a8 load_u (unsigned_off 0) 16 16 in
-      let here4 = size_of_mov64_fixed_mod4 17 here in
-      let offset4 = size_of_mov64_fixed_mod4 17 offset in
-      let (find, get) =
-        split_arm64 (image_base_at 16 17 here) (load_slot sizes 16 idx) (omega only here4) placed in
-      let (p1, rest) = split_arm64 (emit get_pc) _ (size_of_emit_mod4 get_pc) find in
-      let (p2, p3) = split_arm64 (mov64_fixed 17 here) (emit sub) here4 rest in
-      let (p4, rest') = split_arm64 (mov64_fixed 17 offset) _ offset4 get in
-      let (p5, p6) = split_arm64 (emit add) (emit load) (size_of_emit_mod4 add) rest' in
-      let s1 = size_of_emit_valid get_pc p1.placed.is_valid in
-      let s2 = size_of_mov64_fixed 17 here p2.placed.is_valid in
-      let s3 = size_of_emit_valid sub p3.placed.is_valid in
-      let s4 = size_of_mov64_fixed 17 offset p4.placed.is_valid in
-      let s5 = size_of_emit_valid add p5.placed.is_valid in
-      let s6 = size_of_emit_valid load p6.placed.is_valid in
-      let low : pc + 48 < 2 ^ 47 = omega only (ends_low_arm64 p6, s1, s2, s3, s4, s5, s6) in
-      let bound =
-        loaded_binding link.dest f l link.valid (bound_imports (calls_made link.hints)) import_names
-          refl idx name symbol (grind_qf only (link.valid, fits)) enabled named found ok in
-      let in_image : (i : ℕ)
-          → i < 8
-          → setting.image.bytes (cell + i) ≡ some (initial.mem.ram (cell + i)) =
-        λ i inside. grind_qf only (link.valid, fits, inside) in
-      let got : read_le 8 now.cpu.bytes cell ≡ target =
-        read_congr 8 cell now.cpu.bytes initial.mem.ram
-          (λ i inside. image (cell + i) (initial.mem.ram (cell + i)) (in_image i inside))
-        ∙ bound.0 in
-      let small : (cell + 8 < 2 ^ 47) × (target < 2 ^ 47) =
-        grind_qf only (link.valid, fits, l.table.in_island symbol ok, l.table.aligned_island) in
-      let r = now.cpu.registers in
-      let r1 = record (write_xzr true 16 pc r) { pc = pc + 4 } in
-      let c1 : Cpu Registers = record now.cpu { registers = r1 } in
-      emit_runs get_pc pc now c1 p1 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-        (λ _ never. never) (grind_qf only (at_pc, low, s1)) refl at_pc
-        λ st1 m1 pc1 e1. mov64_fixed_runs 17 here _ st1 omega p2 pc1 λ st2 m2 pc2 (b2, r2).
-          let c3 : Cpu Registers = record st2.cpu {
-            registers = record (write_xzr true 16 (base link) st2.cpu.registers) { pc = pc + 24 };
-          } in
-          emit_runs sub _ st2 c3 p3 (rt_add_sub_shift64 true false 17 16 16) (λ _ never. never)
-            (grind_qf only (pc2, r2, e1, low, s1, s2, s3)) (omega only (s1, s2)) pc2
-            λ st3 m3 pc3 e3.
-              mov64_fixed_runs 17 offset _ st3 omega (moved_arm64 (omega only (s1, s2, s3)) p4) pc3
-                λ st4 m4 pc4 (b4, r4).
-                  let c5 : Cpu Registers = record st4.cpu {
-                    registers = record (write_xzr true 16 cell st4.cpu.registers) { pc = pc + 44 };
-                  } in
-                  let c6 : Cpu Registers = record c5 {
-                    registers = record (write_xzr true 16 target c5.registers) { pc = pc + 48 };
-                  } in
-                  let same : st4.cpu.bytes ≡ now.cpu.bytes =
-                    b4
-                    ∙ ap (λ (c : Cpu Registers). c.bytes) e3
-                    ∙ b2
-                    ∙ ap (λ (c : Cpu Registers). c.bytes) e1 in
-                  emit_runs add _ st4 c5 (moved_arm64 (omega only (s1, s2, s3, s4)) p5)
-                    (rt_add_sub_shift64 false false 17 16 16) (λ _ never. never)
-                    (grind_qf only (pc4, r4, e3, low, s1, s2, s3, s4, s5, small))
-                    (omega only (s1, s2, s3, s4)) pc4
-                    λ st5 m5 pc5 e5.
-                      let may =
-                        all_read_of_in {abi = abi} {setting = setting} {now = st5} cell 8 λ a lo hi.
-                          let i = a - cell in
-                          let same_place : cell + i ≡ a = omega only lo in
-                          let present = rw same_place at (in_image i (omega only (lo, hi))) in
-                          grind_qf only present in
-                      emit_runs load _ st5 c6 (moved_arm64 (omega only (s1, s2, s3, s4, s5)) p6)
-                        (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-                        (grind_qf only
-                          (pc5, e5, low, s1, s2, s3, s4, s5, s6, small, may, got, same))
-                        (omega only (s1, s2, s3, s4, s5)) pc5
-                        λ st6 m6 pc6 e6.
-                          next st6
-                            (same_meta_trans m1 (
-                              same_meta_trans m2
-                                (same_meta_trans m3 (same_meta_trans m4 (same_meta_trans m5 m6)))))
-                            (omega only (pc6, s1, s2, s3, s4, s5, s6))
-                            (record {
-                              there = grind_qf only (e6, small);
-                              bytes = ap (λ (c : Cpu Registers). c.bytes) e6 ∙ same;
-                              words = λ wf.
-                                  (λ i lt.
-                                      grind_qf only (e6, r4, e3, r2, e1, wf.0 i lt, small, low),
-                                    grind_qf only (e6, r4, e3, r2, e1, wf.1));
-                              sp = grind_qf only (e6, r4, e3, r2, e1);
-                              x = λ i no yes. grind_qf only (e6, r4, e3, r2, e1, no, yes);
-                              v = grind_qf only (e6, r4, e3, r2, e1);
-                              tpidrro = grind_qf only (e6, r4, e3, r2, e1);
-                            })
 
   -- Where a routine stands once its library call is back: only its saved pair is left to restore.
   pub record Framed (origin now : State (cpu link)) : Type 0 where
@@ -457,79 +279,283 @@ mod _ (link : Loaded) where
       grind_qf only (sp, at_pc, aligned, low, room, after, first, second, one, two,
         read_le_eq_load 8 fp now.cpu.bytes, read_le_eq_load 8 (fp + 8) now.cpu.bytes)
 
-  -- Restores the saved pair and returns what X0 holds.
-  pub restores :
-      {Goal : State (cpu link) → Type 0} {origin now : State (cpu link)} (pc : ℕ) (value : Value)
-      → Room origin
-      → Framed origin now
-      → AtArm64 setting.image pop_fp_lr_ret pc
-      → now.cpu.registers.pc ≡ pc
-      → Holds setting.program.declarations
-          (Encodes (Describes (base link) (places link.hints)) origin.memory)
-          value
-          (word_bytes (now.cpu.registers.x 0))
-      → ((later : State (cpu link))
-          → SameMeta now later
-          → Finished origin later value
-          → Reaches (cpu link) setting Goal later)
-      → Reaches (cpu link) setting Goal now
-  restores {Goal} {origin} {now} pc value has frame placed at_pc holds next =
-      let pair = load_store_pair false true false 8 pair_offset 0 31 29 30 in
-      let raise = add_sub_imm 1 0 0 0 16 31 31 in
-      let back = branch_reg ret 30 in
-      let fp = now.cpu.registers.sp in
-      let old = origin.cpu.registers in
-      let (p2, rest) = split_arm64 (emit pair) _ (size_of_emit_mod4 pair) placed in
-      let (p3, p4) = split_arm64 (emit raise) (emit back) (size_of_emit_mod4 raise) rest in
-      let s2 = size_of_emit_valid pair p2.placed.is_valid in
-      let s3 = size_of_emit_valid raise p3.placed.is_valid in
-      let low : pc + 8 < 2 ^ 47 = omega only (ends_low_arm64 p3, s2, s3) in
-      let top = stack_top_is_low in
-      let r2 =
-        record (write_xzr true 30 (old.x 30) (write_xzr true 29 (old.x 29) now.cpu.registers)) {
-          pc = pc + 4;
+  mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
+    instance abbrev pub moves : Moves Goal
+    moves = record { setting = setting; by_one = carries.by_one }
+
+    -- Thread creation and remapping both answer zero at once.
+    pub refuses : {now : State (cpu link)} (offset : ℕ)
+        → Present link offset (emit (mov_wide true movz 0 0 0) ++ emit (branch_reg ret 30))
+        → now.cpu.registers.pc ≡ base link + offset
+        → WordsWellFormed now.cpu.registers
+        → (now.cpu.registers.x 30 % 4 ≡ 0) × (now.cpu.registers.x 30 < 2 ^ 47)
+        → ((later : State (cpu link)) → SameMeta now later → Finished now later 0 → Goal later)
+        → Goal now
+    refuses {now} offset code at_pc words can_return next =
+        let clear = mov_wide true movz 0 0 0 in
+        let back = branch_reg ret 30 in
+        let pc = base link + offset in
+        let r = now.cpu.registers in
+        let (clear_at, back_at) =
+          split_arm64 (emit clear) (emit back) (size_of_emit_mod4 clear)
+            (loaded_at link offset _ code) in
+        let one : Cpu Registers = record now.cpu {
+          registers = record (write_xzr true 0 0 r) { pc = pc + 4 };
         } in
-      let r3 = record r2 { pc = pc + 8; sp = old.sp } in
-      let r4 = record r3 { pc = old.x 30 } in
-      let c2 : Cpu Registers = record now.cpu { registers = r2 } in
-      let c3 : Cpu Registers = record now.cpu { registers = r3 } in
-      let c4 : Cpu Registers = record now.cpu { registers = r4 } in
-      let st2 = after_instruction (cpu link) setting now c2 in
-      let st3 = after_instruction (cpu link) setting st2 c3 in
-      let may = λ (addr : ℕ) (lo : fp ≤ addr) (hi : addr + 8 ≤ fp + 16).
-        all_read_of_in {abi = abi} {setting = setting} {now = now} addr 8 λ a before past_end.
-          let own =
-            has.hidden a (omega only (has.is_above, frame.sp, lo, before))
-              (omega only (past_end, hi, frame.sp)) in
-          rw (frame.memory, own) refl in
-      step_det {Holds = Reaches _ _ _} pair pair pc now c2 p2
-        (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-        (load_pair fp pc (pc + 4) (old.x 29) (old.x 30) now refl at_pc
-          (omega only (has.is_aligned, frame.sp)) (omega only (frame.sp, has.is_below, top))
-          (omega only low) omega frame.saved_fp frame.saved_lr (may fp omega omega)
-          (may (fp + 8) omega omega))
-        at_pc
-        (step_det {Holds = Reaches _ _ _} raise raise (past (emit pair) pc) st2 c3 p3
-          (rt_add_sub_imm 1 0 0 0 16 31 31) (λ _ never. never)
-          (grind_qf only (low, frame.sp, has.is_below, top)) (omega only s2)
-          (step_det {Holds = Reaches _ _ _} back back _ st3 c4 p4
-            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-            (grind_qf only has.can_return) (omega only (s2, s3))
-            (next _
-              (same_meta_trans (stepped now c2) (same_meta_trans (stepped st2 c3) (stepped st3 c4)))
-              (record {
-                words =
-                    (λ i lt.
-                        grind_qf only
-                          (frame.words.0 i lt, has.words.0 29 omega, has.words.0 30 omega),
-                      has.words.1);
+        let two : Cpu Registers = record one { registers = record one.registers { pc = r.x 30 } } in
+        emit_runs {Holds = Goal} clear pc now one clear_at (rt_movz 0 0 0) (λ _ never. never)
+          (grind_qf only (at_pc, ends_low_arm64 clear_at)) refl at_pc
+          λ mid m1 mid_pc mid_cpu.
+            step_det {Holds = Goal} back back (past (emit clear) pc) mid two back_at
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+              (grind_qf only (mid_cpu, mid_pc, can_return)) mid_pc
+              (next _ (same_meta_trans m1 (same_meta_after {setting = setting})) (record {
+                words = (λ i low. grind_qf only (words.0 i low), words.1);
                 pc = refl;
                 sp = refl;
-                gpr = λ i lo hi. grind_qf only (frame.gpr i lo, lo, hi, has.words.0 29 omega);
-                simd = frame.simd;
-                tpidrro = frame.tpidrro;
-                result = holds;
-                memory = frame.memory;
-                tables = frame.tables;
-                bytes = frame.bytes;
-              }))))
+                gpr = λ i low _. grind_qf only low;
+                simd = λ _ _ _. refl;
+                tpidrro = refl;
+                result = refl;
+                memory = m1.memory;
+                tables = m1.tables;
+                bytes = λ _ _. refl;
+              }))
+
+    -- A caller hands over well-formed registers and a return address.
+    pub push_runs : (pc : ℕ) (now : State (cpu link))
+        → Room now
+        → AtArm64 setting.image push_fp_lr pc
+        → Leads Goal push_fp_lr pc now λ cpu. cpu ≡ pushed pc now.cpu
+    unfolding ◌++◌
+    push_runs pc now has placed at_pc next =
+        let r = now.cpu.registers in
+        let lower = add_sub_imm 1 1 0 0 16 31 31 in
+        let pair = load_store_pair false false false 8 pair_offset 0 31 29 30 in
+        let (lower_at, pair_at) =
+          split_arm64 (emit lower) (emit pair) (size_of_emit_mod4 lower) placed in
+        let used = size_of_emit_valid lower lower_at.placed.is_valid in
+        let used' = size_of_emit_valid pair pair_at.placed.is_valid in
+        let low = ends_low_arm64 pair_at in
+        let one : Cpu Registers = record now.cpu {
+          registers = record r { pc = pc + 4; sp = r.sp - 16 };
+        } in
+        let two = pushed pc now.cpu in
+        let mid = after_instruction (cpu link) setting now one in
+        let may = λ (addr : ℕ) (lo : r.sp ≤ addr + 16) (hi : addr + 8 ≤ r.sp).
+          all_write_of_in {abi = abi} {setting = setting} {now = mid} addr 8 λ a before after.
+            let own =
+              has.hidden a (omega only (has.is_above, lo, before)) (omega only (after, hi)) in
+            rw own refl in
+        let top = carries.stack_is_low in
+        step_det {Holds = Goal} lower lower pc now one lower_at (rt_add_sub_imm 1 1 0 0 16 31 31)
+          (λ _ never. never)
+          (grind_qf only (at_pc, used, low, has.is_above, has.is_below, top, has.words.1)) at_pc
+          (step_det {Holds = Goal} pair pair (past (emit lower) pc) mid two pair_at
+            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+            (store_pair (r.sp - 16) (pc + 4) (pc + 8) mid refl refl
+              (omega only (has.is_aligned, has.is_above))
+              (omega only (has.is_above, has.is_below, top)) (omega only (low, used, used')) omega
+              (has.words.0 29 omega) (has.words.0 30 omega)
+              (may (r.sp - 16) (omega only has.is_above) (omega only has.is_above))
+              (may (r.sp - 16 + 8) (omega only has.is_above) (omega only has.is_above)))
+            (omega only used)
+            (next _ (same_meta_trans (stepped now one) (stepped mid two)) (omega only (used, used'))
+              refl))
+
+    -- The linker has bound the slot, and the image is read-only.
+    pub slot_runs : (here idx : ℕ) (name : String) (symbol : LibSysSym) (now : State (cpu link))
+        → 8 * (idx + 1) ≤ darwin_page_size
+        → get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true
+        → get_elem? import_names idx ≡ some name
+        → lookup_libsys_name name ≡ some symbol
+        → is_valid_libsys_sym symbol ≡ true
+        → ((a n : ℕ) → setting.image.bytes a ≡ some n → now.cpu.bytes a ≡ n)
+        → AtArm64 setting.image
+            (image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx)
+            (base link + here)
+        → Leads Goal
+            (image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx)
+            (base link + here)
+            now
+            λ cpu. Bound now.cpu cpu (link.launch.table.addr_of symbol)
+    unfolding image_base_at ◌++◌ emit
+    slot_runs here idx name symbol now fits enabled named found ok image placed at_pc next =
+        let sizes = link.hints.sizes in
+        let l = link.launch in
+        let f = file link in
+        let initial = init_process f l in
+        let pc = base link + here in
+        let cell = l.slide + f.data_const.vmaddr + 8 * idx in
+        let target = l.table.addr_of symbol in
+        let offset = got_slot_offset sizes idx in
+        let get_pc = adr false 0 16 in
+        let sub = add_sub_shift true true false lsl 17 0 16 16 in
+        let add = add_sub_shift true false false lsl 17 0 16 16 in
+        let load = load_store a8 load_u (unsigned_off 0) 16 16 in
+        let here4 = size_of_mov64_fixed_mod4 17 here in
+        let offset4 = size_of_mov64_fixed_mod4 17 offset in
+        let (find, get) =
+          split_arm64 (image_base_at 16 17 here) (load_slot sizes 16 idx) (omega only here4)
+            placed in
+        let (p1, rest) = split_arm64 (emit get_pc) _ (size_of_emit_mod4 get_pc) find in
+        let (p2, p3) = split_arm64 (mov64_fixed 17 here) (emit sub) here4 rest in
+        let (p4, rest') = split_arm64 (mov64_fixed 17 offset) _ offset4 get in
+        let (p5, p6) = split_arm64 (emit add) (emit load) (size_of_emit_mod4 add) rest' in
+        let s1 = size_of_emit_valid get_pc p1.placed.is_valid in
+        let s2 = size_of_mov64_fixed 17 here p2.placed.is_valid in
+        let s3 = size_of_emit_valid sub p3.placed.is_valid in
+        let s4 = size_of_mov64_fixed 17 offset p4.placed.is_valid in
+        let s5 = size_of_emit_valid add p5.placed.is_valid in
+        let s6 = size_of_emit_valid load p6.placed.is_valid in
+        let low : pc + 48 < 2 ^ 47 = omega only (ends_low_arm64 p6, s1, s2, s3, s4, s5, s6) in
+        let bound =
+          loaded_binding link.dest f l link.valid (bound_imports (calls_made link.hints))
+            import_names refl idx name symbol (grind_qf only (link.valid, fits)) enabled named found
+            ok in
+        let in_image : (i : ℕ)
+            → i < 8
+            → setting.image.bytes (cell + i) ≡ some (initial.mem.ram (cell + i)) =
+          λ i inside. grind_qf only (link.valid, fits, inside) in
+        let got : read_le 8 now.cpu.bytes cell ≡ target =
+          read_congr 8 cell now.cpu.bytes initial.mem.ram
+            (λ i inside. image (cell + i) (initial.mem.ram (cell + i)) (in_image i inside))
+          ∙ bound.0 in
+        let small : (cell + 8 < 2 ^ 47) × (target < 2 ^ 47) =
+          grind_qf only (link.valid, fits, l.table.in_island symbol ok, l.table.aligned_island) in
+        let r = now.cpu.registers in
+        let r1 = record (write_xzr true 16 pc r) { pc = pc + 4 } in
+        let c1 : Cpu Registers = record now.cpu { registers = r1 } in
+        emit_runs get_pc pc now c1 p1 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+          (λ _ never. never) (grind_qf only (at_pc, low, s1)) refl at_pc
+          λ st1 m1 pc1 e1. mov64_fixed_runs 17 here _ st1 omega p2 pc1 λ st2 m2 pc2 (b2, r2).
+            let c3 : Cpu Registers = record st2.cpu {
+              registers = record (write_xzr true 16 (base link) st2.cpu.registers) { pc = pc + 24 };
+            } in
+            emit_runs sub _ st2 c3 p3 (rt_add_sub_shift64 true false 17 16 16) (λ _ never. never)
+              (grind_qf only (pc2, r2, e1, low, s1, s2, s3)) (omega only (s1, s2)) pc2
+              λ st3 m3 pc3 e3.
+                mov64_fixed_runs 17 offset _ st3 omega (moved_arm64 (omega only (s1, s2, s3)) p4)
+                  pc3
+                  λ st4 m4 pc4 (b4, r4).
+                    let c5 : Cpu Registers = record st4.cpu {
+                      registers = record (write_xzr true 16 cell st4.cpu.registers) {
+                        pc = pc + 44;
+                      };
+                    } in
+                    let c6 : Cpu Registers = record c5 {
+                      registers = record (write_xzr true 16 target c5.registers) { pc = pc + 48 };
+                    } in
+                    let same : st4.cpu.bytes ≡ now.cpu.bytes =
+                      b4
+                      ∙ ap (λ (c : Cpu Registers). c.bytes) e3
+                      ∙ b2
+                      ∙ ap (λ (c : Cpu Registers). c.bytes) e1 in
+                    emit_runs add _ st4 c5 (moved_arm64 (omega only (s1, s2, s3, s4)) p5)
+                      (rt_add_sub_shift64 false false 17 16 16) (λ _ never. never)
+                      (grind_qf only (pc4, r4, e3, low, s1, s2, s3, s4, s5, small))
+                      (omega only (s1, s2, s3, s4)) pc4
+                      λ st5 m5 pc5 e5.
+                        let may =
+                          all_read_of_in {abi = abi} {setting = setting} {now = st5} cell 8
+                            λ a lo hi.
+                              let i = a - cell in
+                              let same_place : cell + i ≡ a = omega only lo in
+                              let present = rw same_place at (in_image i (omega only (lo, hi))) in
+                              grind_qf only present in
+                        emit_runs load _ st5 c6 (moved_arm64 (omega only (s1, s2, s3, s4, s5)) p6)
+                          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+                          (grind_qf only
+                            (pc5, e5, low, s1, s2, s3, s4, s5, s6, small, may, got, same))
+                          (omega only (s1, s2, s3, s4, s5)) pc5
+                          λ st6 m6 pc6 e6.
+                            next st6
+                              (same_meta_trans m1 (
+                                same_meta_trans m2 (
+                                  same_meta_trans m3 (same_meta_trans m4 (same_meta_trans m5 m6)))))
+                              (omega only (pc6, s1, s2, s3, s4, s5, s6))
+                              (record {
+                                there = grind_qf only (e6, small);
+                                bytes = ap (λ (c : Cpu Registers). c.bytes) e6 ∙ same;
+                                words = λ wf.
+                                    (λ i lt.
+                                        grind_qf only (e6, r4, e3, r2, e1, wf.0 i lt, small, low),
+                                      grind_qf only (e6, r4, e3, r2, e1, wf.1));
+                                sp = grind_qf only (e6, r4, e3, r2, e1);
+                                x = λ i no yes. grind_qf only (e6, r4, e3, r2, e1, no, yes);
+                                v = grind_qf only (e6, r4, e3, r2, e1);
+                                tpidrro = grind_qf only (e6, r4, e3, r2, e1);
+                              })
+
+    -- Restores the saved pair and returns.
+    pub restores : {origin now : State (cpu link)} (pc : ℕ)
+        → Room origin
+        → Framed origin now
+        → AtArm64 setting.image pop_fp_lr_ret pc
+        → now.cpu.registers.pc ≡ pc
+        → ((later : State (cpu link))
+            → SameMeta now later
+            → Finished origin later (now.cpu.registers.x 0)
+            → Goal later)
+        → Goal now
+    restores {origin} {now} pc has frame placed at_pc next =
+        let pair = load_store_pair false true false 8 pair_offset 0 31 29 30 in
+        let raise = add_sub_imm 1 0 0 0 16 31 31 in
+        let back = branch_reg ret 30 in
+        let fp = now.cpu.registers.sp in
+        let old = origin.cpu.registers in
+        let (p2, rest) = split_arm64 (emit pair) _ (size_of_emit_mod4 pair) placed in
+        let (p3, p4) = split_arm64 (emit raise) (emit back) (size_of_emit_mod4 raise) rest in
+        let s2 = size_of_emit_valid pair p2.placed.is_valid in
+        let s3 = size_of_emit_valid raise p3.placed.is_valid in
+        let low : pc + 8 < 2 ^ 47 = omega only (ends_low_arm64 p3, s2, s3) in
+        let top = carries.stack_is_low in
+        let r2 =
+          record (write_xzr true 30 (old.x 30) (write_xzr true 29 (old.x 29) now.cpu.registers)) {
+            pc = pc + 4;
+          } in
+        let r3 = record r2 { pc = pc + 8; sp = old.sp } in
+        let r4 = record r3 { pc = old.x 30 } in
+        let c2 : Cpu Registers = record now.cpu { registers = r2 } in
+        let c3 : Cpu Registers = record now.cpu { registers = r3 } in
+        let c4 : Cpu Registers = record now.cpu { registers = r4 } in
+        let st2 = after_instruction (cpu link) setting now c2 in
+        let st3 = after_instruction (cpu link) setting st2 c3 in
+        let may = λ (addr : ℕ) (lo : fp ≤ addr) (hi : addr + 8 ≤ fp + 16).
+          all_read_of_in {abi = abi} {setting = setting} {now = now} addr 8 λ a before past_end.
+            let own =
+              has.hidden a (omega only (has.is_above, frame.sp, lo, before))
+                (omega only (past_end, hi, frame.sp)) in
+            rw (frame.memory, own) refl in
+        step_det {Holds = Goal} pair pair pc now c2 p2
+          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+          (load_pair fp pc (pc + 4) (old.x 29) (old.x 30) now refl at_pc
+            (omega only (has.is_aligned, frame.sp)) (omega only (frame.sp, has.is_below, top))
+            (omega only low) omega frame.saved_fp frame.saved_lr (may fp omega omega)
+            (may (fp + 8) omega omega))
+          at_pc
+          (step_det {Holds = Goal} raise raise (past (emit pair) pc) st2 c3 p3
+            (rt_add_sub_imm 1 0 0 0 16 31 31) (λ _ never. never)
+            (grind_qf only (low, frame.sp, has.is_below, top)) (omega only s2)
+            (step_det {Holds = Goal} back back _ st3 c4 p4
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+              (grind_qf only has.can_return) (omega only (s2, s3))
+              (next _
+                (same_meta_trans (stepped now c2)
+                  (same_meta_trans (stepped st2 c3) (stepped st3 c4)))
+                (record {
+                  words =
+                      (λ i lt.
+                          grind_qf only
+                            (frame.words.0 i lt, has.words.0 29 omega, has.words.0 30 omega),
+                        has.words.1);
+                  pc = refl;
+                  sp = refl;
+                  gpr = λ i lo hi. grind_qf only (frame.gpr i lo, lo, hi, has.words.0 29 omega);
+                  simd = frame.simd;
+                  tpidrro = frame.tpidrro;
+                  result = refl;
+                  memory = frame.memory;
+                  tables = frame.tables;
+                  bytes = frame.bytes;
+                }))))
