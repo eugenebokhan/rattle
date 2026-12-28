@@ -12,6 +12,7 @@ antt_library(
         "//compiler/backend/refinement/darwin",
         "//compiler/backend/refinement/function",
         "//compiler/backend/refinement/instances",
+        "//compiler/backend/refinement/threads",
         "//logic/darwin/calls",
         "//logic/darwin/inputs",
         "//logic/guarantees",

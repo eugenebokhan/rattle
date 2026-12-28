@@ -4,6 +4,7 @@
 -- Concrete non-vacuity, end-to-end `MeetsClaim`, `codesign` transport, and `MH_OBJECT` library
 -- tests for `RattleDarwinProcess`.
 
+pub mod Services
 pub mod Starting
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode

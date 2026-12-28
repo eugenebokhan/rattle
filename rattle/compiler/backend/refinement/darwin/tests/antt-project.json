@@ -17,6 +17,7 @@
     "RattleMachine": "../../../../../logic/semantics/machine",
     "RattleMachineTests": "../../../../../logic/semantics/machine/tests",
     "RattleMemory": "../../../../../logic/semantics/memory",
+    "RattleThreads": "../../threads",
     "RattleTrees": "../../../../../logic/semantics/trees",
     "RattleTypeCheck": "../../../../../logic/guarantees/typecheck",
     "native": "../../../../../antt/lib/native",

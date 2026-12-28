@@ -20,7 +20,8 @@ from RattleDarwinProcess.Dyld use
     sym_posix_row, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
 from RattleDarwinProcess.MachO use
     align_up_16k, darwin_page_size, has_prot, vm_prot_exec, vm_prot_read, vm_prot_write
-from RattleDenotation.Platform use Buffer, Event, Exchange, OpenCall, map_refused, spawn_refused
+from RattleDenotation.Platform use
+    Buffer, Event, Exchange, Footprint, OpenCall, map_refused, spawn_refused
 from RattleFunction.Processor use Rights
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
@@ -467,15 +468,20 @@ send rights ram b = do
   let bytes = λ (i : ℕ). byte (ram (addr + i) % 256) no_provenance
   some (sent_numbers b.size bytes λ _. 0)
 
-abbrev pub prepare_call : DarwinRow → Registers → Rights → (ℕ → ℕ) → Option OpenCall
-prepare_call spec r rights ram = do
+-- What a call sends and where its reply goes, going by the caller's registers, stack and paths.
+abbrev pub footprint_at : DarwinRow → Registers → Rights → (ℕ → ℕ) → Option Footprint
+footprint_at spec r rights ram = do
   -- kevent counts structures rather than bytes. Its row does not yet
   -- describe the full byte ranges, so it cannot justify a transition.
   _ ← only_if (not spec.exits && not (same_name spec.name "kevent")) tt
   _ ← only_if (not spec.is_report || eqb (trunc 32 (r.x 0)) 2) tt
   (args, sizes) ← operands r rights ram spec.last_is_variadic (cond spec.is_report 1 0) spec.params
+  (to_system_call spec).footprint (λ _. uninit) (λ _. uninit) (args ++ sizes)
+
+abbrev pub prepare_call : DarwinRow → Registers → Rights → (ℕ → ℕ) → Option OpenCall
+prepare_call spec r rights ram = do
   let row = to_system_call spec
-  buffers ← row.footprint (λ _. uninit) (λ _. uninit) (args ++ sizes)
+  buffers ← footprint_at spec r rights ram
   bytes ← traverse (send rights ram) buffers.sent
   only_if (row.accepts bytes) (record {
     row = row;

@@ -1,0 +1,131 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The services that the runtime's routines ask of libSystem, by the registers that name them, for
+-- the proof about threads that every platform shares.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Processor use Abi, arm64
+from RattleArm64.Step use Registers, fetch_word
+from RattleArm64.Syntax use brk, trap, udf
+from RattleArm64.Words use trunc
+from RattleBehavior.Behavior use exited, overflowed, panicked
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwin.SystemCalls use to_system_call
+from RattleDarwinProcess.Dyld use
+    LibSysSym, TrampolineTable, prot_rw, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
+    sym_pthread, thread_self
+from RattleDarwinProcess.LibSystem use
+    accepts_thread, footprint_at, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
+    result_value, returned_bits, thread_value, wait_call, wake_call, wakes_every
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use ThreadEnv, rights_of_perms
+from RattleDenotation.Platform use Buffer
+from RattleFunction.Processor use Image
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use bind, only_if, ◌>>=◌
+from RattleThreads.Kernel use
+    Kernel, Service, Transfer, claims_stack, ends_process, finds_transfer, maps, sent_from, sets_up,
+    unmaps, waits, wakes, yields
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond, not, true, ◌&&◌
+from std.List use [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- The caller's stack holds a variadic argument, so the call reads that along with its buffers.
+abbrev pub transfer_at : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer
+transfer_at row r bytes = do
+  footprint ← footprint_at row r (rights_of_perms λ _. prot_rw) bytes
+  let ranges = map λ (it : Buffer). range it.start.address it.size
+  let passed = cond row.last_is_variadic [ range r.sp 8 ] []
+  let it : Transfer = record {
+    name = row.name;
+    arguments = footprint.arguments;
+    sent = ranges footprint.sent;
+    unshown = 0;
+    filled = ranges footprint.filled;
+    lent = none;
+  }
+  only_if ((to_system_call row).accepts (sent_from bytes it))
+      (record it { sent = passed ++ it.sent; unshown = length passed })
+
+-- The entry code asks for its own stack before anything else. The first of its questions stands for
+-- the claim of that stack, and the second for the settings that Linux needs and Darwin does not.
+abbrev pub own_service : (main : ThreadEnv) → LibSysSym → Registers → Option Service
+own_service _ sym_mmap r =
+    only_if (is_anonymous_map r && eqb (r.x 2) 3 && ltb 0 (r.x 1)) (maps (r.x 1))
+own_service _ sym_munmap r =
+    only_if (eqb (r.x 0 % darwin_page_size) 0 && ltb 0 (r.x 1)) (unmaps (range (r.x 0) (r.x 1)))
+own_service _ (sym_pthread thread_self) _ = some yields
+own_service main (sym_pthread stack_addr) r =
+    only_if (accepts_thread stack_addr (r.x 0) main.handle) (claims_stack (main.stack.start - 4096))
+own_service main (sym_pthread stack_extent) r =
+    only_if (accepts_thread stack_extent (r.x 0) main.handle) (sets_up (range 0 0))
+own_service _ sym_exit r = some (ends_process (exited (r.x 0 % 256)))
+own_service _ symbol r = elim (wait_call symbol r) [
+  | some it ↦
+      only_if (eqb (it.address % 4) 0)
+        (waits it.address (trunc 32 it.expected) (std.Option.map (λ _. range 0 0) it.timeout))
+  | none ↦ do some (wakes (← wake_call symbol r) (cond (wakes_every symbol r) none (some 1)))
+]
+
+abbrev pub trap_service : (word : Option ℕ) → Option Service
+trap_service word = elim (bind word decode) [
+  | some (trap udf _) ↦ some (ends_process panicked)
+  | some (trap brk _) ↦ some (ends_process overflowed)
+  | _ ↦ none
+]
+
+abbrev pub OwnAnswer : (main : ThreadEnv) → LibSysSym → (result : ℤ) (returned : ℕ) → Type 0
+OwnAnswer _ sym_mmap (pos start) returned = returned ≡ start
+OwnAnswer _ sym_mmap (negsuc _) returned = returned ≡ map_failed
+OwnAnswer main (sym_pthread stack_addr) result returned =
+    (result ≡ negsuc 21) × (returned ≡ thread_value stack_addr main.handle main.stack)
+OwnAnswer main (sym_pthread query) _ returned = returned ≡ thread_value query main.handle main.stack
+OwnAnswer _ _ _ _ = Unit
+
+mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) where
+  abbrev pub service_at : Image → Registers → Option Service
+  service_at image r = elim (table.resolve r.pc) [
+    | some symbol ↦ elim (posix_row_of symbol) [
+      | some row ↦ only_if (not row.exits) (finds_transfer (transfer_at row r))
+      | none ↦ own_service main symbol r
+    ]
+    | none ↦ trap_service (fetch_word image r.pc)
+  ]
+
+  -- After a failed call, a wrapper gives back its variadic argument's room and asks for `errno`.
+  -- No other code sees `errno`, so here all that is one step, which ends this far on.
+  abbrev pub past_failure : DarwinRow → Registers → Registers
+  past_failure row r = record r {
+    x = λ i. cond (eqb i 30) (r.x 30 + failure_size row) (r.x i);
+    sp = r.sp + cond row.last_is_variadic 16 0;
+  }
+
+  abbrev pub RowAnswers : DarwinRow → (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  RowAnswers row before (pos n) after =
+      (preserves_aapcs64 before after ≡ true)
+      × (trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result (pos n))
+  RowAnswers row before (negsuc n) after =
+      (preserves_aapcs64 (past_failure row before) after ≡ true) × (after.x 0 ≡ 2 ^ 64 - suc n)
+
+  abbrev pub Resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
+  Resumes before result after = elim (table.resolve before.pc) [
+    | some symbol ↦ elim (posix_row_of symbol) [
+      | some row ↦ RowAnswers row before result after
+      | none ↦ (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
+    ]
+    | none ↦ ⊥
+  ]
+
+  -- The runtime starts no threads yet.
+  abbrev pub darwin_kernel : Image → (abi : Abi) → Kernel (arm64 abi)
+  darwin_kernel image abi = record {
+    service_at = service_at image;
+    Resumes = Resumes;
+    Forks = λ _ _. ⊥;
+  }

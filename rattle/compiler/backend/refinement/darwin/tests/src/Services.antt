@@ -1,0 +1,104 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the kernel description makes of a call's registers, and of its answer.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.String use String
+from RattleArm64.Step use Registers
+from RattleArm64.Words use empty_flags, write_le
+from RattleBehavior.Behavior use exited, overflowed, panicked
+from RattleDarwin.SystemCalls use darwin_row
+from RattleDarwinProcess.Dyld use
+    LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait_timeout,
+    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread
+from RattleDarwinProcess.Process use ThreadEnv
+from RattleDarwinProcess.Services use own_service, transfer_at, trap_service
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use bind
+from RattleThreads.Kernel use
+    Service, Transfer, claims_stack, ends_process, maps, sets_up, waits, wakes
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- X0 onwards hold these.
+abbrev passing : List ℕ → Registers
+passing words = record {
+  x = λ i. cond (eqb i 30) 0x4000 (get_or words i 0);
+  sp = 0x8000;
+  pc = 0x1000;
+  nzcv = empty_flags;
+  v = λ _. 0;
+  fpcr = 0;
+  fpsr = 0;
+  tpidrro = 0;
+  exclusive = none;
+}
+
+abbrev transfer : String → (words : List ℕ) (bytes : ℕ → ℕ) → Option Transfer
+transfer name words bytes = bind (darwin_row name) λ row. transfer_at row (passing words) bytes
+
+-- `/x` and its zero, and the mode, which C passes on the stack.
+pub open_reads_its_mode :
+    transfer "open" [ 0x9000, 9 ] (write_le 4 420 0x8000 (write_le 3 0x782f 0x9000 λ _. 0))
+    ≡ some (record {
+      name = "open";
+      arguments = [ 0x9000, 9, 420 ];
+      sent = [ range 0x8000 8, range 0x9000 3 ];
+      unshown = 1;
+      filled = [];
+      lent = none;
+    })
+open_reads_its_mode = refl
+
+pub read_fills :
+    transfer "read" [ 2 ^ 32 + 1, 0x9000, 3 ] (λ _. 0)
+    ≡ some (record {
+      name = "read";
+      arguments = [ 1, 0x9000, 3 ];
+      sent = [];
+      unshown = 0;
+      filled = [ range 0x9000 3 ];
+      lent = none;
+    })
+read_fills = refl
+
+abbrev main : ThreadEnv
+main = record {
+  guard = range 0x100000 0x4000;
+  stack = range 0x104000 0x800000;
+  tls_base = 0;
+  errno_addr = 0x50000;
+  handle = 77;
+}
+
+abbrev asks : LibSysSym → List ℕ → Option Service
+asks symbol words = own_service main symbol (passing words)
+
+pub own_calls :
+    (asks sym_mmap [ 0, 5, 3, 0x1002, 2 ^ 64 - 1, 0 ] ≡ some (maps 5))
+    × (asks sym_mmap [ 0, 5, 7, 0x1002, 2 ^ 64 - 1, 0 ] ≡ none)
+    × (asks (sym_pthread stack_addr) [ 77 ] ≡ some (claims_stack 0x103000))
+    × (asks (sym_pthread stack_addr) [ 78 ] ≡ none)
+    × (asks (sym_pthread stack_extent) [ 77 ] ≡ some (sets_up (range 0 0)))
+    × (asks sym_exit [ 298 ] ≡ some (ends_process (exited 42)))
+own_calls = (refl, refl, refl, refl, refl, refl)
+
+pub sleeping_calls :
+    (asks sym_os_sync_wait_timeout [ 0x9000, 2 ^ 32 + 7, 4, 0, 32, 100 ]
+      ≡ some (waits 0x9000 7 (some (range 0 0))))
+    × (asks sym_os_sync_wait_timeout [ 0x9002, 7, 4, 0, 32, 100 ] ≡ none)
+    × (asks sym_os_sync_wake_any [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 (some 1)))
+    × (asks sym_os_sync_wake_all [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 none))
+sleeping_calls = (refl, refl, refl, refl)
+
+-- `udf #0`, `brk #1` and `nop`.
+pub traps_end :
+    (trap_service (some 0) ≡ some (ends_process panicked))
+    × (trap_service (some 0xd4200020) ≡ some (ends_process overflowed))
+    × (trap_service (some 0xd503201f) ≡ none)
+traps_end = (refl, refl, refl)
