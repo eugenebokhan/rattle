@@ -437,7 +437,7 @@ pub record AbortCallEffect : Type 0 where
 abbrev pub words_at : DarwinRow → Registers → (bytes : ℕ → ℕ) (index : ℕ) → ℕ
 words_at row r bytes index =
     cond (row.last_is_variadic && eqb (suc index) (length row.params)) (read_le 8 bytes r.sp)
-      (r.x (index + cond row.is_report 1 0))
+      (cond (ltb index (length row.params)) (r.x (index + cond row.is_report 1 0)) 0)
 
 -- What a call sends and where its reply goes, going by the caller's registers, stack and paths.
 abbrev pub asked_by : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer

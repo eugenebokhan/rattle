@@ -74,17 +74,17 @@ from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (others : Build (cpu link))
     (region : Region) (is_region : IsRegion (linked_build link main failure_size others) region)
     (arm : others.source.program.declarations.target ≡ apple_arm64) where
-  abbrev build : Build (cpu link)
+  abbrev pub build : Build (cpu link)
   build = linked_build link main failure_size others
 
   -- What the kernel sees at the entry of a libSystem call.
-  entered : {symbol : LibSysSym} {r : Registers}
+  pub entered : {symbol : LibSysSym} {r : Registers}
       → is_valid_libsys_sym symbol ≡ true
       → r.pc ≡ link.launch.table.addr_of symbol
       → link.launch.table.resolve r.pc ≡ some symbol
   entered {symbol} valid at = rw at (link.launch.table.round_trip symbol valid)
 
-  asks_kernel : {symbol : LibSysSym} {r : Registers} {service : Service}
+  pub asks_kernel : {symbol : LibSysSym} {r : Registers} {service : Service}
       → link.launch.table.resolve r.pc ≡ some symbol
       → posix_row_of symbol ≡ none
       → own_service main symbol r ≡ some service
@@ -135,14 +135,14 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         fetches link offset (trap udf 0) 0 r.pc code refl (some-injective _ _ (sym entry ∙ at)) in
       rw ((linked_word link r.pc _ read).0, read) refl
 
-  abbrev declarations : Declarations
+  abbrev pub declarations : Declarations
   declarations = as_x86 others.source.program.declarations
 
-  abbrev stands : Provenance → Type 0
+  abbrev pub stands : Provenance → Type 0
   stands = Describes (base link) (places link.hints)
 
   -- One of the calls that are not in the table of system calls asks for this service.
-  abbrev IsOwn : LibSysSym → Registers → Service → Type 0
+  abbrev pub IsOwn : LibSysSym → Registers → Service → Type 0
   IsOwn symbol r service = (posix_row_of symbol ≡ none) × (own_service main symbol r ≡ some service)
 
   wake_service : (symbol : LibSysSym) (r : Registers) {address : ℕ} {all : Bool}
@@ -209,25 +209,25 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
   mod _ {known : Knowledge build} {o : Builtin} {routine : Routine} {arguments : List Value}
       {start : Cpu Registers} (does : IsRoutine o routine arguments)
       (called : IsCalled build (setting_of build region) known routine arguments start) where
-    abbrev top : ℕ
+    abbrev pub top : ℕ
     top = (cpu link).frame_top (setting_of build region) routine arguments start
 
-    abbrev stack : Range
+    abbrev pub stack : Range
     stack = own_stack link main failure_size others region top
 
-    abbrev first : State (cpu link)
+    abbrev pub first : State (cpu link)
     first = beginning link main failure_size others region top start
 
-    is_below : (start.registers.sp ≤ top) × (top ≤ end_of region.stack)
+    pub is_below : (start.registers.sp ≤ top) × (top ≤ end_of region.stack)
     is_below =
         let (signature, no_result) = signature_of_routine (setting_of build region) does in
         let passed = rw (signature, no_result) at called.1 in
         (omega, rw signature (omega only passed.has_result_place.is_above))
 
-    has_room : region.stack.start + reserve ≤ start.registers.sp
+    pub has_room : region.stack.start + reserve ≤ start.registers.sp
     has_room = let passed = called.1 in omega only (passed.has_limit, passed.is_above_limit)
 
-    alone_room : Room link stack first
+    pub alone_room : Room link stack first
     alone_room =
         let passed = called.1 in
         let (above, fits) = is_below in
@@ -242,7 +242,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         }
 
     -- Back in the caller, the word in X0 is the routine's answer.
-    comes_back :
+    pub comes_back :
         (value : Value) (word : ℕ) (later : State (cpu link)) (after : Knowledge build)
         (bytes : ℕ → ℕ)
         → Holds others.source.program.declarations (encoding_in build after) value (word_bytes word)
@@ -263,13 +263,38 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
           keeps_tpidrro = done.tpidrro;
         })
 
-    abbrev Ending : Goals link stack
+    abbrev pub Ending : Goals link stack
     Ending = Backs link main failure_size others region top
 
-    ending : Ends link stack Ending
+    pub ending : Ends link stack Ending
     ending =
         let (above, fits) = is_below in
         backs link main failure_size others region top fits (omega only is_region.has_stack)
+
+    -- The routine is back with this word, and so returns this value.
+    pub returns_with : {later : State (cpu link)} (value : Value) (word : ℕ)
+        → later.memory ≡ []
+        → later.touched ≡ []
+        → Ending first word later
+        → ((known_later : Knowledge build)
+            → IsPublicIn build known_later (provenance_of value)
+            → Holds others.source.program.declarations
+                (encoding_in build known_later)
+                value
+                (word_bytes word))
+        → ReturnsValue build region known routine arguments start value later.cpu
+    returns_with {later} value word no_memory untouched ends holds =
+        runs_alone link main failure_size others region top {now = later} no_memory untouched (
+          then_on link main failure_size others region top later
+            (λ last (back, is_last, finished) known_later is_public.
+              subst
+                (λ (it : Cpu Registers).
+                  (cpu link).Returns (setting_of build region) (encoding_in build known_later)
+                    routine arguments start value it)
+                is_last
+                (comes_back value _ back known_later back.cpu.bytes (holds known_later is_public)
+                  finished))
+            ends)
 
     -- The kernel has answered, and the routine returns this value.
     goes_back :
@@ -302,37 +327,30 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         let (above, fits) = is_below in
         let room = has_room in
         let framed =
-          answered link stack calling.framed on saves
+          answered link stack now.cpu.registers (refl, λ _ _ _. refl, refl, refl) calling.framed on
+            saves
             (λ a inside from.
               same a (grind_qf only (inside, from, calling.framed.sp, above, fits, room)))
             λ a mine. same a (grind_qf only (mine, fits)) in
-        runs_alone link main failure_size others region top {now = later} meta.memory meta.touched (
-          then_on link main failure_size others region top later
-            (λ last (back, is_last, finished) known_later is_public.
-              subst
-                (λ (it : Cpu Registers).
-                  (cpu link).Returns (setting_of build region) (encoding_in build known_later)
-                    routine arguments start value it)
-                is_last
-                (comes_back value _ back known_later back.cpu.bytes (holds known_later is_public)
-                  finished))
-            (calling.resumes first later alone_room meta framed
-              (grind_qf only (saves, calling.framed.words.0 30 omega))))
+        returns_with {later = later} value _ meta.memory meta.touched
+          (calling.resumes first later alone_room meta framed
+            (grind_qf only (saves, calling.framed.words.0 30 omega)))
+          holds
 
-    begins_at : {offset : ℕ}
+    pub begins_at : {offset : ℕ}
         → build.host.image.entry routine ≡ some (base link + offset)
         → start.registers.pc ≡ base link + offset
     begins_at entry = some-injective _ _ (sym called.0 ∙ entry)
 
-    abbrev Alone_to : Condition build → State (cpu link) → Type 0
+    abbrev pub Alone_to : Condition build → State (cpu link) → Type 0
     Alone_to = Alone link main failure_size others region top
 
-    carrying : {Then : Condition build} → Carries link stack (Alone_to Then)
+    pub carrying : {Then : Condition build} → Carries link stack (Alone_to Then)
     carrying =
         let (_, fits) = is_below in
         alone_carries link main failure_size others region top fits (omega only is_region.has_stack)
 
-    runs : {Then : Condition build}
+    pub runs : {Then : Condition build}
         → Alone_to Then first
         → RunsWithin build
             (scratch_of build region known routine arguments start)
@@ -347,7 +365,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
         × ((result : ℤ) → ReturnsOn build region known routine arguments start result unit at)
 
     -- At its end, with any bytes.
-    abbrev Leaves_with : Value → Condition build
+    abbrev pub Leaves_with : Value → Condition build
     Leaves_with value last =
         (later : Knowledge build) (bytes : ℕ → ℕ)
         → (cpu link).Returns (setting_of build region) (encoding_in build later) routine arguments
@@ -369,11 +387,11 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
               λ later _. holds_as_x86 arm (holds_unit declarations refl stands later.memory _))
 
   -- The words that the arguments are in.
-  abbrev Stands : Knowledge build → (word : ℕ) → Value → Type 0
+  abbrev pub Stands : Knowledge build → (word : ℕ) → Value → Type 0
   Stands known word value =
       Holds others.source.program.declarations (encoding_in build known) value (word_bytes word)
 
-  a_u64 : {known : Knowledge build} {word n : ℕ}
+  pub a_u64 : {known : Knowledge build} {word n : ℕ}
       → word < 2 ^ 64
       → Stands known word (number u64 n)
       → word ≡ n
@@ -383,7 +401,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
           (holds_to_x86 arm holds) in
       grind_qf only (same.0, same.1)
 
-  a_u32 : {known : Knowledge build} {word n : ℕ}
+  pub a_u32 : {known : Knowledge build} {word n : ℕ}
       → word < 2 ^ 64
       → Stands known word (number u32 n)
       → (word % 2 ^ 32 ≡ n) × (n < 2 ^ 32)
@@ -393,7 +411,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
           (holds_to_x86 arm holds) in
       (grind_qf only (same.0, same.1), grind_qf only same.0)
 
-  a_pointer : {known : Knowledge build} {word : ℕ} {pointer : Pointer}
+  pub a_pointer : {known : Knowledge build} {word : ℕ} {pointer : Pointer}
       → word < 2 ^ 64
       → Stands known word (ptr pointer)
       → (word ≡ pointer.address) × IsPublicIn build known pointer.provenance

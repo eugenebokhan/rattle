@@ -9,6 +9,7 @@
     "RattleMemory": "../../semantics/memory",
     "RattleTrees": "../../semantics/trees",
     "native": "../../../antt/lib/native",
+    "text": "../../../antt/lib/native-text",
     "std": "../../../antt/lib"
   },
   "native-extensions": [

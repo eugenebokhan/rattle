@@ -1,0 +1,697 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routine of a named system call transfers what its operands stand for, and returns the answer.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong
+from Rattle.assembler.specs.Machine use stored
+from Rattle.base.specs.Item use item_id
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use at_front, same_front
+from Rattle.runtime_theory.specs.Lemmas.Words use takes_a_register, words_taken
+from Rattle.x64_refinement.specs.Convention use
+    Holds, Signature, signature_by, type_of, word_bytes, word_passing
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, trunc
+from RattleBehavior.Behavior use exited
+from RattleDarwin.Rows use DarwinRow, darwin_rows
+from RattleDarwin.SystemCalls use darwin_calls, darwin_row, to_system_call
+from RattleDarwinProcess.Dyld use sym_exit, sym_posix_row
+from RattleDarwinProcess.LibSystem use preserves_aapcs64, words_at
+from RattleDarwinProcess.Process use ThreadEnv
+from RattleDarwinProcess.Services use RowAnswers, past_failure, transfer_at
+from RattleDenotation.Operands use Kind, add_operands, keeps_apart, narrow
+from RattleDenotation.Operations use Builtin
+from RattleDenotation.Platform use Footprint, SystemCall
+from RattleFunction.Agreement use is_private
+from RattleFunction.Operations use IsRoutine
+from RattleFunction.Processor use Cpu, Routine
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Moves use public_is_shared
+from RattleFunction.Simulation use State
+from RattleIntegers.Integer use modulo, negsuc, pos, ℤ
+from RattleLanguage.Bytes use Bytes, Range, end_of, in_range, range
+from RattleLanguage.Options use bind
+from RattleLanguage.Proofs.Options use bind_found
+from RattleLanguage.Syntax use Ty, i64, u32, u64
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, fits, int, ptr, uninit
+from RattleLemmas.Proofs.Quantifiers use Contains-find
+from RattleLemmas.Quantifiers use Contains
+from RattleLemmas.Text use codes
+from RattleMemory.Memory use Memory
+from RattleMini.Control use routine_named
+from RattleMini.Item use routine_item
+from RattleMiniArm64.Directory use calls_made, places
+from RattleMiniArm64.Runtime use exit_syscall_code, posix_syscall_code, reserve
+from RattleMiniArm64Proof.Alone use linked_build, there
+from RattleMiniArm64Proof.Host use HasArgumentArm64, HasArgumentsArm64
+from RattleMiniArm64Proof.Imports use own_slot
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, image, system_call_placed
+from RattleMiniArm64Proof.Placed use AtArm64
+from RattleMiniArm64Proof.Routines use signature_of_routine
+use RattleMiniArm64Proof.RuntimeStubs
+from RattleMiniArm64Proof.Services use Framed, Room
+from RattleMiniArm64Proof.Step use SameMeta, read_le_eq_load, same_meta_trans
+from RattleMiniArm64Proof.SystemCalls use Named, calls_row, failure_size, is_plain, passed
+from RattleMiniArm64Proof.TargetBridge use holds_as_x86
+from RattleMiniArm64Proof.Waiting use Goals, SeenAs, answered, exits_slot
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use Transfer, ends_process, finds_transfer, in_lent, sent_from
+from RattleThreads.Machine use HasReturn
+from RattleThreads.Operands use itself, resolved_operands, valid_transfer
+use RattleThreads.Proofs.Operands
+from RattleThreads.Proofs.Operands use HoldsFirst, IsHeldAs, are_passed, no_footprint, was_checked
+from RattleThreads.Stubs use
+    AllShared, Condition, DoesCall, DoesExit, DoesNamed, DoesTransfer, HasBuilt, IsCalled,
+    Knowledge, OnResult, ReturnsValue, encoding_in, loads_of, scratch_of, transfer_of
+from native.Bool use all_below, eqb, leb, ltb, of_all_below
+from native.List use get_elem?, get_elem?-eq-get_or, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
+from text.Text use ◌==◌
+from text.TextEquality use eq_iff
+
+-- ## What the proof relies on in the table
+
+abbrev is_usual : DarwinRow → Bool
+is_usual row =
+    let count = length row.params in
+    is_plain row
+    && leb count 6
+    && (not row.is_report || leb count 2)
+    && (not row.last_is_variadic || ltb 0 count)
+    && are_passed count row.params 0 row.params
+
+abbrev is_usual_at : ℕ → Bool
+is_usual_at k = elim (get_elem? darwin_rows k) [
+  | some row ↦ row.exits || is_usual row
+  | none ↦ true
+]
+
+all_usual : all_below (length darwin_rows) is_usual_at ≡ true
+all_usual = refl
+
+usual_row : (k : ℕ) (row : DarwinRow)
+    → k < length darwin_rows
+    → get_elem? darwin_rows k ≡ some row
+    → row.exits ≡ false
+    → is_usual row ≡ true
+usual_row k row small is_row returns =
+    let checked = of_all_below (length darwin_rows) is_usual_at all_usual k small in
+    grind_qf only (rw is_row at checked, returns)
+
+-- ## The transfer
+
+abbrev passed_word : DarwinRow → (x : ℕ → ℕ) (index : ℕ) → ℕ
+passed_word row x index = cond (ltb index (length row.params)) (x index) 0
+
+-- A variadic argument is in this slot of the stack.
+abbrev word_from : DarwinRow → (x : ℕ → ℕ) (slot : ℕ) (bytes : ℕ → ℕ) (index : ℕ) → ℕ
+word_from row x slot bytes index =
+    cond (row.last_is_variadic && eqb (suc index) (length row.params)) (read_le 8 bytes slot)
+      (passed_word row x index)
+
+abbrev slot_of : DarwinRow → (slot : ℕ) → List Range
+slot_of row slot = cond row.last_is_variadic [ range slot 8 ] []
+
+abbrev find_with : DarwinRow → (slots : List Range) (words bytes : ℕ → ℕ) → Option Transfer
+find_with row slots words bytes =
+    bind
+      (valid_transfer itself (to_system_call row).accepts row.name bytes
+        (resolved_operands itself row.params words bytes))
+      λ it. some (record it { sent = slots ++ it.sent; unshown = length slots })
+
+abbrev find_from : DarwinRow → (x : ℕ → ℕ) (slot : ℕ) (bytes : ℕ → ℕ) → Option Transfer
+find_from row x slot bytes = find_with row (slot_of row slot) (word_from row x slot bytes) bytes
+
+no_more : (is_variadic : Bool) {slot : Range}
+    → cond is_variadic [ slot ] [] ≡ cond is_variadic [ slot ] [] ++ []
+no_more true = refl
+no_more false = refl
+
+if_so :
+    {A : Type 0} (b : Bool) {x y other : A} → (b ≡ true → x ≡ y) → cond b x other ≡ cond b y other
+if_so true same = same refl
+if_so false _ = refl
+
+-- What the kernel sees is the wrapper's own arguments.
+same_finder : (row : DarwinRow) (r : Registers) (x : ℕ → ℕ) (slot : ℕ)
+    → is_usual row ≡ true
+    → ((i : ℕ) → i < 16 → r.x i ≡ passed row.is_report x i)
+    → (row.last_is_variadic ≡ true → r.sp ≡ slot)
+    → transfer_at row r ≡ find_from row x slot
+same_finder row r x slot usual holds at_slot = fun_ext λ bytes.
+    let words : words_at row r bytes ≡ word_from row x slot bytes = fun_ext λ i.
+      if_so (row.last_is_variadic && eqb (suc i) (length row.params))
+        (λ is. ap (read_le 8 bytes) (at_slot (grind_qf only is)))
+      ∙ ap
+          (λ other.
+            cond (row.last_is_variadic && eqb (suc i) (length row.params)) (read_le 8 bytes slot)
+              other)
+          (if_so (ltb i (length row.params)) λ inside.
+            by_test row.is_report
+              (λ is.
+                grind_qf only (is, usual, inside, holds (i + 1) (grind_qf only (usual, inside))))
+              λ is_not.
+                grind_qf only (is_not, usual, inside, holds i (grind_qf only (usual, inside)))) in
+    let ranges : slot_of row r.sp ≡ slot_of row slot =
+      if_so row.last_is_variadic λ is. ap (λ at. [ range at 8 ]) (at_slot is) in
+    let to_stderr : (not row.is_report || eqb (trunc 32 (r.x 0)) 2) ≡ true =
+      by_test row.is_report (λ is. grind_qf only (is, holds 0 omega))
+        λ is_not. grind_qf only is_not in
+    rw to_stderr refl
+    ∙ ap (λ seen. find_with row (slot_of row r.sp) seen bytes) words
+    ∙ ap (λ slots. find_with row slots (word_from row x slot bytes) bytes) ranges
+
+slot_word : (slot word : ℕ) (bytes : ℕ → ℕ)
+    → word < 2 ^ 64
+    → ((a : ℕ) → in_range (range slot 8) a ≡ true → bytes a ≡ stored 8 slot word (λ _. 0) a)
+    → read_le 8 bytes slot ≡ word
+slot_word slot word bytes small same =
+    read_le_eq_load 8 slot bytes
+    ∙ load_cong 8 slot slot (stored 8 slot word λ _. 0) bytes
+        (λ i inside. ap (λ n. n % 256) (same (slot + i) (grind_qf only inside)))
+    ∙ load-stored 8 slot word (λ _. 0)
+    ∙ omega only small
+
+record IsAsked (operands : List Value) (row : DarwinRow) (footprint : Footprint) (memory : Memory)
+    (x : ℕ → ℕ) (slot : ℕ) : Type 0 where
+  shared : AllShared memory footprint.sent × AllShared memory footprint.filled
+  is_found : (bytes : ℕ → ℕ)
+      → (row.last_is_variadic ≡ true
+          → (a : ℕ) → in_range (range slot 8) a ≡ true
+          → bytes a ≡ stored 8 slot (x (length row.params - 1)) (λ _. 0) a)
+      → (to_system_call row).accepts (sent_from bytes (transfer_of row.name footprint)) ≡ true
+      → let it = transfer_of row.name footprint in
+        find_from row x slot bytes
+        ≡ some
+            (record it { sent = slot_of row slot ++ it.sent; unshown = length (slot_of row slot) })
+
+is_asked :
+    (operands : List Value) (row : DarwinRow) (footprint : Footprint) (memory : Memory) (x : ℕ → ℕ)
+    (slot : ℕ)
+    → is_usual row ≡ true
+    → ((i : ℕ) → i < 6 → x i < 2 ^ 64)
+    → HoldsFirst operands 6 memory x
+    → (to_system_call row).footprint (λ _. uninit) (λ _. uninit) operands ≡ some footprint
+    → IsAsked operands row footprint memory x slot
+is_asked operands row footprint memory x slot usual small holds is_defined =
+    let kinds = row.params in
+    let (added, _) =
+      was_checked (λ it. keeps_apart kinds (transfer_of "" it).filled && true) footprint
+        (add_operands operands (length kinds) kinds operands no_footprint) is_defined in
+    let it =
+      Operands.is_a_transfer operands (length kinds) kinds footprint (grind_qf only usual) added in
+    let held : HoldsFirst operands (length kinds) memory (passed_word row x) = λ k value inside has.
+      subst (λ word. IsHeldAs memory word value) (sym (grind_qf only inside))
+        (holds k value (grind_qf only (usual, inside)) has) in
+    record {
+      shared = (it.is_passed memory (passed_word row x) held).2;
+      is_found = λ bytes in_slot accepted.
+          let words : word_from row x slot bytes ≡ passed_word row x = fun_ext λ i.
+            by_test (row.last_is_variadic && eqb (suc i) (length kinds))
+              (λ is.
+                let last : length kinds - 1 ≡ i = grind_qf only is in
+                rw (is,
+                    slot_word slot _ bytes (small (length kinds - 1) (grind_qf only (usual, is)))
+                      (in_slot (grind_qf only is)),
+                    last)
+                  (grind_qf only is))
+              λ is_not. rw is_not refl in
+          ap (λ seen. find_with row (slot_of row slot) seen bytes) words
+          ∙ rw
+              (it.is_found memory (passed_word row x) bytes held (to_system_call row).accepts
+                row.name accepted accepted)
+              refl;
+    }
+
+abbrev is_one_int : List Kind → Bool
+is_one_int [ narrow ] = true
+is_one_int _ = false
+
+one_int : (kinds : List Kind) → is_one_int kinds ≡ true → kinds ≡ [ narrow ]
+one_int [ narrow ] _ = refl
+one_int _ never = absurd (cc only never)
+
+abbrev takes_int_at : ℕ → Bool
+takes_int_at k = elim (get_elem? darwin_rows k) [
+  | some row ↦ not row.exits || is_one_int row.params
+  | none ↦ true
+]
+
+all_take_int : all_below (length darwin_rows) takes_int_at ≡ true
+all_take_int = refl
+
+-- A call that ends the process takes one C `int`.
+one_code : (k : ℕ) (row : DarwinRow) (operands : List Value) (footprint : Footprint)
+    → k < length darwin_rows
+    → get_elem? darwin_rows k ≡ some row
+    → row.exits ≡ true
+    → (to_system_call row).footprint (λ _. uninit) (λ _. uninit) operands ≡ some footprint
+    → (row.params ≡ [ narrow ])
+      × (code : ℕ) × (footprint ≡ record { arguments = [ code ]; sent = []; filled = [] })
+      × (get_elem? operands 0 ≡ some (int u32 (pos code)))
+one_code k row operands footprint small is_row exits is_defined =
+    let checked = of_all_below (length darwin_rows) takes_int_at all_take_int k small in
+    let one = one_int row.params (grind_qf only (rw is_row at checked, exits)) in
+    let (added, _) =
+      was_checked (λ it. keeps_apart row.params (transfer_of "" it).filled && true) footprint
+        (add_operands operands (length row.params) row.params operands no_footprint) is_defined in
+    let (code, is_it, held) = of_operands operands (rw one at added) in (one, code, is_it, held)
+  where
+    of_operands : (own : List Value)
+        → add_operands own 1 [ narrow ] own no_footprint ≡ some footprint
+        → (code : ℕ) × (footprint ≡ record { arguments = [ code ]; sent = []; filled = [] })
+          × (get_elem? own 0 ≡ some (int u32 (pos code)))
+    of_operands [ int u32 (pos code) ] same = (code, sym (some-injective _ footprint same), refl)
+    of_operands (int u32 (pos _) ∷ _ ∷ _) never = absurd (grind_qf only never)
+    of_operands _ never = absurd (none-ne-some _ never)
+
+-- ## The routine
+
+passed_six :
+    {o : Builtin} {routine : Routine} {values : List Value}
+    → IsRoutine o routine values
+    → elim o as (λ _. Type 0) [
+      | Builtin.system_call _ operands ↦ take 6 values ≡ take 6 operands
+      | _ ↦ Unit
+    ]
+passed_six IsRoutine.calls_system = refl
+passed_six (IsRoutine.calls_system_with_six {operands = operands}) = same_front 6 operands
+passed_six _ = tt
+
+mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : Region)
+    (is_region : IsRegion (linked_build link main failure_size others) region)
+    (arm : others.source.program.declarations.target ≡ apple_arm64) where
+  abbrev build : Build (cpu link)
+  build = linked_build link main failure_size others
+
+  mod _ (signature : Signature) (is_own : ℕ → Bool) (known : Knowledge build)
+      (start : Cpu Registers) (words : (i : ℕ) → i < 31 → start.registers.x i < 2 ^ 64) where
+    is_held : (value : Value) (count : ℕ)
+        → ltb count 6 ≡ true
+        → HasArgumentArm64
+            (setting_of build region)
+            signature start
+            (encoding_in build known)
+            is_own
+            (word_passing (type_of value))
+            value
+            (words_taken count)
+        → IsHeldAs known.memory (start.registers.x count) value
+    is_held (int u32 (pos n)) count has_room has =
+        (RuntimeStubs.a_u32 link main failure_size others region is_region arm {known = known}
+          {n = n} (words count (grind_qf only has_room)) (rw has_room at has)).0
+    is_held (int u64 (pos n)) count has_room has =
+        RuntimeStubs.a_u64 link main failure_size others region is_region arm {known = known}
+          {n = n} (words count (grind_qf only has_room)) (rw has_room at has)
+    is_held (ptr p) count has_room has =
+        let (has_start, is_public) =
+          RuntimeStubs.a_pointer link main failure_size others region is_region arm {known = known}
+            {pointer = p} (words count (grind_qf only has_room)) (rw has_room at has) in
+        (has_start,
+          public_is_shared (RuntimeStubs.stands link main failure_size others region is_region arm)
+            known.memory p is_public)
+    is_held _ _ _ _ = tt
+
+    are_held : (values : List Value) (count : ℕ)
+        → HasArgumentsArm64
+            (setting_of build region)
+            signature start
+            (encoding_in build known)
+            is_own
+            (map (λ value. word_passing (type_of value)) values)
+            values
+            (words_taken count)
+        → (k index : ℕ) (value : Value) → (count + k ≡ index) × index < 6
+        → get_elem? values k ≡ some value
+        → IsHeldAs known.memory (start.registers.x index) value
+    are_held [] _ _ _ _ _ _ never = absurd (none-ne-some _ never)
+    are_held (own ∷ _) count has zero index value place found =
+        let same : count ≡ index = omega only place in
+        subst (IsHeldAs known.memory (start.registers.x index)) (some-injective own value found) (
+          subst (λ at. IsHeldAs known.memory (start.registers.x at) own) same
+            (is_held own count (grind_qf only place) has.0))
+    are_held (own ∷ rest) count has (suc k) index value place found =
+        are_held rest (count + 1)
+          (subst
+            (HasArgumentsArm64 (setting_of build region) signature start (encoding_in build known)
+              is_own (map (λ value. word_passing (type_of value)) rest) rest)
+            (takes_a_register count (type_of own) (grind_qf only place)) has.1)
+          k index value (omega only place) found
+
+  an_i64_holds : (known : Knowledge build) (result : ℤ)
+      → fits i64 result ≡ true
+      → Holds others.source.program.declarations
+          (encoding_in build known)
+          (int i64 result)
+          (word_bytes (modulo result (2 ^ 64)))
+  an_i64_holds known result is_i64 = holds_as_x86 arm (
+      holds_of_represents
+        (RuntimeStubs.declarations link main failure_size others region is_region arm) refl
+        (RuntimeStubs.stands link main failure_size others region is_region arm) known.memory
+        (modulo result (2 ^ 64)) (int i64 result) (is_i64, refl, tt))
+
+  mod _ (known : Knowledge build) (row : DarwinRow) (operands values : List Value)
+      (start : Cpu Registers)
+      (does : IsRoutine
+        (Builtin.system_call row.name operands)
+        (Routine.system_call row.name)
+        values)
+      (called : IsCalled build
+        (setting_of build region)
+        known
+        (Routine.system_call row.name)
+        values start) where
+    abbrev routine : Routine
+    routine = Routine.system_call row.name
+
+    abbrev first : State (cpu link)
+    first =
+        RuntimeStubs.first link main failure_size others region is_region arm {known = known} does
+          called
+
+    abbrev stack : Range
+    stack =
+        RuntimeStubs.stack link main failure_size others region is_region arm {known = known} does
+          called
+
+    abbrev Ending : Goals link stack
+    Ending =
+        RuntimeStubs.Ending link main failure_size others region is_region arm {known = known} does
+          called
+
+    abbrev Alone_to : Condition build → State (cpu link) → Type 0
+    Alone_to =
+        RuntimeStubs.Alone_to link main failure_size others region is_region arm {known = known}
+          does called
+
+    bounds :
+        (start.registers.sp ≤ (cpu link).frame_top (setting_of build region) routine values start)
+        × ((cpu link).frame_top (setting_of build region) routine values start
+            ≤ end_of region.stack)
+    bounds =
+        RuntimeStubs.is_below link main failure_size others region is_region arm {known = known}
+          does called
+
+    room : region.stack.start + reserve ≤ start.registers.sp
+    room =
+        RuntimeStubs.has_room link main failure_size others region is_region arm {known = known}
+          does called
+
+    alone_room : Room link stack first
+    alone_room =
+        RuntimeStubs.alone_room link main failure_size others region is_region arm {known = known}
+          does called
+
+    holds_operands :
+        take 6 values ≡ take 6 operands → HoldsFirst operands 6 known.memory start.registers.x
+    holds_operands same k value small has =
+        let (signature, _) = signature_of_routine (setting_of build region) does in
+        let passed = rw signature at called.1 in
+        are_held (signature_by word_passing values (scalar Ty.unit))
+          (is_private (setting_of build region) known.memory) known start passed.words.0 values 0
+          passed.has_arguments k k value (omega only small)
+          (grind_qf only (small, has, at_front 6 operands k, rw same at (at_front 6 values k)))
+
+    abbrev raised : Registers → Registers
+    raised r = record r { sp = r.sp + cond row.last_is_variadic 16 0 }
+
+    raised_saves : (before after : Registers)
+        → preserves_aapcs64 before after ≡ true
+        → (raised before).sp < 2 ^ 64
+        → preserves_aapcs64 (raised before) (raised after) ≡ true
+    raised_saves before after saves low = grind_qf only (saves, low)
+
+    abbrev scratch : (address : ℕ) → Bool
+    scratch = scratch_of build region known routine values start
+
+    mod _ {k : ℕ} {now : State (cpu link)} (called_at : Named link stack Ending k row first now)
+        (after : Cpu Registers)
+        (same : (a : ℕ) → scratch a ≡ true → after.bytes a ≡ now.cpu.bytes a) where
+      abbrev later : State (cpu link)
+      later = record now { cpu = after }
+
+      only_cpu :
+          {old : State (cpu link)} {it : Cpu Registers} → SameMeta old (record old { cpu = it })
+      only_cpu = record {
+        thread = refl;
+        memory = refl;
+        frames = refl;
+        touched = refl;
+        steps = refl;
+        tables = refl;
+        instructions = omega;
+      }
+
+      meta : SameMeta first later
+      meta = same_meta_trans called_at.meta only_cpu
+
+      -- The wrapper's frame is in its scratch bytes, and the caller's bytes that count are too.
+      reframed : (seen : Registers) (is_raised : Bool)
+          → SeenAs link stack (raised now.cpu.registers) seen
+          → let last = cond is_raised (raised after.registers) after.registers in
+            preserves_aapcs64 seen last ≡ true
+            → Framed link stack first (record now { cpu = record after { registers = last } })
+      reframed seen is_raised is_seen saves =
+          let (above, fits) = bounds in
+          answered link stack seen is_seen called_at.framed only_cpu saves
+            (λ a inside from.
+              same a (grind_qf only (inside, from, called_at.framed.sp, above, fits, room)))
+            λ a mine. same a (grind_qf only (mine, fits))
+
+      gives_result : (result : ℤ)
+          → fits i64 result ≡ true
+          → RowAnswers link.launch.table main failure_size row now.cpu.registers result
+              after.registers
+          → ReturnsValue build region known routine values start (int i64 result) after
+      gives_result (pos n) is_i64 (valid, saves, value) =
+          let seen =
+            raised_saves now.cpu.registers after.registers saves called_at.framed.words.1 in
+          let framed =
+            reframed (raised now.cpu.registers) true (refl, λ _ _ _. refl, refl, refl) seen in
+          RuntimeStubs.returns_with link main failure_size others region is_region arm
+            {known = known} does called {later = later} (int i64 (pos n)) n meta.memory meta.touched
+            (called_at.succeeds n first later alone_room meta framed
+              (grind_qf only (saves, called_at.framed.words.0 30 omega)) valid value)
+            λ known_later _.
+              subst
+                (λ word.
+                  Holds others.source.program.declarations (encoding_in build known_later)
+                    (int i64 (pos n)) (word_bytes word))
+                (grind_qf only is_i64) (an_i64_holds known_later (pos n) is_i64)
+      gives_result (negsuc n) is_i64 (_, saves, value) =
+          let framed =
+            reframed (past_failure link.launch.table main failure_size row now.cpu.registers) false
+              (refl, λ i low high. grind_qf only (low, high), refl, refl) saves in
+          RuntimeStubs.returns_with link main failure_size others region is_region arm
+            {known = known} does called {later = later} (int i64 (negsuc n)) (after.registers.x 0)
+            meta.memory meta.touched
+            (called_at.fails first later alone_room meta framed
+              (grind_qf only (saves, called_at.returns_low)))
+            λ known_later _.
+              subst
+                (λ word.
+                  Holds others.source.program.declarations (encoding_in build known_later)
+                    (int i64 (negsuc n)) (word_bytes word))
+                (grind_qf only (is_i64, value)) (an_i64_holds known_later (negsuc n) is_i64)
+
+    -- Where the wrapper puts a variadic argument.
+    abbrev slot : ℕ
+    slot = start.registers.sp - 32
+
+    abbrev slot_bytes : ℕ → ℕ
+    slot_bytes = stored 8 slot (start.registers.x (length row.params - 1)) λ _. 0
+
+    -- The kernel is asked for the transfer, and the routine returns whatever it answers.
+    abbrev Answers : Condition build
+    Answers cpu =
+        (build.host.kernel.service_at cpu.registers
+          ≡ some (finds_transfer (find_from row start.registers.x slot)))
+        × (HasBuilt (slot_of row slot) slot_bytes cpu.bytes
+            × HasReturn none cpu.bytes
+            × ((result : ℤ)
+                → fits i64 result ≡ true
+                → OnResult build (λ address. not (in_lent none address) && scratch address) result
+                    (ReturnsValue build region known routine values start (int i64 result)) cpu))
+
+    does_transfer : (k : ℕ) (footprint : Footprint) (header list : Bytes)
+        → k < length darwin_rows
+        → get_elem? darwin_rows k ≡ some row
+        → Contains darwin_rows row
+        → row.exits ≡ false
+        → take 6 values ≡ take 6 operands
+        → let call = to_system_call row in
+          call.footprint header list operands ≡ some footprint
+          → DoesTransfer build region known routine values start row.name call
+              (loads_of call operands header)
+              header list footprint
+    does_transfer k footprint header list small is_row listed returns same is_defined =
+        let words = (called.1).words.0 in
+        let x = start.registers.x in
+        let usual = usual_row k row small is_row returns in
+        let asked =
+          is_asked operands row footprint known.memory x slot usual
+            (λ i low. words i (omega only low)) (holds_operands same) is_defined in
+        let (above, low) = bounds in
+        let (offset, found, at) =
+          bind_found (places link.hints (routine_item (routine_named row.name)))
+            (λ offset. some (base link + offset)) called.0 in
+        let made : calls_made link.hints (item_id [ codes row.name ]) ≡ true = rw found refl in
+        let sizes = link.hints.sizes in
+        let placed =
+          subst
+            (λ ends.
+              AtArm64 (image link)
+                (cond ends (exit_syscall_code sizes offset) (posix_syscall_code sizes offset row))
+                (base link + offset))
+            returns (system_call_placed link row offset listed found) in
+        (returns, asked.shared.0, asked.shared.1, none, λ _ never. absurd (cc only never),
+          slot_of row slot, slot_bytes,
+          λ address inside.
+            (by_test row.last_is_variadic (λ is. grind_qf only (rw is at inside, room, above, low))
+                λ is_not. absurd (grind_qf only (rw is_not at inside)),
+              refl),
+          find_from row x slot,
+          λ bytes built _ _ accepted.
+            asked.is_found bytes (λ is a inside. built a (rw is (grind_qf only inside))) accepted
+            ∙ ap
+                (λ slots. some (record (transfer_of row.name footprint) {
+                  sent = slots ++ (transfer_of row.name footprint).sent;
+                  unshown = length slots;
+                }))
+                (no_more row.last_is_variadic),
+          RuntimeStubs.runs link main failure_size others region is_region arm {known = known} does
+            called
+            (calls_row link stack {Goal = Alone_to Answers}
+              ⦃carries = RuntimeStubs.carrying link main failure_size others region is_region arm
+                {known = known} does called⦄
+              first k offset row
+              (RuntimeStubs.ending link main failure_size others region is_region arm
+                {known = known} does called)
+              (own_slot (calls_made link.hints) k row small is_row returns made) small
+              (grind_qf only usual) alone_room placed (some-injective _ _ (sym at))
+              λ now called_at.
+                let r = now.cpu.registers in
+                let resolved : link.launch.table.resolve r.pc ≡ some (sym_posix_row k) =
+                  rw called_at.at
+                    (link.launch.table.round_trip (sym_posix_row k) called_at.is_valid) in
+                let at_slot : row.last_is_variadic ≡ true → r.sp ≡ slot =
+                  λ is. grind_qf only (is, called_at.framed.sp) in
+                let finder = same_finder row r x slot usual called_at.holds at_slot in
+                let asks_for_it : build.host.kernel.service_at r
+                    ≡ some (finds_transfer (find_from row x slot)) =
+                  rw (resolved, is_row, returns) (ap (λ find. some (finds_transfer find)) finder) in
+                let holds_it : HasBuilt (slot_of row slot) slot_bytes now.cpu.bytes = λ a inside.
+                  by_test row.last_is_variadic
+                    (λ is.
+                      let own = rw (at_slot is) at (called_at.slot is) in
+                      own a (grind_qf only (rw is at inside)))
+                    λ is_not. absurd (grind_qf only (rw is_not at inside)) in
+                there link main failure_size others region
+                  (RuntimeStubs.top link main failure_size others region is_region arm
+                    {known = known} does called)
+                  {now = now} (asks_for_it, (holds_it, tt,
+                    λ result is_i64 after resumes same_bytes.
+                      gives_result called_at after (λ a inside. same_bytes a (grind_qf only inside))
+                        result is_i64 (rw (resolved, is_row) at resumes)))))
+
+    does_exit : (k : ℕ) (footprint : Footprint) (header list : Bytes)
+        → k < length darwin_rows
+        → get_elem? darwin_rows k ≡ some row
+        → Contains darwin_rows row
+        → row.exits ≡ true
+        → take 6 values ≡ take 6 operands
+        → (to_system_call row).footprint header list operands ≡ some footprint
+        → DoesExit build region known routine values start (to_system_call row) footprint
+    does_exit k footprint header list small is_row listed exits same is_defined =
+        let (one, code, is_code, held) =
+          one_code k row operands footprint small is_row exits is_defined in
+        let (offset, found, at) =
+          bind_found (places link.hints (routine_item (routine_named row.name)))
+            (λ offset. some (base link + offset)) called.0 in
+        let sizes = link.hints.sizes in
+        let placed =
+          subst
+            (λ ends.
+              AtArm64 (image link)
+                (cond ends (exit_syscall_code sizes offset) (posix_syscall_code sizes offset row))
+                (base link + offset))
+            exits (system_call_placed link row offset listed found) in
+        let word = holds_operands same 0 (int u32 (pos code)) omega held in
+        (rw (exits, one) refl, code, is_code,
+          RuntimeStubs.runs link main failure_size others region is_region arm {known = known} does
+            called
+            (exits_slot link stack
+              {Goal = Alone_to λ cpu.
+                (build.host.kernel.service_at cpu.registers
+                  ≡ some (ends_process (exited (code % 256))))
+                × Unit {0}}
+              ⦃carries = RuntimeStubs.carrying link main failure_size others region is_region arm
+                {known = known} does called⦄
+              offset first (called.1).words placed (some-injective _ _ (sym at))
+              λ now _ is_at is_byte.
+                let resolved : link.launch.table.resolve now.cpu.registers.pc ≡ some sym_exit =
+                  rw is_at (link.launch.table.round_trip sym_exit refl) in
+                there link main failure_size others region
+                  (RuntimeStubs.top link main failure_size others region is_region arm
+                    {known = known} does called)
+                  {now = now}
+                  (rw resolved (
+                      ap (λ byte. some (ends_process (exited byte)))
+                        (grind_qf only (is_byte, word))),
+                    tt)))
+
+    does_call : (k : ℕ)
+        → k < length darwin_rows
+        → get_elem? darwin_rows k ≡ some row
+        → Contains darwin_rows row
+        → DoesCall build region known routine values start row.name operands (to_system_call row)
+    does_call k small is_row listed = (λ _ never. cc only never,
+        λ header _ _. (λ _ never. cc only never,
+          λ list footprint _ is_defined.
+            by_test row.exits
+              (λ exits. inl (refl,
+                does_exit k footprint header list small is_row listed exits (passed_six does)
+                  is_defined))
+              λ returns. inr (
+                does_transfer k footprint header list small is_row listed returns (passed_six does)
+                  is_defined)))
+
+  does_named :
+      (known : Knowledge build) (name : String) (operands values : List Value)
+      (start : Cpu Registers)
+      → others.source.program.system_calls ≡ darwin_calls
+      → IsRoutine (Builtin.system_call name operands) (Routine.system_call name) values
+      → IsCalled build (setting_of build region) known (Routine.system_call name) values start
+      → DoesNamed build region known (Routine.system_call name) values start name operands
+  does_named known name operands values start calls does called call is_call =
+      let (row, found, is_it) =
+        bind_found (darwin_row name) (λ row. some (to_system_call row)) (rw calls at is_call) in
+      let (named, listed) =
+        Contains-find (λ (r : DarwinRow). r.name == name) darwin_rows row found in
+      let same : row.name ≡ name = (eq_iff row.name name).0 named in
+      let (k, small, at_k) = listed in
+      let is_row : get_elem? darwin_rows k ≡ some row =
+        get_elem?-eq-get_or darwin_rows row small ∙ ap some at_k in
+      subst
+        (λ (it : SystemCall).
+          DoesCall build region known (Routine.system_call name) values start name operands it)
+        (some-injective _ call is_it)
+        (subst
+          (λ own.
+            IsRoutine (Builtin.system_call own operands) (Routine.system_call own) values
+            → IsCalled build (setting_of build region) known (Routine.system_call own) values start
+            → DoesCall build region known (Routine.system_call own) values start own operands
+                (to_system_call row))
+          same
+          (λ does called.
+            does_call known row operands values start does called k small is_row listed)
+          does called)

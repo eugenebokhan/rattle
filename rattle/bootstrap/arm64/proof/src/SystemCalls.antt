@@ -3,12 +3,12 @@
 
 -- The wrapper of a named system call: it calls libSystem, and turns a failure into `-errno`.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
 from Rattle.assembler.specs.Instructions use Bits64
-from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
-from RattleArm64.Step use read_sp, read_xzr
+from RattleArm64.Step use Registers, read_sp, read_xzr
 from RattleArm64.Syntax use
     a4, a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, branch_reg, load_store, load_u,
     mov_wide, movz, sbfm, unsigned_off
@@ -18,10 +18,11 @@ from RattleDarwin.Rows use
 from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use is_valid_libsys_sym, sym_posix_row
 from RattleDarwinProcess.LibSystem use map_failed, result_value, returned_bits
+from RattleFunction.Processor use Cpu
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use State
 from RattleIntegers.Integer use pos
-from RattleLanguage.Bytes use Range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleMini.Code use Code, before, is_valid, parts_of, size_of, ◌++◌
 from RattleMiniArm64.Code use
     add_imm, emit, jump_if, jump_if_size, mov64_fixed, mov_reg, nothing, store_at, sub_imm
@@ -119,6 +120,25 @@ errno_takes_60 sizes here valid =
     omega only (loads_in_48 sizes here "___error" _ refl (grind_qf only valid),
       size_of_emit_valid call (grind_qf only valid), size_of_emit_valid read (grind_qf only valid),
       size_of_emit_valid negate (grind_qf only valid))
+
+same_inside : (count address word : ℕ) (old : ℕ → ℕ) (a : ℕ)
+    → (address ≤ a) × (a < address + count)
+    → stored count address word old a ≡ stored count address word (λ _. 0) a
+unfolding stored
+same_inside zero address word old a inside = absurd (omega only inside)
+same_inside (suc count) address word old a inside =
+    by_test (eqb a address) (λ first. grind_qf only first)
+      λ later.
+        let rest =
+          same_inside count (address + 1) (word / 256) old a (grind_qf only (later, inside)) in
+        grind_qf only (rest, later)
+
+-- The eight bytes at SP are this word.
+abbrev pub HoldsSlot : (word : ℕ) → Cpu Registers → Type 0
+HoldsSlot word cpu =
+    (a : ℕ)
+    → in_range (range cpu.registers.sp 8) a ≡ true
+    → cpu.bytes a ≡ stored 8 cpu.registers.sp word (λ _. 0) a
 
 -- What the wrapper relies on in a row.
 abbrev pub is_plain : DarwinRow → Bool
@@ -227,8 +247,7 @@ mod _ (link : Loaded) (stack : Range) where
     pub framed : Framed link stack origin (popped is_variadic now)
     pub at : now.cpu.registers.pc ≡ pc
     pub holds : (i : ℕ) → i < 16 → now.cpu.registers.x i ≡ args i
-    pub slot :
-        is_variadic ≡ true → load 8 now.cpu.registers.sp now.cpu.bytes ≡ origin.cpu.registers.x last
+    pub slot : is_variadic ≡ true → HoldsSlot (origin.cpu.registers.x last) now.cpu
 
   mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
     instance abbrev moving : Moves Goal
@@ -334,9 +353,11 @@ mod _ (link : Loaded) (stack : Range) where
                       let whole : word ≡ origin.cpu.registers.x last =
                         grind_qf only
                           (mid_x last (omega only small), has.words.0 last (omega only small)) in
-                      let read = load-stored 8 own word now.cpu.bytes in
-                      rw (later_sp, bytes)
-                        (grind_qf only (read, whole, has.words.0 last (omega only small)));
+                      λ a inside.
+                        ap (λ (b : ℕ → ℕ). b a) bytes
+                        ∙ rw (whole, later_sp)
+                            (same_inside 8 own (origin.cpu.registers.x last) now.cpu.bytes a
+                              (grind_qf only (rw later_sp at inside)));
                 })
 
     -- `cmn x0, #1` finds the -1 that libSystem returns on a failure.
@@ -598,6 +619,16 @@ mod _ (link : Loaded) (stack : Range) where
                         (same_meta_trans s3.meta m4, rw (s3.holds 0 omega ∙ is) at finished))
                 λ never. absurd (grind_qf only (taken, never))
 
+  failure_is_low : (row : DarwinRow) (errno : Code) (pc : ℕ)
+      → size_of errno ≡ 60
+      → AtArm64 (setting_with link stack).image (raise_code row.last_is_variadic) pc
+      → Parts row errno (past (raise_code row.last_is_variadic) pc)
+      → pc + failure_size row < 2 ^ 47
+  failure_is_low row errno pc errno60 raise_at it =
+      let one = raise_takes row.last_is_variadic raise_at.placed.is_valid in
+      let two = test_takes row.result it.test_at.placed.is_valid in
+      omega only (ends_low_arm64 it.pop_at, one, two, it.skip_size, errno60)
+
   -- A failure resumes at the end of the wrapper, with `-errno` in X0.
   fails : {After : Goals link stack} (row : DarwinRow) (errno : Code) (pc : ℕ)
       → Ends link stack After
@@ -624,7 +655,8 @@ mod _ (link : Loaded) (stack : Range) where
         (i : ℕ) → i < 16 → now.cpu.registers.x i ≡ passed row.is_report origin.cpu.registers.x i
     pub slot :
         row.last_is_variadic ≡ true
-        → load 8 now.cpu.registers.sp now.cpu.bytes ≡ origin.cpu.registers.x (length row.params - 1)
+        → HoldsSlot (origin.cpu.registers.x (length row.params - 1)) now.cpu
+    pub returns_low : now.cpu.registers.x 30 + failure_size row < 2 ^ 47
     pub succeeds : Succeeds After row (now.cpu.registers.x 30)
     pub fails : Tail link stack After (λ x. x) (now.cpu.registers.x 30 + failure_size row)
 
@@ -724,6 +756,7 @@ mod _ (link : Loaded) (stack : Range) where
                           });
                     holds = λ i lt. s4.x i lt ∙ s3.holds i lt;
                     slot = λ is. rw (kept.sp, kept.bytes) (s3.slot is);
+                    returns_low = rw back (failure_is_low row errno _ errno60 raise_at it);
                     succeeds = rw back (succeeds row errno _ on_end raise_at it);
                     fails = rw back (fails row errno _ on_end errno60 raise_at it);
                   })

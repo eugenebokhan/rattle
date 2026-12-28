@@ -10,12 +10,12 @@ from Rattle.assembler.specs.Machine use load, stored
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Step use Registers, bits_of, exec_instr, is_stxr_fail, read_gpr_w, write_xzr
 from RattleArm64.Syntax use
-    Instr, add_sub_imm, bitfield, blr, branch_reg, logical_shift, mov_wide, movz, op_orr, ubfm
+    Instr, add_sub_imm, bitfield, blr, br, branch_reg, logical_shift, mov_wide, movz, op_orr, ubfm
 from RattleArm64.Words use
     Condition, cond_holds, eq, lsl, ne, shift_lsl, sub_with_borrow, trunc, ubfm_op
 from RattleDarwinProcess.Dyld use
-    LibSysSym, is_valid_libsys_sym, lookup_libsys_name, sym_os_sync_wait, sym_os_sync_wait_timeout,
-    sym_os_sync_wake_all, sym_os_sync_wake_any
+    LibSysSym, is_valid_libsys_sym, lookup_libsys_name, sym_exit, sym_os_sync_wait,
+    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any
 from RattleDarwinProcess.LibSystem use
     WaitCall, holds_words, os_clock_mach_absolute_time, preserves_aapcs64, wait_call, wake_call,
     wakes_every
@@ -29,7 +29,7 @@ from RattleMiniArm64.Code use emit, jump, jump_if, jump_if_size, jump_size
 from RattleMiniArm64.Directory use calls_made
 from RattleMiniArm64.MachO use bound_imports, got_slot_offset, import_names
 from RattleMiniArm64.Runtime use
-    load_got_at, load_slot, pop_fp_lr_ret, push_fp_lr, wait_code, wake_code
+    exit_syscall_code, load_got_at, load_slot, pop_fp_lr_ret, push_fp_lr, wait_code, wake_code
 from RattleMiniArm64.Statements.Calls use image_base_at
 from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_jump_mod4, size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
@@ -128,6 +128,14 @@ mod _ (link : Loaded) (stack : Range) where
     pub tpidrro : new.registers.tpidrro ≡ old.registers.tpidrro
     pub bytes : new.bytes ≡ old.bytes
 
+  -- What a callee has to keep is the same in both.
+  abbrev pub SeenAs : (now seen : Registers) → Type 0
+  SeenAs now seen =
+      (seen.sp ≡ now.sp)
+      × ((i : ℕ) → 19 ≤ i → i ≤ 28 → seen.x i ≡ now.x i)
+      × (seen.v ≡ now.v)
+      × (seen.tpidrro ≡ now.tpidrro)
+
   -- At the entry of what a GOT slot names, called from `now`.
   pub record Entered (now later : State (cpu link)) (target return : ℕ) : Type 0 where
     pub meta : SameMeta now later
@@ -154,21 +162,23 @@ mod _ (link : Loaded) (stack : Range) where
     bytes = λ a own. rw kept.bytes (was.bytes a own);
   }
 
-  -- The frame outlives a call that keeps what the ABI asks and leaves these bytes alone.
-  pub answered : {origin now later : State (cpu link)}
+  -- The frame outlives a call that keeps what the ABI asks and leaves these bytes alone. The caller's
+  -- registers may be these instead, where the ABI asks for the same.
+  pub answered : {origin now later : State (cpu link)} (old : Registers)
+      → SeenAs now.cpu.registers old
       → Framed link stack origin now
       → SameMeta now later
-      → preserves_aapcs64 now.cpu.registers later.cpu.registers ≡ true
+      → preserves_aapcs64 old later.cpu.registers ≡ true
       → ((a : ℕ)
           → a - now.cpu.registers.sp < 16
           → now.cpu.registers.sp ≤ a
           → later.cpu.bytes a ≡ now.cpu.bytes a)
       → ((a : ℕ) → is_callers link stack origin a ≡ true → later.cpu.bytes a ≡ now.cpu.bytes a)
       → Framed link stack origin later
-  answered {now = now} {later} was meta saves frame callers =
-      let old = now.cpu.registers in
+  answered {now = now} {later} old seen was meta saves frame callers =
       let new = later.cpu.registers in
-      let same_sp : new.sp ≡ old.sp = grind_qf only saves in
+      let (seen_sp, seen_x, seen_v, seen_tpidrro) = seen in
+      let same_sp : new.sp ≡ now.cpu.registers.sp = grind_qf only (saves, seen_sp) in
       let all_gpr : all_below 29 (λ i. ltb i 19 || eqb (new.x i) (old.x i)) ≡ true =
         grind_qf only saves in
       let all_simd : all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (new.v i)) (trunc 64 (old.v i)))
@@ -176,8 +186,8 @@ mod _ (link : Loaded) (stack : Range) where
         grind_qf only saves in
       let all_words : holds_words new ≡ true = grind_qf only saves in
       let restored : (from : ℕ)
-          → old.sp ≤ from
-          → from + 8 ≤ old.sp + 16
+          → now.cpu.registers.sp ≤ from
+          → from + 8 ≤ now.cpu.registers.sp + 16
           → load 8 from later.cpu.bytes ≡ load 8 from now.cpu.bytes =
         λ from low high.
           load_cong 8 from from now.cpu.bytes later.cpu.bytes
@@ -193,17 +203,17 @@ mod _ (link : Loaded) (stack : Range) where
                 (of_all_below 29 (λ i. ltb i 19 || eqb (new.x i) (old.x i)) all_gpr i
                     (omega only hi),
                   lo) in
-            same ∙ was.gpr i lo hi;
+            same ∙ seen_x i lo hi ∙ was.gpr i lo hi;
         simd = λ i lo hi.
             let same : trunc 64 (new.v i) ≡ trunc 64 (old.v i) =
               grind_qf only
                 (of_all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (new.v i)) (trunc 64 (old.v i)))
                     all_simd i (omega only hi),
                   lo) in
-            same ∙ was.simd i lo hi;
-        tpidrro = grind_qf only (saves, was.tpidrro);
-        saved_fp = rw same_sp (restored old.sp omega omega ∙ was.saved_fp);
-        saved_lr = rw same_sp (restored (old.sp + 8) omega omega ∙ was.saved_lr);
+            same ∙ rw seen_v refl ∙ was.simd i lo hi;
+        tpidrro = grind_qf only (saves, seen_tpidrro, was.tpidrro);
+        saved_fp = rw same_sp (restored now.cpu.registers.sp omega omega ∙ was.saved_fp);
+        saved_lr = rw same_sp (restored (now.cpu.registers.sp + 8) omega omega ∙ was.saved_lr);
         memory = meta.memory ∙ was.memory;
         tables = meta.tables ∙ was.tables;
         bytes = λ a mine. callers a mine ∙ was.bytes a mine;
@@ -426,6 +436,53 @@ mod _ (link : Loaded) (stack : Range) where
                   x = λ i small.
                       grind_qf only (small, bound.x i (omega only small) (omega only small));
                 }))
+
+    -- The wrapper of a call that ends the process passes one byte, and jumps through the GOT.
+    pub exits_slot : (here : ℕ) (now : State (cpu link))
+        → WordsWellFormed now.cpu.registers
+        → AtArm64 setting.image (exit_syscall_code link.hints.sizes here) (base link + here)
+        → now.cpu.registers.pc ≡ base link + here
+        → ((later : State (cpu link))
+            → SameMeta now later
+            → later.cpu.registers.pc ≡ link.launch.table.addr_of sym_exit
+            → later.cpu.registers.x 0 ≡ now.cpu.registers.x 0 % 256
+            → Goal later)
+        → Goal now
+    unfolding exit_syscall_code load_got_at
+    exits_slot here now well_formed placed at_pc reached =
+        let gets = bitfield true ubfm 0 7 0 0 in
+        let leaves = branch_reg br 16 in
+        let from = here + size_of (emit gets) in
+        let find = image_base_at 16 17 from ++ load_slot link.hints.sizes 16 7 in
+        let (gets_at, rest) =
+          split_arm64 (emit gets) (find ++ emit leaves) (size_of_emit_mod4 gets) placed in
+        let (find_at, leaves_at) =
+          split_arm64 find (emit leaves) (find_mod4 from 7)
+            (moved_arm64 {other = base link + from} (omega only) rest) in
+        let four = size_of_emit_valid gets gets_at.placed.is_valid in
+        let byte = now.cpu.registers.x 0 % 256 in
+        let small : Cpu Registers = record now.cpu {
+          registers = record (write_xzr true 0 byte now.cpu.registers) {
+            pc = base link + here + 4;
+          };
+        } in
+        emit_runs gets (base link + here) now small gets_at (rt_ubfm64 0 7 0 0) (λ _ f. f)
+          (grind_qf only (at_pc, ends_low_arm64 gets_at, well_formed.0 0 omega)) refl at_pc
+          λ mid to_mid _ is_small. carries.by_image λ has_image.
+            slot_runs link stack from 7 "__exit" sym_exit mid (omega only) refl refl refl refl
+              has_image find_at (rw is_small (omega only four))
+              λ last to_last last_pc bound.
+                let target = link.launch.table.addr_of sym_exit in
+                let into : Cpu Registers = record last.cpu { registers.pc = target } in
+                step_det {Holds = Goal} leaves leaves _ last into leaves_at
+                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+                  (grind_qf only (last_pc, bound.there, link.launch.table.in_island sym_exit refl,
+                    link.launch.table.aligned_island))
+                  last_pc
+                  (reached (after_instruction (cpu link) setting last into)
+                    (same_meta_trans (same_meta_trans to_mid to_last)
+                      (stepped link stack last into))
+                    refl (bound.x 0 omega omega ∙ rw is_small (omega only)))
 
     pub calls :
         {After : Goals} {A : Type 0} (ask : LibSysSym → Registers → Option A) (it : A)

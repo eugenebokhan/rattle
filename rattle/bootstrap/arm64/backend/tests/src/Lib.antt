@@ -3,6 +3,7 @@
 
 -- Formal and executable smoke tests for `RattleMiniArm64`.
 
+from RattleGuarantees.Calls use is_named
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Prim.Native.String use String
 from Rattle.base.specs.Item use item_id
@@ -17,7 +18,7 @@ from RattleArm64.Words use read_le
 from RattleBehavior.Behavior use exited, overflowed
 from RattleBehavior.Budget use mapped_bytes, unmappings
 from RattleDarwin.Rows use DarwinRow, darwin_rows, pointer_r, wide_r, zero_r
-from RattleDarwin.SystemCalls use darwin_calls, same_name
+from RattleDarwin.SystemCalls use darwin_calls
 from RattleDarwinProcess.Dyld use imports_resolve
 from RattleDarwinProcess.MachO use
     Destination, HasNoWritableCode, MachOFile, darwin_page_size, device, is_valid_executable, mac,
@@ -115,7 +116,7 @@ pointer_failure_is_null = refl
 
 abbrev opening : String → (size : ℕ) → Option (List ℕ)
 opening name size =
-    bind (find (λ (r : DarwinRow). same_name r.name name) darwin_rows)
+    bind (find (λ (r : DarwinRow). is_named r.name name) darwin_rows)
       λ r. some (take size (bytes_of (posix_syscall_code dummy_sizes 0 r)))
 
 -- The frame, then `sub sp, sp, #16; str x2, [sp]`: `open`'s mode is variadic.
@@ -712,8 +713,8 @@ abbrev replies : Scenario → ReplyChoice
 replies scenario _ _ pending =
     let name = pending.request.name in
     ([],
-      cond (same_name name "write") (wrote scenario)
-        (cond (same_name name "fcntl") (descriptor scenario) (duplicate scenario)))
+      cond (is_named name "write") (wrote scenario)
+        (cond (is_named name "fcntl") (descriptor scenario) (duplicate scenario)))
 
 -- Calls through the GOT, in order. The failure paths in fn_main return
 -- early. Both dup errors pass through ___error before reaching __exit.

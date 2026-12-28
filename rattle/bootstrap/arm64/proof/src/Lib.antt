@@ -49,6 +49,7 @@ pub mod Routines
 pub mod Imports
 pub mod SystemCalls
 pub mod RuntimeStubs
+pub mod NamedStubs
 pub mod Alone
 pub mod Atomics
 pub mod Returning
