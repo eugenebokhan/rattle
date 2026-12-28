@@ -10,14 +10,15 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Reply use ArePlain, StandFor, e
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use
     AreInside, AreLow, all_scattered, scattered
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use
-    length_of_bytes_in, length_of_numbers, numbers_are_bytes, offset_address, same_length
-from Rattle.linux.specs.Lemmas.Operands use Room
+    length_of_numbers, numbers_are_bytes, offset_address, same_length
 from Rattle.linux.specs.Observe use numbers, with_answers
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use all
 from RattleLists.Cases use both_true, both_true as and_right, by_test
 from RattleThreads.Buffers use Holds
 from RattleThreads.Kernel use bytes_in, filled_with, in_ranges
+from RattleThreads.Operands use Room
+from RattleThreads.Proofs.Operands use length_of_bytes_in
 from X86.Base.Bits use Byte, ofNat, toNat
 use X86.Std.BitVec
 use X86.Std.List

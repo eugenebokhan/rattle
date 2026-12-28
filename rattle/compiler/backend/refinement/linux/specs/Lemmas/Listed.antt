@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌
 from Prim.Native.String use String
-from Rattle.linux.specs.Lemmas.Operands use find_transfer, is_clear, itself, may_ask
+from Rattle.linux.specs.Lemmas.Operands use find_transfer, is_clear, may_ask
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use all, bind, only_if
 from RattleLemmas.Digits use of_digits
@@ -15,6 +15,7 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use has_report_form
 from RattleLinux.Vectored use at_cursor, at_offset, with_flags
 from RattleThreads.Kernel use Service, Transfer, bytes_in, finds_transfer
+from RattleThreads.Operands use itself
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌

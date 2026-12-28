@@ -40,7 +40,7 @@ from RattleLanguage.Syntax use
     field_of, function, int, intrinsic, load, loop, map_pages, ne, next_constant, no_constants,
     operand, otherwise, raw_pointer, return, scalar_constant, seq_cst, skip, static_constant,
     static_pointer, store, switch, system_call, thread_local_pointer, trailing_zeros,
-    truncating_cast, u128, u64, u8, unary, unmap_pages, wrapping, ◌⨾◌
+    truncating_cast, u128, u32, u64, u8, unary, unmap_pages, wrapping, ◌⨾◌
 from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Value use Callee, Value
 from RattleLemmas.Digits use to_le_bytes
@@ -284,7 +284,7 @@ fn_main = record {
       assign 0 (static_pointer message.id)
       ⨾ assign 1 (load (field_of (deref (copy 0) message.type) 0 1))
       ⨾ assign 4 (load (field_of (deref (copy 0) message.type) 0 0))
-      ⨾ assign 2 (intrinsic (system_call "write") [ constant (int u64) 1, copy 1, copy 4 ])
+      ⨾ assign 2 (intrinsic (system_call "write") [ constant (int u32) 1, copy 1, copy 4 ])
       ⨾ assign 3 (binary ne Ty.isize (copy 2) (constant Ty.isize 16))
       ⨾ mir_cond (copy 3) (return (constant (int u8) 1) ⨾ skip) skip
       ⨾ call 4 (function 1 []) [ constant (int u64) 1, constant (int u64) 2, constant (int u64) 3,
@@ -304,10 +304,10 @@ fn_main = record {
       ⨾ assign 12 (intrinsic unmap_pages [ copy 9, constant Ty.usize darwin_page_size ])
       ⨾ assign 13 (
           intrinsic (system_call "fcntl")
-            [ constant (int u64) 1, constant (int u64) 0, constant (int u64) 100 ])
+            [ constant (int u32) 1, constant (int u32) 0, constant (int u64) 100 ])
       ⨾ assign 14 (binary ne Ty.isize (copy 13) (constant Ty.isize 100))
       ⨾ mir_cond (copy 14) (return (constant (int u8) 2) ⨾ skip) skip
-      ⨾ assign 15 (intrinsic (system_call "dup") [ constant (int u64) 9999 ])
+      ⨾ assign 15 (intrinsic (system_call "dup") [ constant (int u32) 9999 ])
       ⨾ assign 16 (binary ne Ty.isize (copy 15) (constant Ty.isize (2 ^ 64 - 9)))
       ⨾ mir_cond (copy 16) (return (constant (int u8) 3) ⨾ skip) skip
       ⨾ return (copy 11)

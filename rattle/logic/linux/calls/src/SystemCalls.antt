@@ -10,6 +10,7 @@ from RattleCallTable.Abi.Sysno use Sysno, number
 from RattleCallTable.Base.Bits use ofNat
 from RattleCallTable.Linux.External.Rows use Signature-find
 from RattleCallTable.Linux.External.Signature use Param, Result, Signature, lockless
+from RattleDenotation.Operands use Kind, no_load, room_size
 from RattleDenotation.Platform use Footprint, SystemCall
 from RattleIntegers.Integer use pos
 from RattleLanguage.Options use all, any, bind, find, repeat
@@ -20,7 +21,7 @@ from RattleLinux.Calls use
     Vetted, any_arguments, command_index, command_place, commands, no_address, so_linger, vetted
 pub from RattleLinux.Calls use Entry, allowed
 from RattleLinux.Messages use message
-from RattleLinux.Translation use Kind, call_with, kind_of, no_load, room_size
+from RattleLinux.Translation use call_with, kind_of
 from RattleLinux.Vectored use at_cursor, at_offset, vectored, with_flags
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length, take

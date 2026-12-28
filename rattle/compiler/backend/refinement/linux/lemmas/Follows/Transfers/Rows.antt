@@ -31,12 +31,12 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Refusals use largest
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use
     by_chunks, by_less, either_way, none_at, of_member, one_by_one, past_chunks, truncated
 from Rattle.linux.specs.Lemmas.Operands use
-    Operand, arguments_of, as_passed, as_resolved, by_nulls, counts_by, find_transfer, for_pairs,
-    for_rows, has_its_address, has_its_forms, has_own_name, has_two_rows, if_passed, if_valid,
-    is_apart, is_commanded, is_lendable, itself, kind_in, may_ask, operands_from, operands_of,
-    resolved, rooms_of, same_member, span, transfer_with, wide, with_command, with_tail
+    as_passed, as_resolved, by_nulls, find_transfer, for_pairs, for_rows, has_its_address,
+    has_its_forms, has_own_name, has_two_rows, if_passed, if_valid, is_apart, is_commanded, may_ask,
+    operands_of, same_member, with_command, with_tail
 from Rattle.linux.specs.Observe use received_in, takes_list
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleDenotation.Operands use keeps_apart
 from RattleLanguage.Options use all, any, find, is_some, only_if
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLemmas.Proofs.Tests use false_of_not
@@ -46,13 +46,16 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use
     call_name, command_of, has_command, is_joined, kinds_named, linux_calls, may_start, padded,
     passes_test, same_name, starts_with
-from RattleLinux.Translation use is_unbounded, keeps_apart, limit_of
+from RattleLinux.Translation use is_unbounded, limit_of
 from RattleLinuxDescriptors.Table use argument
 from RattleLists.Cases use both_true, both_true as and_right, by_test
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use no_patch, seen_by
 from RattleThreads.Kernel use Service, Transfer, finds_transfer, sent_from, transfers
 from RattleThreads.Machine use by_kernel, entered, gathers, holding, in_kernel
+from RattleThreads.Operands use
+    Operand, arguments_of, counts_by, is_lendable, itself, kind_in, operands_from, resolved,
+    rooms_of, span, transfer_with, wide
 from RattleThreads.Runs use stays, then_steps
 from X86.Base.Bits use ofNat, toNat
 from X86.Init use eqBits, ◌==◌, ◌∈◌

@@ -14,8 +14,8 @@ from Rattle.assembler.specs.Machine use Core
 from Rattle.assembler.types use R8, R9, Rax, Rcx, Rdi, Rdx, Rsi, Rsp
 from Rattle.linux.specs.Lemmas.Listed use find_indirect
 from Rattle.linux.specs.Lemmas.Operands use
-    IsListed, counts_in, find_transfer, for_rows, is_a_row, is_indirect, is_the_exit, is_the_report,
-    itself, service_for, which_row
+    IsListed, find_transfer, for_rows, is_a_row, is_indirect, is_the_exit, is_the_report,
+    service_for, which_row
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Built use IsBuilt
 from Rattle.runtime_theory.specs.Lemmas.Asking use asks, asks_reading, gets, on_result
@@ -32,8 +32,8 @@ from Rattle.runtime_theory.specs.Lemmas.Simple use
     runs_system_call, runs_unmap, runs_wait, runs_wake, runs_yield, skips_remap, timeout_address
 from Rattle.runtime_theory.specs.Lemmas.Spawn use runs_spawn
 from Rattle.runtime_theory.specs.Lemmas.SystemCalls use
-    AreHeld, IsExit, IsHeldAs, are_passed, at_front, is_a_transfer, is_cleared, is_exit, same_front,
-    still_exits, which_exit
+    AreHeld, IsExit, at_front, is_a_transfer, is_cleared, is_exit, same_front, still_exits,
+    which_exit
 from Rattle.runtime_theory.specs.Lemmas.Threads use child_begins, site_of, stack_fits, unmaps_region
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Routine use clock_request, falls_through, reads_clock
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Row use
@@ -69,6 +69,8 @@ from RattleLinux.Row use narrow_bits
 from RattleLinux.SystemCalls use exit_group, same_name
 from RattleThreads.Build use Build, IsRegion, Region, region_in, setting_of, source_in
 from RattleThreads.Kernel use IsEnough, Service, Transfer, finds_transfer, wakes
+from RattleThreads.Operands use counts_in, itself
+from RattleThreads.Proofs.Operands use IsHeldAs, are_passed
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
     Does, DoesCall, DoesExit, DoesMap, DoesRemap, DoesSpawn, DoesUnmap, DoesWait, HasBuilt,

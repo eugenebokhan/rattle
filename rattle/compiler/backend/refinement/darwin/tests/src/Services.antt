@@ -20,6 +20,7 @@ from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind
 from RattleThreads.Kernel use
     Service, Transfer, claims_stack, ends_process, maps, sets_up, waits, wakes
+from RattleThreads.Operands use path_size
 from native.Bool use eqb
 from native.List use get_or
 from std.Bool use cond, false, true
@@ -49,25 +50,56 @@ pub open_reads_its_mode :
     transfer "open" [ 0x9000, 9 ] (write_le 4 420 0x8000 (write_le 3 0x782f 0x9000 λ _. 0))
     ≡ some (record {
       name = "open";
-      arguments = [ 0x9000, 9, 420 ];
+      arguments = [ 9, 420 ];
       sent = [ range 0x8000 8, range 0x9000 3 ];
       unshown = 1;
       filled = [];
       lent = none;
     })
+unfolding path_size
 open_reads_its_mode = refl
 
 pub read_fills :
     transfer "read" [ 2 ^ 32 + 1, 0x9000, 3 ] (λ _. 0)
     ≡ some (record {
       name = "read";
-      arguments = [ 1, 0x9000, 3 ];
+      arguments = [ 1, 3 ];
       sent = [];
       unshown = 0;
       filled = [ range 0x9000 3 ];
       lent = none;
     })
 read_fills = refl
+
+-- `kevent` counts structures. Its list of changes may be null, and so may its timeout.
+pub kevent_counts_structures :
+    transfer "kevent" [ 4, 0, 0, 0x9000, 2, 0 ] (λ _. 0)
+    ≡ some (record {
+      name = "kevent";
+      arguments = [ 4, 0, 0, 2, 0 ];
+      sent = [];
+      unshown = 0;
+      filled = [ range 0x9000 64 ];
+      lent = none;
+    })
+kevent_counts_structures = refl
+
+-- The size of the address goes in and comes back.
+pub accept_reads_its_room :
+    transfer "accept" [ 3, 0x9000, 0x8800 ] (write_le 4 128 0x8800 λ _. 0)
+    ≡ some (record {
+      name = "accept";
+      arguments = [ 3, 1 ];
+      sent = [ range 0x8800 4 ];
+      unshown = 0;
+      filled = [ range 0x9000 128, range 0x8800 4 ];
+      lent = none;
+    })
+accept_reads_its_room = refl
+
+pub accept_needs_enough_room :
+    transfer "accept" [ 3, 0x9000, 0x8800 ] (write_le 4 16 0x8800 λ _. 0) ≡ none
+accept_needs_enough_room = refl
 
 abbrev main : ThreadEnv
 main = record {

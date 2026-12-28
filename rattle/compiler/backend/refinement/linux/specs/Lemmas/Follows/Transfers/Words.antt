@@ -9,7 +9,6 @@ from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use all
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use from_bits
-from RattleThreads.Kernel use bytes_in
 from RattleX86Words.Proofs.Words use word_arithmetic
 from X86.Base.Bits use Byte, ofNat, toNat
 from X86.Init use ◌∈◌
@@ -56,11 +55,6 @@ same_length (_ ∷ rest) = ap suc (same_length rest)
 pub length_of_numbers : (bytes : List Byte) → length (numbers bytes) ≡ length bytes
 length_of_numbers [] = refl
 length_of_numbers (_ ∷ rest) = ap suc (length_of_numbers rest)
-
-pub length_of_bytes_in :
-    (bytes : ℕ → ℕ) (start size : ℕ) → length (bytes_in bytes start size) ≡ size
-length_of_bytes_in _ _ zero = refl
-length_of_bytes_in bytes start (suc size) = ap suc (length_of_bytes_in bytes (suc start) size)
 
 pub numbers_are_bytes : (bytes : List Byte) → all (λ n. ltb n 256) (numbers bytes) ≡ true
 numbers_are_bytes [] = refl

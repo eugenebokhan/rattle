@@ -89,6 +89,7 @@ from RattleMachineTests.Run use ScriptCaller, at_root, thread_of
 from RattleMachineTests.Script use Script, no_scripts, op_script, ret_script, scripted_enter
 from RattleMemory.Memory use Memory, ThreadId
 from RattleMemory.ThreadLocals use cleanup
+from RattleThreads.Operands use path_size
 from RattleTrees.Node use op, ret
 from RattleTrees.Tree use node, pure, root
 from RattleTypeCheck.Headers use Signature
@@ -339,7 +340,7 @@ answer_call result p = do
   let ex : Exchange = record { request = pending.request; result = result; received = [] }
   allowed ← checked (pending.row.allows (p.trace ++ [ requested 0 pending.request ]) ex)
   let err = (p.envs 0).errno_addr
-  (next, memory) ← found (reply_memory spec rights p.mem err pending.filled ex)
+  (next, memory) ← found (reply_memory rights p.mem err pending.filled ex)
   let value = result_value spec.result result
   let after = returning r value
   abi ← checked (preserves_aapcs64 r after)
@@ -1787,7 +1788,7 @@ read_spec = get (darwin_row "read") tt
 abbrev pending_write : OpenCall
 pending_write = record {
   row = to_system_call write_spec;
-  request = record { name = "write"; arguments = [ 1, data_base, 3 ]; sent = [ [ 65, 66, 67 ] ] };
+  request = record { name = "write"; arguments = [ 1, 3 ]; sent = [ [ 65, 66, 67 ] ] };
   filled = [];
 }
 
@@ -1857,9 +1858,7 @@ short_write_returns_count =
       (record (write_xzr true 0 2 io_regs) { pc = io_regs.x 30 }) writing.mem (write_exchange 2)
       refl refl refl refl (record { abi = refl; retval = refl; memory = refl })
 
-pub rejects_long_write :
-    reply_memory write_spec io_rights io_process.mem test_launch.errno_addr [] (write_exchange 4)
-    ≡ none
+pub rejects_long_write : pending_write.row.allows [] (write_exchange 4) ≡ false
 rejects_long_write = refl
 
 pub cannot_forge_write : (pending : OpenCall)
@@ -1876,9 +1875,7 @@ pub report_shows_as_itself :
       let r = record io_regs { x = λ i. cond (eqb i 0) stream (io_regs.x i) } in
       std.Option.map (λ c. c.request) (prepare_call spec r io_rights io_process.mem.ram) in
     (lookup_libsys_name spec.symbol ≡ some (sym_posix_row 2))
-    × (to 2
-        ≡ some
-            (record { name = "report"; arguments = [ data_base, 3 ]; sent = [ [ 65, 66, 67 ] ] }))
+    × (to 2 ≡ some (record { name = "report"; arguments = [ 3 ]; sent = [ [ 65, 66, 67 ] ] }))
     × (to 1 ≡ none)
 report_shows_as_itself = (refl, refl, refl)
 
@@ -1901,8 +1898,8 @@ pub open_path_and_mode :
     let ram = write_le 4 420 sp (write_le 3 0x782f data_base io_process.mem.ram) in
     let spec = get (darwin_row "open") tt in
     std.Option.map (λ c. c.request) (prepare_call spec r io_rights ram)
-    ≡ some (record { name = "open"; arguments = [ data_base, 9, 420 ]; sent = [ [ 47, 120, 0 ] ] })
-unfolding test_table
+    ≡ some (record { name = "open"; arguments = [ 9, 420 ]; sent = [ [ 47, 120, 0 ] ] })
+unfolding test_table path_size
 open_path_and_mode = refl
 
 abbrev read_buffer : Buffer
@@ -1913,14 +1910,14 @@ read_buffer = record {
 
 abbrev read_exchange : ℕ → List ℕ → Exchange
 read_exchange n bytes = record {
-  request = record { name = "read"; arguments = [ 1, data_base, 3 ]; sent = [] };
+  request = record { name = "read"; arguments = [ 1, 3 ]; sent = [] };
   result = pos n;
   received = [ bytes ];
 }
 
 abbrev read_reply : ℕ → List ℕ → Option Arm64Memory
 read_reply n bytes =
-    reply_memory read_spec io_rights io_process.mem test_launch.errno_addr [ read_buffer ]
+    reply_memory io_rights io_process.mem test_launch.errno_addr [ read_buffer ]
       (read_exchange n bytes)
 
 pub short_read_preserves_tail :
@@ -1931,7 +1928,7 @@ short_read_preserves_tail = refl
 pub rejects_long_read : read_reply 4 [ 1, 2, 3, 4 ] ≡ none
 rejects_long_read = refl
 
-pub rejects_misreported_read : read_reply 3 [ 1 ] ≡ none
+pub rejects_misreported_read : (to_system_call read_spec).allows [] (read_exchange 3 [ 1 ]) ≡ false
 rejects_misreported_read = refl
 
 pub rejects_nonbyte : read_reply 1 [ 256 ] ≡ none
@@ -1941,9 +1938,7 @@ pub rejects_read_into_code :
     let buffer = record read_buffer {
       start = record read_buffer.start { address = test_exec_macho.text.vmaddr };
     } in
-    reply_memory read_spec io_rights io_process.mem test_launch.errno_addr
-      [ buffer ]
-      (read_exchange 1 [ 99 ])
+    reply_memory io_rights io_process.mem test_launch.errno_addr [ buffer ] (read_exchange 1 [ 99 ])
     ≡ none
 rejects_read_into_code = refl
 
@@ -1963,10 +1958,20 @@ pub failed_close_updates_errno :
     let addr = test_launch.errno_addr in
     let mem = empty_arm64_memory (write_le 4 0xffffffff addr io_process.mem.ram) in
     let ex : Exchange = record { request = close_request; received = []; result = negsuc 8 } in
-    reply_memory close_spec io_rights mem addr [] ex
-    ≡ some (record mem { ram = write_le 4 9 addr mem.ram })
+    reply_memory io_rights mem addr [] ex ≡ some (record mem { ram = write_le 4 9 addr mem.ram })
 unfolding test_table
 failed_close_updates_errno = refl
+
+-- An interrupted sleep fails, and still says how much time is left.
+pub failure_may_fill :
+    let ex : Exchange = record (read_exchange 0 [ 90 ]) { result = negsuc 3 } in
+    ((to_system_call read_spec).allows [] ex ≡ true)
+    × (std.Option.map
+          (λ m. read_le 3 m.ram data_base)
+          (reply_memory io_rights io_process.mem test_launch.errno_addr [ read_buffer ] ex)
+        ≡ some 0x43425a)
+unfolding test_table
+failure_may_fill = (refl, refl)
 
 pub errno_cannot_alias_text :
     is_valid_launch Destination.device test_exec_macho

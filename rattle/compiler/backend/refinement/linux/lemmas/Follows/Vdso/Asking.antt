@@ -33,23 +33,24 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Reply use
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use
     AreInside, AreLow, is_killed, is_killed_then, stores_all, stores_all_then
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use is_allowed, negated_twice, truncated
-from Rattle.linux.specs.Lemmas.Operands use Room
 from Rattle.linux.specs.Observe use
     arguments_in, as_number, received_in, request_named, request_of, request_with_list, sent_in,
     sizes_stack, takes_list
 from Rattle.x86_processor.specs.Instruction use Registers
 use RattleCallTable.Abi.Sysno as Numbers
 use RattleCallTable.Linux.External.Signature as Listed
+from RattleDenotation.Operands use allows_counts
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use i32, i64
 from RattleLanguage.Value use from_bits
 from RattleLinux.Proofs use Row, call_of, call_table, kinds_of
 from RattleLinux.SystemCalls use call_name, kinds_named, linux_calls
-from RattleLinux.Translation use allows_counts, allows_success
+from RattleLinux.Translation use allows_success
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Patch
 from RattleThreads.Kernel use Transfer, request_for, transfers
 from RattleThreads.Machine use answered, entered, holding, in_kernel
+from RattleThreads.Operands use Room
 from RattleX86Words.Proofs.Words use word_arithmetic
 use X86.Base.Bits
 from X86.Base.Bits use Bits, ofNat, toNat

@@ -9,18 +9,20 @@ from Rattle.linux.specs.Lemmas.Follows.Group use calm
 from Rattle.linux.specs.Lemmas.Follows.Scene use Setup
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Ask use part_of
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Phases use Caller, during, task_in
-from Rattle.linux.specs.Lemmas.Operands use
-    Operand, Room, a_path, filling, is_absent, is_lendable, kind_in, narrow, operand_at, path_size,
-    room_for, rooms_of, sending, sent_by, span, updating, wide, word_of
 from Rattle.linux.specs.Observe use numbers
 use RattleCallTable.Linux.External.Signature as Listed
+use RattleDenotation.Operands as Kinds
+from RattleDenotation.Operands use
+    Form, Kind, has_forms, poll_entries, room_size, size_of, size_of_room
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all, any
-from RattleLinux.Translation use
-    Form, Kind, has_forms, kind_of, poll_entries, room_size, size_of, size_of_room
+from RattleLinux.Translation use kind_of
 from RattleLists.Cases use both_true, both_true as and_right
 from RattleThreads.Kernel use bytes_in, in_ranges, sent_from
 from RattleThreads.Machine use entered, holding
+from RattleThreads.Operands use
+    Operand, Room, a_path, filling, is_absent, is_lendable, kind_in, narrow, operand_at, path_size,
+    room_for, rooms_of, sending, sent_by, span, updating, wide, word_of
 from RattleX86Words.Proofs.Equality use beq_by_number
 from RattleX86Words.Proofs.Words use word_arithmetic
 from X86.Base.Bits use Byte, ofNat, toNat
@@ -148,8 +150,8 @@ poll_target start count = record {
 }
 
 -- The largest result that a buffer allows.
-abbrev pub limit_for : Listed.Extent → (is_counted : Bool) (count : ℕ) → Option ℕ
-limit_for (Listed.Extent.items _ _) true count = some count
+abbrev pub limit_for : Kinds.Extent → (is_counted : Bool) (count : ℕ) → Option ℕ
+limit_for (Kinds.Extent.items _ _) true count = some count
 limit_for _ _ _ = none
 
 abbrev pub with_target : OutBuffer → (limit : Option ℕ) → Marshalled
@@ -189,14 +191,14 @@ pub data WasRead (memory : ℕ → ℕ) : Operand U64 → Marshalled → Type 0 
       → numbers bytes ++ [ 0 ] ≡ bytes_in memory (toNat start) size
       → WasRead memory (a_path start size) (Marshalled-plain (Arg.input bytes))
   as_input :
-      (start : U64) (extent : Listed.Extent) (is_counted : Bool) (count : ℕ) (bytes : List Byte)
+      (start : U64) (extent : Kinds.Extent) (is_counted : Bool) (count : ℕ) (bytes : List Byte)
       → numbers bytes ≡ bytes_in memory (toNat start) (size_of extent count)
       → WasRead memory (sending start extent is_counted count) (record {
         arg = Arg.input bytes;
         out = none;
         maxResult = limit_for extent is_counted count;
       })
-  as_output : (start : U64) (extent : Listed.Extent) (is_counted : Bool) (count : ℕ) (rules : Rules)
+  as_output : (start : U64) (extent : Kinds.Extent) (is_counted : Bool) (count : ℕ) (rules : Rules)
       → WasRead memory (filling start extent is_counted count) (
           with_target
             (target_of (room_for start extent is_counted count) rules)
@@ -205,14 +207,14 @@ pub data WasRead (memory : ℕ → ℕ) : Operand U64 → Marshalled → Type 0 
       (start : U64) (size : ℕ) (form : Form) (bytes : List Byte) (rules : Rules) (limit : Option ℕ)
       → is_polled form ≡ false
       → numbers bytes ≡ bytes_in memory (toNat start) size
-      → WasRead memory (updating start (Listed.Extent.fixed size) form 0) (record {
+      → WasRead memory (updating start (Kinds.Extent.fixed size) form 0) (record {
         arg = Arg.input bytes;
-        out = some (target_of (room_for start (Listed.Extent.fixed size) false 0) rules);
+        out = some (target_of (room_for start (Kinds.Extent.fixed size) false 0) rules);
         maxResult = limit;
       })
   as_polled : (start : U64) (index count : ℕ) (bytes : List Byte)
       → numbers bytes ≡ bytes_in memory (toNat start) (count * 8)
-      → WasRead memory (updating start (Listed.Extent.items index 8) poll_entries count) (record {
+      → WasRead memory (updating start (Kinds.Extent.items index 8) poll_entries count) (record {
         arg = Arg.input bytes;
         out = some (poll_target start count);
         maxResult = some count;
@@ -246,7 +248,7 @@ sizes_for given (first ∷ rest) = size_for given first ++ sizes_for given rest
 
 abbrev pub sizes_in : (room : ℕ) → List (Operand U64) → List ℕ
 sizes_in _ [] = []
-sizes_in room (updating start (Listed.Extent.fixed size) (size_of_room own) _ ∷ rest) =
+sizes_in room (updating start (Kinds.Extent.fixed size) (size_of_room own) _ ∷ rest) =
     cond (eqb size 4 && eqb own room && ltb room 65536) (toNat start ∷ sizes_in room rest)
       (sizes_in room rest)
 sizes_in room (_ ∷ rest) = sizes_in room rest

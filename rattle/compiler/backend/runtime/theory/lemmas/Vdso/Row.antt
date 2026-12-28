@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Refusals use within_mask
-from Rattle.linux.specs.Lemmas.Operands use find_transfer, for_rows, itself, may_ask
+from Rattle.linux.specs.Lemmas.Operands use find_transfer, for_rows, may_ask
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use find
@@ -13,6 +13,7 @@ from RattleLinux.Proofs use Indirect, Row, by_attribute, by_header, by_list, ind
 from RattleLinux.SystemCalls use has_only
 from RattleLinux.Vectored use at_cursor
 from RattleThreads.Kernel use Transfer
+from RattleThreads.Operands use itself
 from X86.Std.List use ◌∈◌
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true

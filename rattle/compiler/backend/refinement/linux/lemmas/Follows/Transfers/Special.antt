@@ -29,22 +29,22 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Rows use
     words_for
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use truncated
 from Rattle.linux.specs.Lemmas.Operands use
-    find_transfer, for_rows, is_lendable, itself, may_ask, operands_of, same_member, sent_by,
-    transfer_with
+    find_transfer, for_rows, may_ask, operands_of, same_member
 from Rattle.linux.specs.Lemmas.Services use register
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleDenotation.Operands use has_form, size_of_room
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all, find, is_some
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLemmas.Proofs.Tests use false_of_not
 from RattleLinux.Proofs use Row, call_of, open_, rows
 from RattleLinux.SystemCalls use first_word
-from RattleLinux.Translation use has_form, size_of_room
 from RattleLists.Cases use both_true, both_true as and_right, by_test
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use seen_by
 from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, in_ranges, sent_from, transfers
 from RattleThreads.Machine use entered, in_kernel
+from RattleThreads.Operands use is_lendable, itself, sent_by, transfer_with
 from RattleX86Words.Proofs.Words use word_arithmetic
 use X86.Base.Bits
 from X86.Base.Bits use ofNat, toNat

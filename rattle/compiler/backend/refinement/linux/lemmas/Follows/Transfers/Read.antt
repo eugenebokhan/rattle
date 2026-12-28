@@ -18,23 +18,25 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Gather use
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Perform use
     is_usable_or_empty, pinned_is_low, wp_user_start
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Phases use Caller, filled_is_written, task_in
-from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use length_of_bytes_in, offset_address
-from Rattle.linux.specs.Lemmas.Operands use
-    Operand, a_path, filling, is_absent, is_lendable, operand_at, operands_from, path_size,
-    resolved, room_for, rooms_of, sending, sent_by, span, updating, wide, word_of
+from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use offset_address
 from Rattle.linux.specs.Observe use numbers
 use RattleCallTable.Linux.External.Signature as Listed
+use RattleDenotation.Operands as Kinds
+from RattleDenotation.Operands use
+    Form, any_bytes, are_unanswered, ends_at_first_zero, has_form, in_room, poll_entries, size_of,
+    size_of_room
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use all, any
 from RattleLemmas.Proofs.Tests use by_equality
 from RattleLinux.SystemCalls use first_word
-from RattleLinux.Translation use
-    Form, any_bytes, are_unanswered, ends_at_first_zero, has_form, in_room, poll_entries, size_of,
-    size_of_room
 from RattleLists.Cases use both_true, both_true as and_right, by_test, either_true
 from RattleThreads.Buffers use seen_by
 from RattleThreads.Kernel use bytes_in, in_ranges, sent_from
 from RattleThreads.Machine use entered
+from RattleThreads.Operands use
+    Operand, a_path, filling, is_absent, is_lendable, operand_at, operands_from, path_size,
+    resolved, room_for, rooms_of, sending, sent_by, span, updating, wide, word_of
+from RattleThreads.Proofs.Operands use length_of_bytes_in
 from RattleThreads.Proofs.Protocol use same_bytes_in
 from RattleX86Words.Proofs.Equality use beq_by_number
 from RattleX86Words.Proofs.Lanes use ofBytes-eq-ofNat
@@ -246,7 +248,7 @@ mod _ (setup : Setup) (caller : Caller) (old : ℕ → ℕ) where
   Reads Returns pins program = Wp caller.slot Returns Never program (gathered setup caller old pins)
 
   mod _ {Returns : Marshalled → Stay setup → Type 0} (pins : List Buffer) (start : U64) where
-    mod _ {extent : Listed.Extent} {is_counted : Bool} {count : ℕ} where
+    mod _ {extent : Kinds.Extent} {is_counted : Bool} {count : ℕ} where
       was_sent : {now : Scene setup}
           → IsReady Returns (sending start extent is_counted count)
           → (bytes : List Byte) → Sees caller.slot (gathered setup caller old []).local now
@@ -350,7 +352,7 @@ mod _ (setup : Setup) (caller : Caller) (old : ℕ → ℕ) where
 
     reads_update : (size : ℕ) (form : Form) (limit : Option ℕ) (keeps : Byte → Byte → Bool)
         → is_polled form ≡ false
-        → IsReady Returns (updating start (Listed.Extent.fixed size) form 0)
+        → IsReady Returns (updating start (Kinds.Extent.fixed size) form 0)
         → Reads Returns pins (marshalInout start size limit keeps)
     unfolding marshalInout pinReadBuffer
     reads_update size form limit keeps is_plain ready =
@@ -380,7 +382,7 @@ mod _ (setup : Setup) (caller : Caller) (old : ℕ → ℕ) where
     reads_room : (size : ℕ) (form : Form) (limit : Option ℕ) (keeps : Byte → Byte → Bool)
         → eqb size 128 ≡ true
         → is_polled form ≡ false
-        → IsReady Returns (updating start (Listed.Extent.fixed 128) form 0)
+        → IsReady Returns (updating start (Kinds.Extent.fixed 128) form 0)
         → Reads Returns pins (marshalInout start size limit keeps)
     reads_room size form limit keeps has_size is_plain ready =
         let same : 128 ≡ size = grind_qf only has_size in
@@ -388,7 +390,7 @@ mod _ (setup : Setup) (caller : Caller) (old : ℕ → ℕ) where
           (reads_update 128 form limit keeps is_plain ready)
 
     reads_entries : (index count : ℕ)
-        → IsReady Returns (updating start (Listed.Extent.items index 8) poll_entries count)
+        → IsReady Returns (updating start (Kinds.Extent.items index 8) poll_entries count)
         → Reads Returns pins (marshalPollfds start count)
     unfolding marshalPollfds pinData outAtLeast
     reads_entries index count ready =
@@ -481,11 +483,11 @@ mod _ (setup : Setup) (caller : Caller) (old : ℕ → ℕ) where
       → HasForms old operands
       → AreSizes room (sizes_in room operands)
   has_sizes _ [] _ _ = tt
-  has_sizes room (updating start (Listed.Extent.fixed size) (size_of_room n) count ∷ rest) within
+  has_sizes room (updating start (Kinds.Extent.fixed size) (size_of_room n) count ∷ rest) within
         is_valid =
       let parts =
-        first_and_rest (updating start (Listed.Extent.fixed size) (size_of_room n) count) rest
-          within is_valid in
+        first_and_rest (updating start (Kinds.Extent.fixed size) (size_of_room n) count) rest within
+          is_valid in
       let later = has_sizes room rest parts.0.1 parts.2 in
       by_test (eqb size 4 && eqb n room && ltb room 65536)
         (λ is_it.

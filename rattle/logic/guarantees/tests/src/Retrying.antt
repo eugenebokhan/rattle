@@ -2,6 +2,7 @@
 -- and that interruptions stop.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌≤◌
+from RattleDenotation.Operands use no_load
 use RattleDenotation.Operations as Operations
 from RattleDenotation.Platform use
     Buffer, Event, Exchange, OpenCall, SystemCall, SystemRequest, replied, requested
@@ -17,7 +18,6 @@ from RattleLanguage.Syntax use
     Statement, binary, bool, call, constant, copy, function, int, intrinsic, isize, ne, return,
     skip, system_call, u8, ◌⨾◌
 from RattleLanguage.Value use Value
-from RattleLinux.Translation use no_load
 from RattleMachine.Fairness use Run, is_runnable, missed_writes
 from RattleMachine.History use Message
 from RattleMachine.Machine use

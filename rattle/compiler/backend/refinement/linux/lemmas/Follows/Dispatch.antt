@@ -44,8 +44,8 @@ from Rattle.linux.specs.Lemmas.Follows.Vdso.Call use wp_clock
 from Rattle.linux.specs.Lemmas.Listed use find_indirect, has_known_flags, list_service
 from Rattle.linux.specs.Lemmas.Names use HasName, has_list_name, row_is_no_report
 from Rattle.linux.specs.Lemmas.Operands use
-    Operand, as_passed, as_resolved, by_nulls, by_some_row, for_rows, has_its_name, has_own_name,
-    is_apart, is_clear, is_transfer_of, itself, may_ask, service_for, was_addressed, was_asked
+    as_passed, as_resolved, by_nulls, by_some_row, for_rows, has_its_name, has_own_name, is_apart,
+    is_clear, is_transfer_of, may_ask, service_for, was_addressed, was_asked
 from Rattle.linux.specs.Lemmas.Services use
     IsCallOf, advice_is_its_call, argument_register, has_settings, is_probe, list_services,
     own_services, probe_service, register, row_service, service_at, service_of_call, services
@@ -63,6 +63,7 @@ from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Holds, seen_by
 from RattleThreads.Kernel use Service, Transfer, finds_transfer, found_in, transfers
 from RattleThreads.Machine use entered, in_kernel
+from RattleThreads.Operands use Operand, itself
 from RattleThreads.Runs use AsksOnly
 from X86.Base.Bits use toNat
 from X86.Init use eqBits, eqNat, ◌==◌, ◌∈◌
@@ -677,9 +678,10 @@ is_served setup registers number service found =
               | inl is_used ↦
                   let (call, member, same) =
                     mem_of_any (λ it. eqb (Sysno.number it) number) used_calls is_used in
-                  let own = λ (it : Registers) (context : UserRegs) (is_context : IsContext it context).
-                    each_member (NamesOwnService (syscallArgs context)) used_calls member
-                      (all_own (syscallArgs context)) it (third_word is_context) in
+                  let own =
+                    λ (it : Registers) (context : UserRegs) (is_context : IsContext it context).
+                      each_member (NamesOwnService (syscallArgs context)) used_calls member
+                        (all_own (syscallArgs context)) it (third_word is_context) in
                   (call,
                     record {
                       routed = each_member IsRouted used_calls member all_routed;

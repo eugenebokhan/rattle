@@ -6,8 +6,7 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
 from Rattle.linux.specs.Executable use are_clear, name_or_report
 from Rattle.linux.specs.Lemmas.Listed use list_service
-from Rattle.linux.specs.Lemmas.Operands use
-    arguments_of, for_rows, is_apart, itself, may_ask, operands_of, service_by
+from Rattle.linux.specs.Lemmas.Operands use for_rows, is_apart, may_ask, operands_of, service_by
 from Rattle.linux.specs.Observe use are_map_flags, is_page_advice
 pub from Rattle.linux.specs.Observe use thread_flags
 from Rattle.x86_processor.specs.Instruction use Registers, has_byte, is_kernel_entry
@@ -28,6 +27,7 @@ from RattleThreads.Kernel use
     memory_size, reads_size, remaps, sets_up, stack_limit, starts_thread, transfers, unmaps, waits,
     wakes, yields
 from RattleThreads.Machine use code_bytes
+from RattleThreads.Operands use arguments_of, itself
 from X86.Base.Bits use toNat
 use X86.Base.Table
 from X86.Init use ◌∈◌

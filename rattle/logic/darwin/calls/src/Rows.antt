@@ -5,42 +5,33 @@
 -- Rattle's runtime stubs bridge Darwin `libSystem.B.dylib` (`-1` + `*__error()`) to `-errno`.
 
 from Prim.Native.Nat use ℕ, ◌*◌
-from Prim.Native.String use String, ◌++◌
+from Prim.Native.String use String, ◌++◌ as ◌+++◌
+from RattleDenotation.Operands use
+    Extent, Kind, input, narrow, output, path, poll_entries, room_size, size_of_room, unknown,
+    updated, wide
 from std.Bool use Bool, false, true
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 
 -- `zero_r` and `small_r` are C `int`s, `wide_r` a `long`, and `pointer_r` a pointer that is NULL on
 -- failure; all but `pointer_r` are -1 on failure.
 pub data ResultKind : Type 0 where
   exit_r zero_r small_r wide_r pointer_r : ResultKind
 
-pub data ParamKind : Type 0 where
-  narrow wide : ParamKind
-  path : ParamKind
-  in_buf : (size_idx : ℕ) (is_counted : Bool) → ParamKind
-  in_fixed : (bytes : ℕ) (nullable : Bool) → ParamKind
-  out_buf : (size_idx : ℕ) (is_counted : Bool) → ParamKind
-  out_fixed : (bytes : ℕ) (nullable : Bool) → ParamKind
-  inout_fixed : (bytes : ℕ) (nullable : Bool) → ParamKind
-  in_iov : (cnt_idx : ℕ) → ParamKind
-  out_iov : (cnt_idx : ℕ) → ParamKind
-  pollfds : (cnt_idx : ℕ) → ParamKind
-
 pub record DarwinRow : Type 0 where
   pub name : String
   pub symbol : String  -- what libSystem exports for it
   pub result : ResultKind
-  pub params : List ParamKind
+  pub params : List Kind
   pub exits : Bool
   -- Apple arm64 passes a variadic argument on the stack, not in a register.
   pub last_is_variadic : Bool
   -- The C call first takes standard error, which the row leaves out.
   pub is_report : Bool
 
-abbrev row : String → ResultKind → List ParamKind → DarwinRow
+abbrev row : String → ResultKind → List Kind → DarwinRow
 row name result params = record {
   name = name;
-  symbol = "_" ++ name;
+  symbol = "_" +++ name;
   result = result;
   params = params;
   exits = false;
@@ -48,7 +39,7 @@ row name result params = record {
   is_report = false;
 }
 
-abbrev variadic_row : String → ResultKind → List ParamKind → DarwinRow
+abbrev variadic_row : String → ResultKind → List Kind → DarwinRow
 variadic_row name result params = record (row name result params) { last_is_variadic = true }
 
 abbrev exit_row : String → DarwinRow
@@ -64,12 +55,32 @@ timespec_size = 16
 abbrev sigaction_size : ℕ
 sigaction_size = 16
 
--- Darwin `kevent` struct is 32 bytes; `sockaddr_storage` fits within 128 bytes.
-abbrev pub kevent_size : ℕ
+-- The size of a `struct kevent`.
+abbrev kevent_size : ℕ
 kevent_size = 32
 
-abbrev pub sockaddr_max : ℕ
-sockaddr_max = 128
+-- As many bytes as the argument at this index says. If a success uses fewer, then its result says so.
+abbrev sends : (index : ℕ) → Kind
+sends index = input (Extent.items index 1) true
+
+abbrev fills : (index : ℕ) → Kind
+fills index = output (Extent.items index 1) true
+
+-- A buffer that may be null. A success need not say how much of it was used.
+abbrev may_send : Extent → Kind
+may_send extent = input extent false
+
+abbrev may_fill : Extent → Kind
+may_fill extent = output extent false
+
+-- A success fills all of this.
+abbrev fills_struct : (size : ℕ) → Kind
+fills_struct size = output (Extent.fixed size) true
+
+-- The size of the buffer before it, which has `room_size` bytes. The call replaces it by the size used.
+abbrev room_of : (size : ℕ) → List Kind
+room_of size =
+    [ may_fill (Extent.fixed room_size), updated (Extent.fixed size) (size_of_room room_size) ]
 
 abbrev pub darwin_rows : List DarwinRow
 darwin_rows = [
@@ -77,19 +88,16 @@ darwin_rows = [
   exit_row "_exit",
   exit_row "exit_group",
   -- No other row has this symbol, so a trace can tell a report from any other write.
-  record (row "report" wide_r [ in_buf 1 true, wide ]) {
-    symbol = "_write$NOCANCEL";
-    is_report = true;
-  },
-  -- File, stream, and vectored I/O
-  row "read" wide_r [ narrow, out_buf 2 true, wide ],
-  row "write" wide_r [ narrow, in_buf 2 true, wide ],
-  row "pread" wide_r [ narrow, out_buf 2 true, wide, wide ],
-  row "pwrite" wide_r [ narrow, in_buf 2 true, wide, wide ],
-  row "readv" wide_r [ narrow, out_iov 2, narrow ],
-  row "writev" wide_r [ narrow, in_iov 2, narrow ],
-  row "preadv" wide_r [ narrow, out_iov 2, narrow, wide ],
-  row "pwritev" wide_r [ narrow, in_iov 2, narrow, wide ],
+  record (row "report" wide_r [ sends 1, wide ]) { symbol = "_write$NOCANCEL"; is_report = true },
+  -- File, stream, and vectored I/O. A program can't make a vectored call yet.
+  row "read" wide_r [ narrow, fills 2, wide ],
+  row "write" wide_r [ narrow, sends 2, wide ],
+  row "pread" wide_r [ narrow, fills 2, wide, wide ],
+  row "pwrite" wide_r [ narrow, sends 2, wide, wide ],
+  row "readv" wide_r [ narrow, unknown, narrow ],
+  row "writev" wide_r [ narrow, unknown, narrow ],
+  row "preadv" wide_r [ narrow, unknown, narrow, wide ],
+  row "pwritev" wide_r [ narrow, unknown, narrow, wide ],
   variadic_row "open" small_r [ path, narrow, narrow ],
   variadic_row "openat" small_r [ narrow, path, narrow, narrow ],
   row "close" zero_r [ narrow ],
@@ -99,15 +107,16 @@ darwin_rows = [
   row "fsync" zero_r [ narrow ],
   row "ftruncate" zero_r [ narrow, wide ],
   row "lseek" wide_r [ narrow, wide, narrow ],
-  row "pipe" zero_r [ out_fixed 8 false ],
+  row "pipe" zero_r [ fills_struct 8 ],
   -- Filesystem, metadata, and directories
-  row "stat" zero_r [ path, out_fixed stat_size false ],
-  row "lstat" zero_r [ path, out_fixed stat_size false ],
-  row "fstat" zero_r [ narrow, out_fixed stat_size false ],
-  row "fstatat" zero_r [ narrow, path, out_fixed stat_size false, narrow ],
-  row "readlink" wide_r [ path, out_buf 2 true, wide ],
-  row "readlinkat" wide_r [ narrow, path, out_buf 3 true, wide ],
-  row "getcwd" pointer_r [ out_buf 1 true, wide ],
+  row "stat" zero_r [ path, fills_struct stat_size ],
+  row "lstat" zero_r [ path, fills_struct stat_size ],
+  row "fstat" zero_r [ narrow, fills_struct stat_size ],
+  row "fstatat" zero_r [ narrow, path, fills_struct stat_size, narrow ],
+  row "readlink" wide_r [ path, fills 2, wide ],
+  row "readlinkat" wide_r [ narrow, path, fills 3, wide ],
+  -- The result is an address, so it doesn't say how much this filled.
+  row "getcwd" pointer_r [ may_fill (Extent.items 1 1), wide ],
   row "chdir" zero_r [ path ],
   row "mkdir" zero_r [ path, narrow ],
   row "mkdirat" zero_r [ narrow, path, narrow ],
@@ -123,37 +132,40 @@ darwin_rows = [
   row "chmod" zero_r [ path, narrow ],
   row "fchmod" zero_r [ narrow, narrow ],
   row "fchmodat" zero_r [ narrow, path, narrow, narrow ],
-  row "utimensat" zero_r [ narrow, path, in_fixed (2 * timespec_size) true, narrow ],
-  row "futimens" zero_r [ narrow, in_fixed (2 * timespec_size) true ],
+  row "utimensat" zero_r [ narrow, path, may_send (Extent.fixed (2 * timespec_size)), narrow ],
+  row "futimens" zero_r [ narrow, may_send (Extent.fixed (2 * timespec_size)) ],
   -- Clocks, sleep, entropy, process & sysctl
-  row "clock_gettime" zero_r [ narrow, out_fixed timespec_size false ],
-  row "nanosleep" zero_r [ in_fixed timespec_size false, out_fixed timespec_size true ],
-  row "getentropy" zero_r [ out_buf 1 true, wide ],
+  row "clock_gettime" zero_r [ narrow, fills_struct timespec_size ],
+  row "nanosleep" zero_r
+      [ may_send (Extent.fixed timespec_size), may_fill (Extent.fixed timespec_size) ],
+  row "getentropy" zero_r [ fills 1, wide ],
   row "getpid" small_r [],
   row "sched_yield" zero_r [],
-  row "sysctl" zero_r
-      [ in_buf 1 false, narrow, out_buf 3 true, inout_fixed 8 true, in_buf 5 true, wide ],
-  row "sysctlbyname" zero_r [ path, out_buf 2 true, inout_fixed 8 true, in_buf 4 true, wide ],
+  row "sysctl" zero_r (
+      [ input (Extent.items 1 4) true, narrow ]
+      ++ room_of 8
+      ++ [ may_send (Extent.items 5 1), wide ]),
+  row "sysctlbyname" zero_r ([ path ] ++ room_of 8 ++ [ may_send (Extent.items 4 1), wide ]),
   -- Polling, kqueue & signals
-  row "poll" small_r [ pollfds 1, narrow, narrow ],
+  row "poll" small_r [ updated (Extent.items 1 8) poll_entries, narrow, narrow ],
   row "kqueue" small_r [],
-  row "kevent" small_r
-      [ narrow, in_buf 2 true, narrow, out_buf 4 true, narrow, in_fixed timespec_size true ],
-  row "sigaction" zero_r [ narrow, in_fixed sigaction_size true, out_fixed sigaction_size true ],
+  row "kevent" small_r [ narrow, may_send (Extent.items 2 kevent_size), narrow,
+      output (Extent.items 4 kevent_size) true, narrow, may_send (Extent.fixed timespec_size) ],
+  row "sigaction" zero_r
+      [ narrow, may_send (Extent.fixed sigaction_size), may_fill (Extent.fixed sigaction_size) ],
   row "kill" zero_r [ narrow, narrow ],
   -- BSD sockets
   row "socket" small_r [ narrow, narrow, narrow ],
-  row "socketpair" zero_r [ narrow, narrow, narrow, out_fixed 8 false ],
-  row "bind" zero_r [ narrow, in_buf 2 false, narrow ],
-  row "connect" zero_r [ narrow, in_buf 2 false, narrow ],
+  row "socketpair" zero_r [ narrow, narrow, narrow, fills_struct 8 ],
+  row "bind" zero_r [ narrow, may_send (Extent.items 2 1), narrow ],
+  row "connect" zero_r [ narrow, may_send (Extent.items 2 1), narrow ],
   row "listen" zero_r [ narrow, narrow ],
-  row "accept" small_r [ narrow, out_buf 2 true, inout_fixed 4 true ],
-  row "getsockname" zero_r [ narrow, out_buf 2 true, inout_fixed 4 true ],
-  row "getpeername" zero_r [ narrow, out_buf 2 true, inout_fixed 4 true ],
-  row "getsockopt" zero_r [ narrow, narrow, narrow, out_buf 4 true, inout_fixed 4 false ],
-  row "setsockopt" zero_r [ narrow, narrow, narrow, in_buf 4 false, narrow ],
-  row "sendto" wide_r [ narrow, in_buf 2 true, wide, narrow, in_buf 5 true, narrow ],
-  row "recvfrom" wide_r
-      [ narrow, out_buf 2 true, wide, narrow, out_buf 5 true, inout_fixed 4 true ],
+  row "accept" small_r (narrow ∷ room_of 4),
+  row "getsockname" zero_r (narrow ∷ room_of 4),
+  row "getpeername" zero_r (narrow ∷ room_of 4),
+  row "getsockopt" zero_r ([ narrow, narrow, narrow ] ++ room_of 4),
+  row "setsockopt" zero_r [ narrow, narrow, narrow, may_send (Extent.items 4 1), narrow ],
+  row "sendto" wide_r [ narrow, sends 2, wide, narrow, may_send (Extent.items 5 1), narrow ],
+  row "recvfrom" wide_r ([ narrow, fills 2, wide, narrow ] ++ room_of 4),
   row "shutdown" zero_r [ narrow, narrow ],
 ]

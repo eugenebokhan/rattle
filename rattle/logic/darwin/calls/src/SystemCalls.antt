@@ -1,225 +1,54 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Translation of Darwin rows into `RattleDenotation.Platform.SystemCall`.
+-- What the rows mean for MIR.
 
-from Prim.Native.Nat use eq, zero, ℕ, ◌*◌, ◌+◌, ◌^◌
+from Prim.Native.Nat use eq, zero, ℕ, ◌^◌
 from Prim.Native.String use String, compare
-from RattleDarwin.Rows use
-    DarwinRow, ParamKind, ResultKind, darwin_rows, exit_r, in_buf, in_fixed, in_iov, inout_fixed,
-    out_buf, out_fixed, out_iov, path, pointer_r, pollfds, small_r, wide_r, zero_r
-from RattleDenotation.Intrinsics use null
-from RattleDenotation.Platform use Buffer, Footprint, SystemCall
+from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, exit_r, pointer_r, small_r, zero_r
+from RattleDenotation.Operands use call_by_kinds
+from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use all, bind, find, only_if
-from RattleLanguage.Value use Pointer, Value, ptr, to_bits, width
-from native.Bool use eqb, leb, ltb
-from native.List use drop, get_elem?, get_or, length
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌++◌, ◌∷◌
-from std.Option use Option, none, some
-from std.Path use refl, ◌≡◌
+from RattleLanguage.Options use bind, find
+from RattleLanguage.Proofs.Options use bind_found
+from native.Bool use ltb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List
+from std.Option use Option, some, some-injective
+from std.Path use refl, subst, ◌≡◌
 
 abbrev pub same_name : String → String → Bool
 same_name a b = elim (compare a b) [ eq ↦ true | _ ↦ false ]
 
-abbrev pub empty_buffer : Buffer
-empty_buffer = record { start = null; size = 0 }
+abbrev pub is_success : ResultKind → (result : ℕ) → Bool
+is_success exit_r _ = false
+is_success zero_r zero = true
+is_success zero_r _ = false
+is_success small_r n = ltb n (2 ^ 31)
+is_success pointer_r n = ltb 0 n && ltb n (2 ^ 63)
+is_success _ n = ltb n (2 ^ 63)
 
--- Darwin error codes returned by Rattle runtime stubs lie in `-4095 ≤ r < 0`.
-abbrev pub is_errno : ℤ → Bool
-is_errno (negsuc n) = ltb n 4095
-is_errno (pos _) = false
-
-abbrev pub max_path_bytes : ℕ
-max_path_bytes = 4096
-
-abbrev pub max_iosize : ℕ
-max_iosize = 64 * 1024 * 1024
-
+-- A wrapper turns a failure into its negative error number, from -4095 to -1.
 abbrev pub is_valid_result : ResultKind → ℤ → Bool
-is_valid_result exit_r r = is_errno r
-is_valid_result zero_r (pos zero) = true
-is_valid_result zero_r r = is_errno r
-is_valid_result small_r (pos n) = ltb n (2 ^ 31)
-is_valid_result small_r r = is_errno r
-is_valid_result wide_r (pos n) = ltb n (2 ^ 63)
-is_valid_result wide_r r = is_errno r
-is_valid_result pointer_r (pos n) = ltb 0 n && ltb n (2 ^ 63)
-is_valid_result pointer_r r = is_errno r
-
-abbrev pub extract_nat : Value → Option ℕ
-extract_nat (Value.int ty z) = some (to_bits ty z)
-extract_nat _ = none
-
-abbrev pub extract_ptr : Value → Option Pointer
-extract_ptr (ptr p) = some p
-extract_ptr _ = none
-
--- Extract numeric argument at `idx` from operands.
-abbrev pub arg_nat_at : List Value → ℕ → Option ℕ
-arg_nat_at ops idx = elim (get_elem? ops idx) [ some v ↦ extract_nat v | none ↦ none ]
-
--- A register holds all the bits of an argument only if the operand has that many. The ABI says nothing
--- about the bits above a narrower one.
-abbrev pub passes : (bits : ℕ) → Value → Option (List ℕ × List Buffer × List Buffer)
-passes bits (Value.int ty z) =
-    only_if (leb bits (width ty) && leb (width ty) 64 && ltb (to_bits ty z) (2 ^ bits))
-      ([ to_bits ty z ], [], [])
-passes _ _ = none
-
--- Extract buffer footprint purely from pointer addresses and explicit sizes (never provenance).
--- The operands are the call's arguments, and then the size of each path, which the call doesn't take.
-abbrev pub build_param :
-    List Value → (idx size_idx : ℕ) → ParamKind → Option (List ℕ × List Buffer × List Buffer)
-build_param ops idx _ ParamKind.narrow = elim (get_elem? ops idx) [
-  | some v ↦ passes 32 v
-  | none ↦ none
-]
-build_param ops idx _ ParamKind.wide = elim (get_elem? ops idx) [
-  | some v ↦ passes 64 v
-  | none ↦ none
-]
-build_param ops idx size_idx path = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops size_idx) [
-    | some sz ↦
-        cond (ltb 0 sz && leb sz max_path_bytes)
-          (some ([ p.address ], [ record { start = p; size = sz } ], [])) none
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-build_param ops idx _ (in_buf size_idx _) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops size_idx) [
-    | some sz ↦ cond (eqb p.address 0) (some ([ 0 ], [], [])) (
-        cond (leb sz max_iosize) (some ([ p.address ], [ record { start = p; size = sz } ], []))
-          none)
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-build_param ops idx _ (in_fixed bytes nullable) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦
-      cond (eqb p.address 0) (cond nullable (some ([ 0 ], [], [])) none)
-        (some ([ p.address ], [ record { start = p; size = bytes } ], []))
-  | _ ↦ none
-]
-build_param ops idx _ (out_buf size_idx _) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops size_idx) [
-    | some sz ↦ cond (eqb p.address 0) (some ([ 0 ], [], [])) (
-        cond (leb sz max_iosize) (some ([ p.address ], [], [ record { start = p; size = sz } ]))
-          none)
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-build_param ops idx _ (out_fixed bytes nullable) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦
-      cond (eqb p.address 0) (cond nullable (some ([ 0 ], [], [])) none)
-        (some ([ p.address ], [], [ record { start = p; size = bytes } ]))
-  | _ ↦ none
-]
-build_param ops idx _ (inout_fixed bytes nullable) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ cond (eqb p.address 0) (cond nullable (some ([ 0 ], [], [])) none) (
-      some ([ p.address ], [ record { start = p; size = bytes } ],
-        [ record { start = p; size = bytes } ]))
-  | _ ↦ none
-]
-build_param ops idx _ (in_iov cnt_idx) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops cnt_idx) [
-    | some cnt ↦
-        cond (leb cnt 1024) (some ([ p.address ], [ record { start = p; size = cnt * 16 } ], []))
-          none
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-build_param ops idx _ (out_iov cnt_idx) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops cnt_idx) [
-    | some cnt ↦
-        cond (leb cnt 1024) (some ([ p.address ], [ record { start = p; size = cnt * 16 } ], []))
-          none
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-build_param ops idx _ (pollfds cnt_idx) = elim (get_elem? ops idx) [
-  | some (ptr p) ↦ elim (arg_nat_at ops cnt_idx) [
-    | some cnt ↦
-        cond (leb cnt 1024)
-          (let buf : Buffer = record { start = p; size = cnt * 8 } in
-            some ([ p.address ], [ buf ], [ buf ]))
-          none
-    | none ↦ none
-  ]
-  | _ ↦ none
-]
-
-abbrev pub is_path : ParamKind → Bool
-is_path path = true
-is_path _ = false
-
-abbrev pub collect_params : List Value → (idx size_idx : ℕ) → List ParamKind → Option Footprint
-collect_params ops _ size_idx [] =
-    only_if (eqb (length ops) size_idx) (record { arguments = []; sent = []; filled = [] })
-collect_params ops idx size_idx (p ∷ rest) = elim (build_param ops idx size_idx p) [
-  | none ↦ none
-  | some (args0, sent0, fill0) ↦
-      let next = cond (is_path p) (size_idx + 1) size_idx in
-      elim (collect_params ops (idx + 1) next rest) [
-        | none ↦ none
-        | some fp ↦ some (record {
-          arguments = args0 ++ fp.arguments;
-          sent = sent0 ++ fp.sent;
-          filled = fill0 ++ fp.filled;
-        })
-      ]
-]
-
--- Darwin reads a path up to its first zero.
-abbrev pub ends_at_first_zero : (bytes : List ℕ) → Bool
-ends_at_first_zero [] = false
-ends_at_first_zero (first ∷ rest) =
-    cond (eqb first 0) (eqb (length rest) 0) (ends_at_first_zero rest)
-
-abbrev pub sends : ParamKind → Bool
-sends ParamKind.narrow = false
-sends ParamKind.wide = false
-sends (out_buf _ _) = false
-sends (out_fixed _ _) = false
-sends _ = true
-
--- Nothing that this checks may follow a sent buffer that can be null.
-abbrev pub has_paths : List ParamKind → (sent : List (List ℕ)) → Bool
-has_paths [] _ = true
-has_paths (path ∷ kinds) sent =
-    ends_at_first_zero (get_or sent 0 []) && has_paths kinds (drop 1 sent)
-has_paths (kind ∷ kinds) sent = has_paths kinds (cond (sends kind) (drop 1 sent) sent)
+is_valid_result kind (pos n) = is_success kind n
+is_valid_result _ (negsuc n) = ltb n 4095
 
 abbrev pub to_system_call : DarwinRow → SystemCall
-to_system_call r = record {
-  header = λ _. empty_buffer;
-  list = λ _ _. empty_buffer;
-  footprint = λ _ _ ops. collect_params ops 0 (length r.params) r.params;
-  accepts = has_paths r.params;
+to_system_call r = record (call_by_kinds (λ _. true) (is_success r.result) false r.params) {
   exits = r.exits;
-  allows = λ _ ex.
-      is_valid_result r.result ex.result
-      && (is_errno ex.result && eqb (length ex.received) 0
-          || not (is_errno ex.result)
-            && all (λ (l : List ℕ). leb (length l) max_iosize) ex.received);
-  can_answer = λ _ _. (negsuc 0, refl, go_ans r.result);
 }
-  where
-    go_ans : (k : ResultKind) → (is_valid_result k (negsuc 0) && true) ≡ true
-    go_ans exit_r = refl
-    go_ans zero_r = refl
-    go_ans small_r = refl
-    go_ans wide_r = refl
-    go_ans pointer_r = refl
 
 abbrev pub darwin_row : String → Option DarwinRow
 darwin_row name = find (λ (r : DarwinRow). same_name r.name name) darwin_rows
 
 abbrev pub darwin_calls : String → Option SystemCall
-darwin_calls name = elim (darwin_row name) [ some r ↦ some (to_system_call r) | none ↦ none ]
+darwin_calls name = bind (darwin_row name) λ row. some (to_system_call row)
+
+pub darwin_ignores_refusals :
+    (name : String) (row : SystemCall) (trace : List Event) (it : Exchange)
+    → darwin_calls name ≡ some row
+    → row.allows trace it ≡ row.allows (calls_in trace) it
+darwin_ignores_refusals name row trace it is_row =
+    let (own, _, same) = bind_found (darwin_row name) _ is_row in
+    subst (λ (call : SystemCall). call.allows trace it ≡ call.allows (calls_in trace) it)
+      (some-injective _ _ same) refl

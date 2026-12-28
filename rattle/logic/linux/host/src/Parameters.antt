@@ -4,11 +4,10 @@
 -- A row's kinds, as a signature's parameters.
 
 from Prim.Native.Nat use suc, ℕ
-from RattleCallTable.Linux.External.Signature use Extent
-from RattleLanguage.Options use any, bind
-from RattleLinux.Translation use
-    Form, Kind, any_bytes, in_room, input, narrow, output, path, poll_entries, size_of,
+from RattleDenotation.Operands use
+    Extent, Form, Kind, any_bytes, in_room, input, narrow, output, path, poll_entries, size_of,
     size_of_room, unknown, updated
+from RattleLanguage.Options use any, bind
 from RattleSpecs.SystemCalls use
     Parameter, Size, fills_bytes, fills_items, fills_queued, fills_struct, fixed_size, next_u32,
     next_usize, previous_u32, sends_bytes, sends_items, sends_queued, sends_string, starts_as,

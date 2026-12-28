@@ -28,7 +28,6 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use AreLow, targets_in
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Unseen use
     follows_no_file, with_attrs, with_promises, with_rule, wp_is_sturdy
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use offset_address, same_length, take_all
-from Rattle.linux.specs.Lemmas.Operands use Room, span
 from Rattle.linux.specs.Lemmas.Services use register
 from Rattle.linux.specs.Observe use
     is_ordinary_arg, is_ordinary_request, name_of, numbers, sizes_stack
@@ -44,6 +43,7 @@ use RattleThreads.Machine as Middle
 from RattleThreads.Machine use
     IsAnswer, Phase, Task, answered, by_kernel, copying, entered, has_told, in_kernel, long_at,
     tells_size, with_task
+from RattleThreads.Operands use Room, span
 from RattleThreads.Runs use is_being_filled, stays, then_steps
 from RattleX86Words.Proofs.Words use toNat-lane
 use X86.Base.Bits

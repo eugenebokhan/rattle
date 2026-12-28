@@ -32,28 +32,29 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Reply use
     reply_fits, reply_is_bounded
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use
     AreInside, AreLow, are_intact, is_killed, pins_all, stores_all, targets_in
-from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use is_allowed, length_of_bytes_in, truncated
-from Rattle.linux.specs.Lemmas.Operands use
-    Operand, a_path, arguments_of, filling, is_lendable, kind_in, narrow, operands_from, resolved,
-    rooms_of, sending, sent_by, span, transfer_with, updating, wide
+from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use is_allowed, truncated
 from Rattle.linux.specs.Observe use
     arguments_in, as_number, is_ordinary_arg, numbers, received_in, request_named,
     request_with_list, sent_in, sizes_stack, takes_list
 from Rattle.x86_processor.specs.Instruction use Registers
 use RattleCallTable.Linux.External.Signature as Listed
+from RattleDenotation.Operands use Extent, Kind, allows_counts, has_forms, may_be_null, size_of
 from RattleDenotation.Platform use Exchange, SystemCall, SystemRequest
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all, any, is_some
 from RattleLemmas.Proofs.Tests use and_of_both
 from RattleLinux.Proofs use Row, call_of, kinds_of, room_in
 from RattleLinux.SystemCalls use call_name, kinds_named, linux_calls
-from RattleLinux.Translation use
-    Kind, allows_counts, allows_success, has_forms, is_unbounded, limit_of, may_be_null, size_of
+from RattleLinux.Translation use allows_success, is_unbounded, limit_of
 from RattleLinuxDescriptors.Table use argument
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Holds
 from RattleThreads.Kernel use Transfer, bytes_in, request_for, sent_from, transfers
 from RattleThreads.Machine use entered
+from RattleThreads.Operands use
+    Operand, a_path, arguments_of, filling, is_lendable, kind_in, narrow, operands_from, resolved,
+    rooms_of, sending, sent_by, span, transfer_with, updating, wide
+from RattleThreads.Proofs.Operands use length_of_bytes_in
 from X86.Base.Bits use Byte, toNat
 from X86.Proofs.Basics use by_option
 use X86.Std.List
@@ -83,8 +84,8 @@ from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 -- The count of each buffer that bounds the result.
 abbrev pub limits_of : List (Operand U64) → List ℕ
 limits_of [] = []
-limits_of (sending _ (Listed.Extent.items _ _) true count ∷ rest) = count ∷ limits_of rest
-limits_of (filling _ (Listed.Extent.items _ _) true count ∷ rest) = count ∷ limits_of rest
+limits_of (sending _ (Extent.items _ _) true count ∷ rest) = count ∷ limits_of rest
+limits_of (filling _ (Extent.items _ _) true count ∷ rest) = count ∷ limits_of rest
 limits_of (_ ∷ rest) = limits_of rest
 
 -- MIR's table takes each of these to be the size of the first buffer that is sent.
@@ -207,9 +208,9 @@ mod _ {old : ℕ → ℕ} where
   has_limits _ no_operands _ = refl
   has_limits test (next_operand (as_wide _ _) rest) holds =
       grind_qf only (holds, has_limits test rest)
-  has_limits test (next_operand (as_input _ (Listed.Extent.items _ _) true _ _ _) rest) holds =
+  has_limits test (next_operand (as_input _ (Extent.items _ _) true _ _ _) rest) holds =
       grind_qf only (holds, has_limits test rest)
-  has_limits test (next_operand (as_output _ (Listed.Extent.items _ _) true _ _) rest) holds =
+  has_limits test (next_operand (as_output _ (Extent.items _ _) true _ _) rest) holds =
       grind_qf only (holds, has_limits test rest)
   has_limits test (next_operand _ rest) holds = grind_qf only (holds, has_limits test rest)
 
@@ -293,12 +294,12 @@ limits_are_small _ [] _ _ _ _ never = absurd (false≢true (sym never))
 limits_are_small result (a_path start size ∷ rest) have_bytes sent filled holds has_one =
     limits_are_small result rest (grind_qf only have_bytes)
       (first_is_small (range (toNat start) size) (sent_by toNat rest) sent).1 filled holds has_one
-limits_are_small _ (sending start (Listed.Extent.items _ size) true count ∷ rest) have_bytes sent _
-      holds _ =
+limits_are_small _ (sending start (Extent.items _ size) true count ∷ rest) have_bytes sent _ holds
+      _ =
     grind_qf only (holds, have_bytes, few_items count size,
       (first_is_small (range (toNat start) (count * size)) (sent_by toNat rest) sent).0)
-limits_are_small _ (filling start (Listed.Extent.items _ size) true count ∷ rest) have_bytes _
-      filled holds _ =
+limits_are_small _ (filling start (Extent.items _ size) true count ∷ rest) have_bytes _ filled holds
+      _ =
     grind_qf only (holds, have_bytes, few_items count size,
       (first_is_small (range (toNat start) (count * size)) (map (span toNat) (rooms_of toNat rest))
         filled).0)
@@ -338,10 +339,10 @@ counts_are_allowed : (call : Exchange) (result : ℕ) (operands : List (Operand 
       × (List.all (limits_of operands) (λ most. leb result most) ≡ true)
     → allows_counts call result (map kind_in operands) ≡ true
 counts_are_allowed _ _ [] _ = refl
-counts_are_allowed call result (sending _ (Listed.Extent.items _ size) true count ∷ rest) holds =
+counts_are_allowed call result (sending _ (Extent.items _ size) true count ∷ rest) holds =
     grind_qf only
       (holds, mul-le-mul_right {m = result} {n = count} size, counts_are_allowed call result rest)
-counts_are_allowed call result (filling _ (Listed.Extent.items _ size) true count ∷ rest) holds =
+counts_are_allowed call result (filling _ (Extent.items _ size) true count ∷ rest) holds =
     grind_qf only (holds, mul-le-mul_right {m = result} {n = count} size,
       counts_are_allowed (record call { received = drop 1 call.received }) result rest)
 counts_are_allowed call result (_ ∷ rest) holds = grind_qf only (holds,

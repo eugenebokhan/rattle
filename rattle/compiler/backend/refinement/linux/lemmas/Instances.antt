@@ -13,6 +13,7 @@ from Rattle.linux.specs.Subset use KeepsToSubset
 use RattleBehavior.Behavior as Given
 from RattleBehavior.Behavior use Behavior, HangingCalls, Snapshot
 from RattleBehavior.Proofs.Locals use HasNoMoreLocals
+from RattleDenotation.Operands use Kind
 from RattleDenotation.Operations use Builtin, system_call
 from RattleInstances.Behavior use Allows, IsSafe, MayReach, Source
 from RattleInstances.Declaring use plain_source
@@ -20,7 +21,6 @@ use RattleInstances.Proofs.FromMir
 from RattleInstances.Proofs.ToMir use allows, may_reach, was_safe
 from RattleLanguage.Value use Value
 from RattleLinux.SystemCalls use kinds_named
-from RattleLinux.Translation use Kind
 from RattleThreads.Proofs.Endless.Extend use goes_on
 from X86User.Abi.Elf use File
 from X86User.Abi.Sysno use

@@ -12,46 +12,35 @@ from RattleArm64.Syntax use Instr, brk, trap, udf
 from RattleArm64.Words use trunc
 from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDarwin.Rows use DarwinRow
-from RattleDarwin.SystemCalls use is_valid_result, to_system_call
+from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use
-    LibSysSym, TrampolineTable, prot_rw, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
+    LibSysSym, TrampolineTable, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
     sym_pthread, thread_self
 from RattleDarwinProcess.LibSystem use
-    accepts_thread, footprint_at, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
+    accepts_thread, asked_by, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
     result_value, returned_bits, thread_value, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use darwin_page_size
-from RattleDarwinProcess.Process use ThreadEnv, rights_of_perms
-from RattleDenotation.Platform use Buffer
+from RattleDarwinProcess.Process use ThreadEnv
 from RattleFunction.Processor use Image
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleThreads.Kernel use
-    Kernel, Service, Transfer, claims_stack, ends_process, finds_transfer, maps, sent_from, sets_up,
-    unmaps, waits, wakes, yields
+    Kernel, Service, Transfer, claims_stack, ends_process, finds_transfer, maps, sets_up, unmaps,
+    waits, wakes, yields
 from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use cond, not, true, ◌&&◌
-from std.List use [], map, ◌++◌, ◌∷◌
+from std.List use [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
--- The caller's stack holds a variadic argument, so the call reads that along with its buffers.
+-- The stack holds a variadic argument, so the call reads that along with its buffers.
 abbrev pub transfer_at : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer
-transfer_at row r bytes = do
-  footprint ← footprint_at row r (rights_of_perms λ _. prot_rw) bytes
-  let ranges = map λ (it : Buffer). range it.start.address it.size
-  let passed = cond row.last_is_variadic [ range r.sp 8 ] []
-  let it : Transfer = record {
-    name = row.name;
-    arguments = footprint.arguments;
-    sent = ranges footprint.sent;
-    unshown = 0;
-    filled = ranges footprint.filled;
-    lent = none;
-  }
-  only_if ((to_system_call row).accepts (sent_from bytes it))
-      (record it { sent = passed ++ it.sent; unshown = length passed })
+transfer_at row r bytes =
+    let passed = cond row.last_is_variadic [ range r.sp 8 ] [] in
+    bind (asked_by row r bytes)
+      λ it. some (record it { sent = passed ++ it.sent; unshown = length passed })
 
 -- The entry code asks for its own stack before anything else. The first of its questions stands for
 -- the claim of that stack, and the second for the settings that Linux needs and Darwin does not.

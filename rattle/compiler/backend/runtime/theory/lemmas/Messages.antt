@@ -9,12 +9,12 @@ from Rattle.linux.specs.Lemmas.Listed use
     half_from, has_known_flags, if_asked, is_valid_header, is_valid_list, list_service,
     may_be_listed, message_extras, spread_words, transfer_over, word_from
 from Rattle.runtime_theory.specs.Lemmas.Simple use cleared
-from Rattle.runtime_theory.specs.Lemmas.SystemCalls use
-    AreHeld, HoldsFirst, IsHeldAs, are_passed, by_bool, is_a_transfer, one_more_shared
+from Rattle.runtime_theory.specs.Lemmas.SystemCalls use AreHeld, is_a_transfer
 from Rattle.runtime_theory.specs.Lemmas.Vectored use
     LiesAt, are_listed, bind_found, either_shared, has_number, is_public, is_shared, list_is_named,
     list_is_shared, same_sizes, same_test
 from Rattle.runtime_theory.specs.Linux use Means, to_use_list
+from RattleDenotation.Operands use no_load
 from RattleDenotation.Platform use Buffer, Footprint
 from RattleFunction.Agreement use Encodes
 from RattleFunction.Operations use IsShared
@@ -31,11 +31,11 @@ from RattleLinux.Proofs use
     Indirect, Row, attribute_row, by_attribute, by_header, by_list, indirect_call, indirect_calls,
     indirect_row, kinds_of, message_flags, message_row
 from RattleLinux.Row use narrow_bits
-from RattleLinux.Translation use no_load
 from RattleLinux.Vectored use
     at_cursor, at_offset, buffers_in, list_at, list_footprint, may_list, pointer_in, with_flags
 from RattleMemory.Memory use Memory
 from RattleThreads.Kernel use Service, finds_transfer, sent_from
+from RattleThreads.Proofs.Operands use HoldsFirst, IsHeldAs, are_passed, by_bool, one_more_shared
 from RattleThreads.Proofs.Protocol use ranges_of
 from RattleThreads.Stubs use AllShared, IsStored, loads_of, transfer_of, with_loads
 from X86.Init use ◌∈◌

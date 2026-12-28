@@ -2,6 +2,7 @@
 
 from Prim.Native.String use String
 from RattleCallTable.Linux.External.Signature use Result
+from RattleDenotation.Operands use Kind
 from RattleDenotation.Platform use Event, Exchange, Footprint, SystemCall
 from RattleGuarantees.Calls use is_named
 from RattleGuarantees.Crates use CrateCode, link
@@ -14,7 +15,7 @@ from RattleLinux.Proofs use
     Indirect, Row, as_computed, by_list, call_of, computed, indirect_call, indirect_calls,
     indirect_row, last_calls, rows
 from RattleLinux.SystemCalls use exit_group, linux_calls, report, same_name
-from RattleLinux.Translation use Kind, call_with
+from RattleLinux.Translation use call_with
 from RattleReordering.Early use CanReorder, MayBeEarly
 from RattleReordering.Proofs.Claims use named
 from native.Bool use eqb

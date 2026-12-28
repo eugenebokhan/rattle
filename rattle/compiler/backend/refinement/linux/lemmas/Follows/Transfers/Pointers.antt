@@ -13,16 +13,16 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Gather use
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Perform use is_usable, is_usable_or_empty
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Phases use Caller, filled_is_written, task_in
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use or_false
-from Rattle.linux.specs.Lemmas.Operands use
-    Operand, a_path, filling, is_absent, is_lendable, narrow, operand_at, operands_from, resolved,
-    rooms_of, sending, sent_by, span, updating, wide, word_of
 use RattleCallTable.Linux.External.Signature as Listed
+from RattleDenotation.Operands use any_bytes, size_of, size_of_room
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use all
 from RattleLemmas.Proofs.Tests use both_false
-from RattleLinux.Translation use any_bytes, size_of, size_of_room
 from RattleLists.Cases use both_true, both_true as and_right, by_test
 from RattleThreads.Machine use entered
+from RattleThreads.Operands use
+    Operand, a_path, filling, is_absent, is_lendable, narrow, operand_at, operands_from, resolved,
+    rooms_of, sending, sent_by, span, updating, wide, word_of
 from X86.Base.Bits use toNat
 from X86.Init use eqBits
 from X86.State.Translation use AccessKind

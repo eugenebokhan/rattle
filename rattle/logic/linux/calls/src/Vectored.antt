@@ -6,13 +6,13 @@
 -- descriptor, the length, the options and then each buffer's size.
 
 from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleDenotation.Operands use no_load
 from RattleDenotation.Platform use Buffer, Footprint, SystemCall
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use Bytes, from_offset, read_digits, read_provenance
 from RattleLanguage.Options use all, only_if, ◌>>=◌
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Value use Pointer, Value, int, ptr
-from RattleLinux.Translation use no_load
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌

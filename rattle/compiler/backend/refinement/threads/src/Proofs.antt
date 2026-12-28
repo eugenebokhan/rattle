@@ -4,6 +4,7 @@
 -- The proof.
 
 pub mod Foresight
+pub mod Operands
 pub mod Past
 pub mod Forward
 pub mod MainStack

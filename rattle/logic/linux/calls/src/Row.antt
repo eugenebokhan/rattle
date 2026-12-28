@@ -7,9 +7,10 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌^◌
 from Prim.Native.String use String
 from RattleCallTable.Abi.Sysno use Sysno, number
 from RattleCallTable.Linux.External.Signature use Param, Result
+from RattleDenotation.Operands use Kind, room_size
 from RattleLinux.Calls use Entry, allowed, command_index
 from RattleLinux.SystemCalls use command_of, params_of, row_of, with_size
-from RattleLinux.Translation use Kind, kind_of, limit_of, room_size
+from RattleLinux.Translation use kind_of, limit_of
 from native.Bool use eqb
 from std.Bool use cond
 from std.List use List, [], map, ◌∷◌

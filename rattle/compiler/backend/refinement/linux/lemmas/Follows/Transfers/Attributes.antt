@@ -28,8 +28,7 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use truncated
 from Rattle.linux.specs.Lemmas.Listed use
     after_header, attribute_at, find_attribute, find_spread, if_asked, spread_words, word_from
 from Rattle.linux.specs.Lemmas.Operands use
-    Operand, as_passed, find_transfer, has_its_forms, if_valid, is_lendable, itself, may_ask,
-    operands_from, operands_of, resolved, transfer_with, wide
+    as_passed, find_transfer, has_its_forms, if_valid, may_ask, operands_of
 from Rattle.linux.specs.Observe use numbers
 from Rattle.x86_processor.specs.Instruction use Registers
 from RattleLanguage.Bytes use range
@@ -41,6 +40,8 @@ from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use no_patch, seen_by
 from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, sent_from, transfers
 from RattleThreads.Machine use by_kernel, entered, gathers, holding, in_kernel
+from RattleThreads.Operands use
+    Operand, is_lendable, itself, operands_from, resolved, transfer_with, wide
 from RattleThreads.Runs use stays, then_steps
 from RattleX86Words.Proofs.Words use toNat-shr, word_arithmetic
 from X86.Base.Bits use Byte, ofNat, toNat

@@ -5,4 +5,3 @@
 
 pub mod Rows
 pub mod SystemCalls
-pub mod Proofs

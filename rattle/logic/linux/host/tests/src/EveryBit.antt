@@ -2,12 +2,13 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌^◌
 from RattleCallTable.Abi.Sysno use Sysno
-from RattleCallTable.Linux.External.Signature use Extent, Result
+from RattleCallTable.Linux.External.Signature use Result
+from RattleDenotation.Operands use
+    Extent, has_form, is_path, keeps_apart, poll_entries, size_of_room, updated
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use repeat
 from RattleLinux.SystemCalls use is_plain_socket, may_block, may_pass, may_start
-from RattleLinux.Translation use
-    allows_success, has_form, is_path, keeps_apart, poll_entries, size_of_room, updated
+from RattleLinux.Translation use allows_success
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Path use refl, ◌≡◌

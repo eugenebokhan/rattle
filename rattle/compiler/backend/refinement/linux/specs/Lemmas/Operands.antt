@@ -3,14 +3,13 @@
 
 -- What a system call's registers stand for, by its row in the table.
 
-from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌<◌, ◌^◌
 from Prim.Native.String use String
 from Rattle.linux.specs.Executable use are_clear
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use of_member
 from RattleCallTable.Abi.Sysno use Sysno
-from RattleCallTable.Linux.External.Signature use Extent
+from RattleDenotation.Operands use has_forms, keeps_apart
 from RattleDenotation.Platform use SystemCall
-from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all, bind, find, only_if
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLanguage.Value use Pointer, Value, ptr
@@ -21,13 +20,13 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use
     address_at, command_of, exit_group, has_command, has_no_address, is_joined, lacks_address,
     linux_calls, may_start, may_take, name_for, padded, passes_test, report, same_name, starts_with
-from RattleLinux.Translation use
-    Form, Kind, any_bytes, ends_at_first_zero, has_forms, keeps_apart, may_be_null, may_lend,
-    size_of
 from RattleLists.Cases use both_true, both_true as and_right, by_test as by_bool
-from RattleThreads.Kernel use Service, Transfer, bytes_in, finds_transfer, sent_from
+from RattleThreads.Kernel use Service, Transfer, finds_transfer, sent_from
+from RattleThreads.Operands use
+    Operand, arguments_of, is_absent, is_lendable, itself, passed_operands, resolved,
+    resolved_operands, rooms_of, span, transfer_with, valid_transfer, wide, word_of
 from X86.Std.List use ◌∈◌
-from native.Bool use eqb, ltb
+from native.Bool use eqb
 use native.List as Lists
 from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -36,181 +35,35 @@ from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, refl, sym, transport, ◌∙◌, ◌≡◌
 from text.TextEquality use path_by_compare
 
-pub data Operand (Word : Type 0) : Type 0 where
-  narrow wide : Word → Operand Word
-  a_path : (start : Word) (size : ℕ) → Operand Word
-  sending filling : (start : Word) → Extent → (is_counted : Bool) (count : ℕ) → Operand Word
-  updating : (start : Word) → Extent → Form → (count : ℕ) → Operand Word
+mod _ {Word : Type 0} (number : Word → ℕ) where
+  -- This computes, for each way that the pointers can be null.
+  abbrev pub by_nulls : {A : Type 0} → (List (Operand Word) → A) → List (Operand Word) → A
+  by_nulls f [] = f []
+  by_nulls {A} f (first ∷ rest) = elim (is_absent number first) as (λ _. A) [
+    | true ↦ by_nulls (λ later. f (wide (word_of first) ∷ later)) rest
+    | false ↦ by_nulls (λ later. f (first ∷ later)) rest
+  ]
 
--- A buffer that the call may fill.
-pub record Room (Word : Type 0) : Type 0 where
-  pub start : Word
-  pub size : ℕ
-  -- How much the call fills if it gives this result.
-  pub least : (result : ℕ) → ℕ
+  pub as_resolved : {A : Type 0} (f : List (Operand Word) → A) (operands : List (Operand Word))
+      → by_nulls f operands ≡ f (map (resolved number) operands)
+  as_resolved _ [] = refl
+  as_resolved f (first ∷ rest) =
+      by_bool (is_absent number first)
+        (λ is_so. rw is_so (as_resolved (λ later. f (wide (word_of first) ∷ later)) rest))
+        λ is_not. rw is_not (as_resolved (λ later. f (first ∷ later)) rest)
 
--- Only the low half of a narrow argument counts.
-abbrev pub counts_by : List Kind → (low whole : ℕ → ℕ) (index : ℕ) → ℕ
-counts_by kinds low whole i = elim (get_or kinds i Kind.unknown) [
-  | Kind.narrow ↦ low i
-  | _ ↦ whole i
-]
+  abbrev pub if_valid : Row → (bytes : ℕ → ℕ) → List (Operand Word) → Option Transfer
+  if_valid row = valid_transfer number (call_of row).accepts row.name
 
-abbrev pub counts_in : List Kind → (word : ℕ → ℕ) (index : ℕ) → ℕ
-counts_in kinds word = counts_by kinds (λ i. word i % 2 ^ 32) word
+  mod _ (row : Row) (word : ℕ → Word) where
+    abbrev pub as_passed : (bytes : ℕ → ℕ) → List (Operand Word)
+    as_passed = passed_operands number (kinds_of row) word
 
-abbrev pub count_for : (counts : ℕ → ℕ) → Extent → ℕ
-count_for counts extent = elim extent [ Extent.items index _ ↦ counts index | _ ↦ 0 ]
+    abbrev pub operands_of : (bytes : ℕ → ℕ) → List (Operand Word)
+    operands_of = resolved_operands number (kinds_of row) word
 
--- Up to and with the first zero, if that is among the next `left` bytes.
-unfoldable pub path_size : (bytes : ℕ → ℕ) (left start : ℕ) → ℕ
-path_size _ zero _ = 0
-path_size bytes (suc left) start =
-    cond (eqb (bytes start) 0) 1 (suc (path_size bytes left (suc start)))
-
-pub path_has_bytes : (bytes : ℕ → ℕ) (start size : ℕ)
-    → ends_at_first_zero (bytes_in bytes start size) ≡ true
-    → ltb 0 size ≡ true
-path_has_bytes _ _ zero never = never
-path_has_bytes _ _ (suc _) _ = grind_qf
-
-mod _ {Word : Type 0} where
-  abbrev pub kind_in : Operand Word → Kind
-  kind_in (narrow _) = Kind.narrow
-  kind_in (wide _) = Kind.wide
-  kind_in (a_path _ _) = Kind.path
-  kind_in (sending _ extent is_counted _) = Kind.input extent is_counted
-  kind_in (filling _ extent is_counted _) = Kind.output extent is_counted
-  kind_in (updating _ extent form _) = Kind.updated extent form
-
-  abbrev pub word_of : Operand Word → Word
-  word_of (narrow word) = word
-  word_of (wide word) = word
-  word_of (a_path start _) = start
-  word_of (sending start _ _ _) = start
-  word_of (filling start _ _ _) = start
-  word_of (updating start _ _ _) = start
-
-  abbrev pub room_for : (start : Word) → Extent → (is_counted : Bool) (count : ℕ) → Room Word
-  room_for start extent is_counted count = record {
-    start = start;
-    size = size_of extent count;
-    least = λ result. cond is_counted (min (size_of extent result) (size_of extent count)) 0;
-  }
-
-  mod _ (number : Word → ℕ) where
-    mod _ (word : ℕ → Word) (bytes counts : ℕ → ℕ) where
-      abbrev pub operand_at : (index : ℕ) → Kind → Operand Word
-      operand_at i Kind.narrow = narrow (word i)
-      operand_at i Kind.path = a_path (word i) (path_size bytes 4096 (number (word i)))
-      operand_at i (Kind.input extent is_counted) =
-          sending (word i) extent is_counted (count_for counts extent)
-      operand_at i (Kind.output extent is_counted) =
-          filling (word i) extent is_counted (count_for counts extent)
-      operand_at i (Kind.updated extent form) =
-          updating (word i) extent form (count_for counts extent)
-      operand_at i _ = wide (word i)
-
-      abbrev pub operands_from : (index : ℕ) → List Kind → List (Operand Word)
-      operands_from _ [] = []
-      operands_from i (first ∷ rest) = operand_at i first ∷ operands_from (suc i) rest
-
-    abbrev pub is_absent : Operand Word → Bool
-    is_absent (sending start _ false _) = eqb (number start) 0
-    is_absent (filling start _ false _) = eqb (number start) 0
-    is_absent (updating start _ any_bytes _) = eqb (number start) 0
-    is_absent _ = false
-
-    -- A null pointer is only a number.
-    abbrev pub resolved : Operand Word → Operand Word
-    resolved it = cond (is_absent it) (wide (word_of it)) it
-
-    -- This computes, for each way that the pointers can be null.
-    abbrev pub by_nulls : {A : Type 0} → (List (Operand Word) → A) → List (Operand Word) → A
-    by_nulls f [] = f []
-    by_nulls {A} f (first ∷ rest) = elim (is_absent first) as (λ _. A) [
-      | true ↦ by_nulls (λ later. f (wide (word_of first) ∷ later)) rest
-      | false ↦ by_nulls (λ later. f (first ∷ later)) rest
-    ]
-
-    pub as_resolved : {A : Type 0} (f : List (Operand Word) → A) (operands : List (Operand Word))
-        → by_nulls f operands ≡ f (map resolved operands)
-    as_resolved _ [] = refl
-    as_resolved f (first ∷ rest) =
-        by_bool (is_absent first)
-          (λ is_so. rw is_so (as_resolved (λ later. f (wide (word_of first) ∷ later)) rest))
-          λ is_not. rw is_not (as_resolved (λ later. f (first ∷ later)) rest)
-
-    abbrev pub arguments_of : List (Operand Word) → List ℕ
-    arguments_of [] = []
-    arguments_of (narrow word ∷ rest) = number word % 2 ^ 32 ∷ arguments_of rest
-    arguments_of (wide word ∷ rest) = number word ∷ arguments_of rest
-    arguments_of (sending _ _ is_counted _ ∷ rest) =
-        cond is_counted (arguments_of rest) (1 ∷ arguments_of rest)
-    arguments_of (filling _ _ is_counted _ ∷ rest) =
-        cond is_counted (arguments_of rest) (1 ∷ arguments_of rest)
-    arguments_of (updating _ extent form _ ∷ rest) =
-        cond (may_be_null (Kind.updated extent form)) (1 ∷ arguments_of rest) (arguments_of rest)
-    arguments_of (_ ∷ rest) = arguments_of rest
-
-    abbrev pub sent_by : List (Operand Word) → List Range
-    sent_by [] = []
-    sent_by (a_path start size ∷ rest) = range (number start) size ∷ sent_by rest
-    sent_by (sending start extent _ count ∷ rest) =
-        range (number start) (size_of extent count) ∷ sent_by rest
-    sent_by (updating start extent _ count ∷ rest) =
-        range (number start) (size_of extent count) ∷ sent_by rest
-    sent_by (_ ∷ rest) = sent_by rest
-
-    abbrev pub rooms_of : List (Operand Word) → List (Room Word)
-    rooms_of [] = []
-    rooms_of (filling start extent is_counted count ∷ rest) =
-        room_for start extent is_counted count ∷ rooms_of rest
-    rooms_of (updating start extent _ count ∷ rest) =
-        room_for start extent false count ∷ rooms_of rest
-    rooms_of (_ ∷ rest) = rooms_of rest
-
-    abbrev pub span : Room Word → Range
-    span room = range (number room.start) room.size
-
-    abbrev pub is_lendable : Operand Word → Bool
-    is_lendable (a_path _ size) = ltb 0 size
-    is_lendable (sending start extent _ count) =
-        may_lend extent (number start) (size_of extent count)
-    is_lendable (filling start extent _ count) =
-        may_lend extent (number start) (size_of extent count)
-    is_lendable (updating start extent _ count) =
-        may_lend extent (number start) (size_of extent count)
-    is_lendable _ = true
-
-    abbrev pub transfer_with : String → List (Operand Word) → Transfer
-    transfer_with name operands = record {
-      name = name;
-      arguments = arguments_of operands;
-      sent = sent_by operands;
-      unshown = 0;
-      filled = map span (rooms_of operands);
-      lent = none;
-    }
-
-    abbrev pub if_valid : Row → (bytes : ℕ → ℕ) → List (Operand Word) → Option Transfer
-    if_valid row bytes operands =
-        let it = transfer_with row.name operands in
-        only_if (all is_lendable operands && (call_of row).accepts (sent_from bytes it)) it
-
-    mod _ (row : Row) (word : ℕ → Word) (bytes : ℕ → ℕ) where
-      abbrev pub as_passed : List (Operand Word)
-      as_passed =
-          operands_from word bytes (counts_in (kinds_of row) λ i. number (word i)) 0 (kinds_of row)
-
-      abbrev pub operands_of : List (Operand Word)
-      operands_of = map resolved as_passed
-
-      abbrev pub find_transfer : Option Transfer
-      find_transfer = if_valid row bytes operands_of
-
-abbrev pub itself : ℕ → ℕ
-itself n = n
+    abbrev pub find_transfer : (bytes : ℕ → ℕ) → Option Transfer
+    find_transfer bytes = if_valid row bytes (operands_of bytes)
 
 abbrev pub is_apart : Row → (word : ℕ → ℕ) → Bool
 is_apart row word =

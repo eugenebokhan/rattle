@@ -9,14 +9,15 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Gather use
     WereRead, as_output, as_polled, as_updated, next_operand, no_operands
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Grants use
     IsWhole, Suits, room_at, rooms_in, shown_by
-from Rattle.linux.specs.Lemmas.Operands use Operand, filling, rooms_of, updating
 from Rattle.linux.specs.Observe use numbers, received_for, received_in, takes_list
 use RattleCallTable.Linux.External.Signature as Listed
+from RattleDenotation.Operands use Extent
 from RattleDenotation.Platform use SystemRequest
 from RattleLinux.SystemCalls use kinds_named
 from RattleLinuxDescriptors.Table use
     argument, fills_two, is_among, may_remove, numbers_in, returns_one
 from RattleLists.Cases use both_true, both_true as and_right
+from RattleThreads.Operands use Operand, filling, rooms_of, updating
 from X86.Base.Bits use toNat
 use X86.Std.List
 from X86User.Linux.External.Marshal use Marshalled, OutBuffer-fits, Result-allows, argNat, totalSize
@@ -52,7 +53,7 @@ removed_at (FdUse.replaces _ _) = [ 0, 1 ]
 removed_at _ = []
 
 abbrev pub is_whole : (size : ℕ) → Option (Operand U64) → Bool
-is_whole size (some (filling _ (Listed.Extent.fixed own) true _)) = eqb own size
+is_whole size (some (filling _ (Extent.fixed own) true _)) = eqb own size
 is_whole _ (some (filling _ _ _ _)) = false
 is_whole _ (some (updating _ _ _ _)) = false
 is_whole _ _ = true
@@ -113,7 +114,7 @@ mod _ {memory : ℕ → ℕ} where
   was_whole no_operands _ zero _ = tt
   was_whole no_operands _ (suc _) _ = tt
   was_whole (next_operand _ rest) size (suc index) it = was_whole rest size index it
-  was_whole (next_operand (as_output _ (Listed.Extent.fixed _) true _ _) _) _ zero it =
+  was_whole (next_operand (as_output _ (Extent.fixed _) true _ _) _) _ zero it =
       λ _ _ passed fits. grind_qf only (it, passed, fits)
   was_whole (next_operand (as_output _ _ _ _ _) _) _ zero never = absurd (false≢true never)
   was_whole (next_operand (as_updated _ _ _ _ _ _ _ _) _) _ zero never = absurd (false≢true never)

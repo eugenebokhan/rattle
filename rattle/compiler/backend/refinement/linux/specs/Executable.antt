@@ -17,6 +17,7 @@ from RattleBehavior.Behavior use
     Allows, Explains, HangingCalls, IsSafe, MayReach, Snapshot, Source, StartsIn
 from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Locals use LocalsNeed
+from RattleDenotation.Operands use Kind
 from RattleDenotation.Operations use
     Builtin, call, on_world, plain, remap_pages, spawn, system_call, wait, wake
 from RattleDenotation.Program use Program
@@ -29,7 +30,6 @@ from RattleLanguage.Value use Value
 from RattleLinux.SystemCalls use
     has_report_form, is_plain_select, is_plain_socket, kinds_named, lacks_address, linux_calls,
     name_for, reads_own_limit
-from RattleLinux.Translation use Kind
 from RattleLinuxDescriptors.Table use IsRunFrom
 use RattleMachine.Fairness as Mir
 from X86.Base.Bits use toNat

@@ -8,13 +8,13 @@ from Prim.Native.String use String
 from RattleBehavior.Behavior use
     Ledger, Snapshot, Status, crashed, deadlocked, exited, overflowed, panicked, running
 from RattleBehavior.Budget use mapped_bytes, new_threads, unmappings
+from RattleDenotation.Operands use Kind, may_be_null, poll_entries
 from RattleDenotation.Platform use Event, Exchange, SystemRequest, replied, requested
 from RattleIntegers.Integer use pos
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use from_bits
 from RattleLinux.SystemCalls use call_name, has_report_form, kinds_named, same_name
-from RattleLinux.Translation use Kind, may_be_null, poll_entries
 from RattleLinux.Vectored use sizes_in
 from X86.Base.Bits use Byte, toBytes, toNat
 from X86.Init use eqBits, ◌==◌

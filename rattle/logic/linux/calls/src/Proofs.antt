@@ -12,6 +12,7 @@ use RattleCallTable.Linux.External.Rows
 use RattleCallTable.Linux.External.Signature
 from RattleCallTable.Linux.External.Signature use Param, Result
 use RattleCallTable.Std.BitVec
+from RattleDenotation.Operands use Kind
 from RattleDenotation.Platform use SystemCall
 from RattleLanguage.Options use bind, find
 from RattleLinux.Attributes use with_attribute
@@ -21,7 +22,7 @@ pub from RattleLinux.Rows use rows
 from RattleLinux.SystemCalls use
     Entry, allowed, by_row, exit_group, linux_calls, may_receive, may_send, meaning, report,
     room_of, same_name
-from RattleLinux.Translation use Kind, kind_of
+from RattleLinux.Translation use kind_of
 from RattleLinux.Vectored use Position, at_cursor, at_offset, vectored, with_flags
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌

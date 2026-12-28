@@ -5,13 +5,13 @@
 -- and flags. The header has a list of buffers and maybe an address, but no control data.
 
 from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Operands use no_load
 from RattleDenotation.Platform use Buffer, Footprint, SystemCall
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Bytes, from_offset, read_digits
 from RattleLanguage.Options use all, only_if, ◌>>=◌
 from RattleLanguage.Syntax use u32
 from RattleLanguage.Value use Pointer, Value, int, ptr
-from RattleLinux.Translation use no_load
 from RattleLinux.Vectored use at_cursor, list_at, list_footprint, may_list, pointer_in, vectored
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌

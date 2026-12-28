@@ -10,12 +10,12 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use
     AreInside, AreLow, all_scattered, targets_in
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use
     length_of_numbers, numbers_are_bytes, or_false, same_length, take_all
-from Rattle.linux.specs.Lemmas.Operands use Room, span
 from Rattle.linux.specs.Observe use numbers
 from RattleLanguage.Bytes use Range, in_range
 from RattleLanguage.Options use all
 from RattleLists.Cases use both_true, both_true as and_right
 from RattleThreads.Kernel use filled_with, fits_buffers
+from RattleThreads.Operands use Room, span
 from X86.Base.Bits use Byte, toNat
 use X86.Std.List
 from X86User.Linux.External.Marshal use

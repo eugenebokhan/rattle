@@ -8,7 +8,7 @@ from RattleDarwin.SystemCalls use darwin_calls
 from RattleDenotation.Platform use SystemCall, map_refused
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use bind, is_some
-from RattleLanguage.Syntax use u32, u64, u8
+from RattleLanguage.Syntax use i32, u32, u64, u8
 from RattleLanguage.Value use Pointer, Value, no_provenance, ptr, uninit
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
@@ -67,7 +67,7 @@ write_not_exit = refl
 pub getcwd_gives_no_null : elim (darwin_calls "getcwd") [
   | some c ↦
       c.allows [] (record {
-        request = record { name = "getcwd"; arguments = [ 4096, 16 ]; sent = [] };
+        request = record { name = "getcwd"; arguments = [ 1, 16 ]; sent = [] };
         received = [];
         result = pos 0;
       })
@@ -79,7 +79,7 @@ getcwd_gives_no_null = refl
 pub write_allows_eagain : elim (darwin_calls "write") [
   | some c ↦
       c.allows [ map_refused 16384 ] (record {
-        request = record { name = "write"; arguments = [ 1, 0x1000, 4 ]; sent = [] };
+        request = record { name = "write"; arguments = [ 1, 4 ]; sent = [ [ 1, 2, 3, 4 ] ] };
         received = [];
         result = negsuc 34;  -- -35 (EAGAIN on Darwin)
       })
@@ -91,7 +91,7 @@ write_allows_eagain = refl
 pub write_rejects_huge_errno : elim (darwin_calls "write") [
   | some c ↦
       c.allows [] (record {
-        request = record { name = "write"; arguments = [ 1, 0x1000, 4 ]; sent = [] };
+        request = record { name = "write"; arguments = [ 1, 4 ]; sent = [ [ 1, 2, 3, 4 ] ] };
         received = [];
         result = negsuc 5000;
       })
@@ -103,7 +103,7 @@ write_rejects_huge_errno = refl
 pub write_allows_ok : elim (darwin_calls "write") [
   | some c ↦
       c.allows [] (record {
-        request = record { name = "write"; arguments = [ 1, 0x1000, 4 ]; sent = [] };
+        request = record { name = "write"; arguments = [ 1, 4 ]; sent = [ [ 1, 2, 3, 4 ] ] };
         received = [];
         result = pos 4;
       })
@@ -116,12 +116,12 @@ pub write_ignores_refusal_witness : elim (darwin_calls "write") [
   | none ↦ ⊥
   | some c ↦
       c.allows [ map_refused 16384 ] (record {
-        request = record { name = "write"; arguments = [ 1, 0x1000, 4 ]; sent = [] };
+        request = record { name = "write"; arguments = [ 1, 4 ]; sent = [ [ 1, 2, 3, 4 ] ] };
         received = [];
         result = pos 4;
       })
       ≡ c.allows [] (record {
-        request = record { name = "write"; arguments = [ 1, 0x1000, 4 ]; sent = [] };
+        request = record { name = "write"; arguments = [ 1, 4 ]; sent = [ [ 1, 2, 3, 4 ] ] };
         received = [];
         result = pos 4;
       })
@@ -136,14 +136,14 @@ path_at = record { address = 4096; provenance = no_provenance }
 -- `open(path, flags, mode)`, then the path's size, which `open` doesn't take.
 abbrev open_operands : List Value
 open_operands =
-    [ ptr path_at, Value.int u64 (pos 0), Value.int u64 (pos 420), Value.int u64 (pos 6) ]
+    [ ptr path_at, Value.int u32 (pos 0), Value.int u32 (pos 420), Value.int u64 (pos 6) ]
 
 pub open_sends_its_path :
     bind
       (darwin_calls "open")
       (λ (call : SystemCall). call.footprint (λ _. uninit) (λ _. uninit) open_operands)
     ≡ some (record {
-      arguments = [ 4096, 0, 420 ];
+      arguments = [ 0, 420 ];
       sent = [ record { start = path_at; size = 6 } ];
       filled = [];
     })
@@ -171,6 +171,16 @@ pub refuses_operands_too_small :
             [ Value.int u32 (pos 1), Value.int u32 (pos 0), Value.int u32 (pos 0) ])
         ≡ none)
 refuses_operands_too_small = (refl, refl)
+
+-- As in the library, a C `int` is a `u32`. No other type of that size or more stands for one.
+pub refuses_other_types_for_an_int :
+    (bind (darwin_calls "close") (λ (call : SystemCall).
+        call.footprint (λ _. uninit) (λ _. uninit) [ Value.int i32 (pos 1) ])
+      ≡ none)
+    × (bind (darwin_calls "close") (λ (call : SystemCall).
+          call.footprint (λ _. uninit) (λ _. uninit) [ Value.int u64 (pos 1) ])
+        ≡ none)
+refuses_other_types_for_an_int = (refl, refl)
 
 pub open_accepts_a_path_ending_in_zero :
     elim (darwin_calls "open") [
