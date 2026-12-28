@@ -46,6 +46,7 @@ pub mod Callees
 pub mod Calling
 pub mod Resuming
 pub mod Routines
+pub mod Alone
 pub mod Atomics
 pub mod Returning
 pub mod Control

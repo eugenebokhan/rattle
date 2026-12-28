@@ -40,7 +40,7 @@ from RattleMiniArm64Proof.Placed use
 from RattleMiniArm64Proof.Services use
     Finished, Framed, Room, is_callers, push_runs, restores, slot_runs, stepped
 from RattleMiniArm64Proof.Step use
-    SameMeta, emit_runs, jump_if_runs, jump_runs, same_meta_trans, step_det
+    SameMeta, emit_runs, jump_if_runs, jump_runs, reaches_moves, same_meta_trans, step_det
 from RattleMiniProof.Machine.Placed use past, size_of-join
 from native.Bool use eqb
 from native.List use get_elem?
@@ -227,7 +227,7 @@ mod _ (link : Loaded) where
             let there = after_instruction (cpu link) setting mid into in
             let words = bound.words framed.words in
             let to_there = same_meta_trans to_mid (stepped link mid into) in
-            step_det call call from mid into call_at
+            step_det {Holds = Reaches _ _ _} call call from mid into call_at
               (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
               (grind_qf only (mid_pc, bound.there, low, words.0 16 omega,
                 link.launch.table.in_island symbol ok, link.launch.table.aligned_island))

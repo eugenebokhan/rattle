@@ -42,8 +42,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_emit_valid, size_of_join_mod4, size_of_mention, size_of_mov64_fixed,
     size_of_sub_imm_mod4, split_arm64, valid_code
 from RattleMiniArm64Proof.Step use
-    Runs, SameMeta, checked_opcode, emit_runs, mov64_fixed_runs, same_meta_trans, step_det,
-    sub_imm_runs
+    Runs, SameMeta, checked_opcode, emit_runs, mov64_fixed_runs, reaches_moves, same_meta_trans,
+    step_det, sub_imm_runs
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join
 from native.Bool use eqb, ltb
 from std.Bool use false, true, ◌&&◌
@@ -269,7 +269,7 @@ mod _ {image_base : ℕ} (host : Host image_base) where
           let after : Cpu Registers = record mid.cpu { registers.pc = address } in
           let ok : exec_instr (plain_rights cpu host.setting mid) branch mid.cpu ≡ some after =
             grind_qf only (ready.there, bounded) in
-          step_det branch branch _ mid after jump
+          step_det {Holds = Reaches _ _ _} branch branch _ mid after jump
             (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok pc_mid
             (next (after_instruction cpu host.setting mid after) meta.thread
               (linked target located))
@@ -326,8 +326,8 @@ mod _ {image_base : ℕ} (host : Host image_base) where
       let located : stop_pc ≡ image_base + bad = omega only (sz1, sz2, sz3, sz4) in
       let ends : past (stack_guard host.places plan offset) pc ≡ end_pc =
         past-join _ _ pc ∙ past-join _ _ _ ∙ past-join _ _ _ ∙ past-join _ _ _ ∙ past-join _ _ _ in
-      sub_imm_runs scratch0 r_sp need scratch1 pc cur omega omega omega omega (inl (grind_qf only))
-        p0 at_pc
+      sub_imm_runs {Holds = Reaches _ _ _} scratch0 r_sp need scratch1 pc cur omega omega omega
+        omega (inl (grind_qf only)) p0 at_pc
         λ now meta p (b, regs).
           let x = now.cpu.registers in
           let sp : x.sp ≡ entry.sp = grind_qf only (regs.sp, start) in
@@ -343,15 +343,15 @@ mod _ {image_base : ℕ} (host : Host image_base) where
           let st1 = after_instruction cpu host.setting now c1 in
           let ok1 : exec_instr (plain_rights cpu host.setting now) wrap now.cpu ≡ some c1 =
             grind_qf only (p, ends_low_arm64 p1, sz1) in
-          step_det wrap wrap a1 now c1 p1 (rt_add_sub_ext64 true true scratch0 r_sp 31) (λ _ f. f)
-            ok1 p
+          step_det {Holds = Reaches _ _ _} wrap wrap a1 now c1 p1
+            (rt_add_sub_ext64 true true scratch0 r_sp 31) (λ _ f. f) ok1 p
             (by_test (ltb entry.sp need)
               (λ underflow.
                 let c2 : Cpu Registers = record c1 { registers.pc = stop_pc } in
                 let ok2 : exec_instr (plain_rights cpu host.setting st1) wrap_branch c1 ≡ some c2 =
                   grind_qf only
                     (sp, lowered, bounded, underflow, wf.1, sz2, sz3, sz4, ends_low_arm64 stop) in
-                step_det wrap_branch wrap_branch a2 st1 c2 p2
+                step_det {Holds = Reaches _ _ _} wrap_branch wrap_branch a2 st1 c2 p2
                   (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok2 refl
                   (fail (grind_qf only underflow) bad (after_instruction cpu host.setting st1 c2)
                     meta.thread located (moved_arm64 located stop)))
@@ -369,9 +369,9 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                   grind_qf only (sp, base, wf.1, ends_low_arm64 p2, sz2) in
                 let ok3 : exec_instr (plain_rights cpu host.setting st2) test c2 ≡ some c3 =
                   grind_qf only (ends_low_arm64 p3, sz3) in
-                step_det wrap_branch wrap_branch a2 st1 c2 p2
+                step_det {Holds = Reaches _ _ _} wrap_branch wrap_branch a2 st1 c2 p2
                   (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok2 refl
-                  (step_det test test a3 st2 c3 p3
+                  (step_det {Holds = Reaches _ _ _} test test a3 st2 c3 p3
                     (rt_add_sub_shift64 true true r_limit scratch0 31) (λ _ f. f) ok3 refl
                     (by_test (ltb (x.x scratch0) (x.x r_limit))
                       (λ short.
@@ -380,7 +380,7 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                             ≡ some c4 =
                           grind_qf only (short, limit, base, wf.1, wf.0 r_limit omega, sz4,
                             ends_low_arm64 p4) in
-                        step_det proceed proceed a4 st3 c4 p4
+                        step_det {Holds = Reaches _ _ _} proceed proceed a4 st3 c4 p4
                           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok4 refl
                           (fail (grind_qf only (base, limit, short)) bad
                             (after_instruction cpu host.setting st3 c4) meta.thread located
@@ -398,7 +398,7 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                             (regs.tmp_word (rw start (wf.0 scratch1 omega))) (rw start wf) refl
                             (λ i ne1 ne0. regs.x i ne1 ∙ grind_qf only ne0)
                             (λ _. omega only (base, wf.1)) regs.sp in
-                        step_det proceed proceed a4 st3 c4 p4
+                        step_det {Holds = Reaches _ _ _} proceed proceed a4 st3 c4 p4
                           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok4 refl
                           (next (grind_qf only (enough, fits, base, limit)) st4
                             (record {

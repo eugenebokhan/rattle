@@ -77,7 +77,8 @@ from RattleMiniArm64Proof.Placed use
     valid_code
 from RattleMiniArm64Proof.Resuming use Continuation
 from RattleMiniArm64Proof.Simple use InHomes, faulted, on_arm64, refreshed
-from RattleMiniArm64Proof.Step use checked_opcode, emit_runs, read_le_eq_load, write_le_eq_stored
+from RattleMiniArm64Proof.Step use
+    checked_opcode, emit_runs, reaches_moves, read_le_eq_load, write_le_eq_stored
 from RattleMiniArm64Proof.TargetBridge use
     concrete_as_x86, ctx_as_x86, evaluate_as_x86, holds_as_x86, read_as_x86
 from RattleMiniProof.Activation.Accesses use afresh

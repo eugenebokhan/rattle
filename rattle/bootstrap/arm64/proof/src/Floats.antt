@@ -68,7 +68,7 @@ from RattleMiniArm64Proof.Placed use
     size_of_store_below_mod4, split_arm64, valid_code
 from RattleMiniArm64Proof.Resuming use Continuation
 from RattleMiniArm64Proof.Simple use bounds, chooses_at, faulted, home_size, on_arm64, with_result
-from RattleMiniArm64Proof.Step use Runs, emit_runs, same_meta_trans, store_below_runs
+from RattleMiniArm64Proof.Step use Runs, emit_runs, reaches_moves, same_meta_trans, store_below_runs
 from RattleMiniArm64Proof.Streams use KeptSaved
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, size_as_x86
 from RattleMiniProof.Control.Floats.Theory use IsPattern, operation_fits, rounded_fits

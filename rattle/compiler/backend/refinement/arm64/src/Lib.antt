@@ -9,4 +9,5 @@ pub mod Syntax
 pub mod Decode
 pub mod Step
 pub mod Processor
+pub mod Rights
 pub mod Memory

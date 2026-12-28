@@ -81,7 +81,7 @@ from RattleMiniArm64Proof.Simple use
 from RattleMiniArm64Proof.Stack use
     Guarded, OverflowLinked, guard_aligned, guard_runs, image_aligned, relative_address, stub_runs
 from RattleMiniArm64Proof.Step use
-    Runs, mov_reg_runs, runs_nothing, same_meta_trans, step_det, store_below_runs,
+    Runs, mov_reg_runs, reaches_moves, runs_nothing, same_meta_trans, step_det, store_below_runs,
     write_le_eq_stored
 from RattleMiniArm64Proof.TargetBridge use as_x86, size_as_x86
 from RattleMiniProof.Activation.Changes use same_load
@@ -202,10 +202,12 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           ready.x r_lr omega omega, wf.0 r_fp omega, wf.0 r_lr omega,
           write_le_eq_stored 8 old_fp fp cur.cpu.bytes, write_le_eq_stored 8 lr (fp + 8) first,
           size_of_emit_valid _ p3.placed.is_valid, ends_low_arm64 p3) in
-      step_det i1 i1 pc cur c1 p1 (rt_add_sub_imm 1 1 0 0 16 r_sp scratch1) (λ _ f. f) ok1 at_pc
-        (step_det i2 i2 a1 st1 c2 p2 (rt_add_sub_imm 1 0 0 0 0 scratch0 r_sp) (λ _ f. f) ok2 refl
-          (step_det pair pair a2 st2 c3 p3 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-            (λ _ f. f) ok3 refl
+      step_det {Holds = Reaches _ _ _} i1 i1 pc cur c1 p1 (rt_add_sub_imm 1 1 0 0 16 r_sp scratch1)
+        (λ _ f. f) ok1 at_pc
+        (step_det {Holds = Reaches _ _ _} i2 i2 a1 st1 c2 p2
+          (rt_add_sub_imm 1 0 0 0 0 scratch0 r_sp) (λ _ f. f) ok2 refl
+          (step_det {Holds = Reaches _ _ _} pair pair a2 st2 c3 p3
+            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok3 refl
             (mov_reg_runs r_fp scratch1 a3 st3 omega omega p4 refl λ later meta p (bytes, regs).
               let fp_write = stored_writes 8 fp old_fp cur.cpu.bytes in
               let lr_write = stored_writes 8 (fp + 8) lr first in

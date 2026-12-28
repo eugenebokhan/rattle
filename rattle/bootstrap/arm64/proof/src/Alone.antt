@@ -1,0 +1,99 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A runtime routine runs by itself between its requests to the kernel. The lemmas about code hold
+-- of such a run too: here MIR's memory is empty, and the thread's stack is what the routine may
+-- overwrite.
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from RattleArm64.Processor use Abi, arm64, may_run_same_code, step_same_code
+from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
+from RattleArm64.Step use Registers
+from RattleFunction.Processor use Cpu, Setting, plain
+from RattleFunction.Simulation use State
+from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Options use is_some
+from RattleMachine.Thread use new_thread
+from RattleMiniArm64Proof.Step use Moves
+from RattleThreads.Build use Build, Region
+from RattleThreads.Stubs use
+    HasImage, RunsTo, RunsWithin, has_run, knows_image, runs_one, stack_below
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use []
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+mod _ {abi : Abi} (build : Build (arm64 abi)) (region : Region) (top : ℕ)
+    (fits : top ≤ end_of region.stack) where
+  abbrev scratch : (address : ℕ) → Bool
+  scratch = stack_below build region top
+
+  -- Its code reads no tables.
+  abbrev pub setting : Setting
+  setting = record {
+    program = build.source.program;
+    image = record build.host.image { cache_words = range 0 0; table_space = range 0 0 };
+    stack = range region.stack.start (top - region.stack.start);
+    thread_pointer = 0;
+  }
+
+  mod _ (origin : Cpu Registers) (readable writable : ℕ → Bool)
+      (writes_scratch : Within scratch writable)
+      (reads_enough : (address : ℕ)
+        → scratch address || is_some (build.host.image.bytes address) ≡ true
+        → readable address ≡ true)
+      (Then : Cpu Registers → Type 0) where
+    abbrev pub Alone : State (arm64 abi) → Type 0
+    Alone now =
+        now.memory ≡ []
+        → now.touched ≡ []
+        → SameOutside scratch origin.bytes now.cpu.bytes
+        → RunsTo build (plain readable writable)
+            (λ last. SameOutside scratch origin.bytes last.bytes × Then last) now.cpu
+
+    instance pub alone_moves : Moves Alone
+    alone_moves = record {
+      setting = setting;
+      by_one = λ {now} may next no_memory untouched same.
+          let less_read : Within _ readable = λ address allowed.
+            reads_enough address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
+          let less_written : Within _ writable = λ address allowed.
+            writes_scratch address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
+          let same_code = may_run_same_code build.host.image setting.image _ _ refl in
+          runs_one (same_code (may_run_more less_read less_written may)) λ after step.
+            let (as_few, changes) =
+              steps_as_few less_read less_written may
+                (step_same_code build.host.image setting.image _ _ _ refl step) in
+            next after as_few no_memory untouched λ address outside.
+              changes address (rw (no_memory, untouched) (grind_qf only (fits, outside)))
+              ∙ same address outside;
+    }
+
+    pub there : {now : State (arm64 abi)} → Then now.cpu → Alone now
+    there done _ _ same = has_run (same, done)
+
+    pub knowing : {now : State (arm64 abi)} → (HasImage build now.cpu.bytes → Alone now) → Alone now
+    knowing next no_memory untouched same = knows_image λ has. next has no_memory untouched same
+
+  abbrev pub beginning : Cpu Registers → State (arm64 abi)
+  beginning start = record {
+    thread = new_thread build.source.main;
+    memory = [];
+    frames = [];
+    touched = [];
+    steps = 0;
+    cpu = start;
+    tables = (abi.cache build.source.program setting.image).empty;
+    instructions = 0;
+  }
+
+  pub runs_alone : {Then : Cpu Registers → Type 0} (start : Cpu Registers)
+      → ((readable writable : ℕ → Bool) (writes_scratch : Within scratch writable)
+            (reads_enough : (address : ℕ)
+              → scratch address || is_some (build.host.image.bytes address) ≡ true
+              → readable address ≡ true)
+          → Alone start readable writable writes_scratch reads_enough Then (beginning start))
+      → RunsWithin build scratch (λ _. false) Then start
+  runs_alone start runs readable writable writes_scratch reads_enough =
+      runs readable writable writes_scratch
+        (λ address allowed. reads_enough address (grind_qf only (allowed, writes_scratch address)))
+        refl refl λ _ _. refl

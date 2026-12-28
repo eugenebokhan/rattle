@@ -34,8 +34,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_sub_imm_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, emit_runs, jump_back_runs, jump_if_runs, lea_above_runs, lea_below_runs,
-    load_at_runs, load_below_runs, load_lt_2_64, same_meta_refl, same_meta_trans, store_at_runs,
-    store_below_runs
+    load_at_runs, load_below_runs, load_lt_2_64, reaches_moves, same_meta_refl, same_meta_trans,
+    store_at_runs, store_below_runs
 from RattleMiniProof.Machine.Commands.Steps use byte_count-range
 from RattleMiniProof.Machine.Commands.Streams use
     edge, high_end, low_end, next_joins, next_start, starts_empty

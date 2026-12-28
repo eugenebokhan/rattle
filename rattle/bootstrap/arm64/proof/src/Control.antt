@@ -83,7 +83,7 @@ from RattleMiniArm64Proof.Routines use routine_runs
 from RattleMiniArm64Proof.Simple use
     after_scratch, assignment_done, faulted, from_operands, is_scalar, on_arm64, reads, scalar_done,
     scene, selection
-from RattleMiniArm64Proof.Step use jump_back_step, jump_runs, step_det
+from RattleMiniArm64Proof.Step use jump_back_step, jump_runs, reaches_moves, step_det
 from RattleMiniArm64Proof.Storage use begin, release
 from RattleMiniArm64Proof.TargetBridge use ctx_as_arm64_eq, ctx_as_x86, read_as_x86
 from RattleMiniArm64Proof.Vectors use vector_runs
@@ -884,8 +884,9 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                     mid.cpu
                   ≡ some after_cpu =
                 grind_qf only (target, fits) in
-              step_det (branch_reg br r_acc) (branch_reg br r_acc) _ mid after_cpu p_branch
-                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok mid_pc
+              step_det {Holds = Reaches _ _ _} (branch_reg br r_acc) (branch_reg br r_acc) _ mid
+                after_cpu p_branch (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f)
+                ok mid_pc
                 (done (after_instruction machine this.host.setting mid after_cpu)
                   (meta.thread ∙ thread) (links routine symbol offset is_item located))
 
@@ -1285,7 +1286,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
       let ready : Matches pause.scope pause.locals h cpu =
         registers_after_jump pause.scope {h = h} _ pause.ready refl refl in
       by_step move (
-        jump_back_step distance from middle (omega only) back pause.at_pc (
+        jump_back_step {Holds = Reaches _ _ _} distance from middle (omega only) back pause.at_pc (
           arrives ((omega only, omega only),
             loop_runs pause.scope pause.body pause.ok (body_correct pause.scope pause.body pause.ok)
               pause.exits pause.position pause.rest pause.locals pause.pc pause.placed

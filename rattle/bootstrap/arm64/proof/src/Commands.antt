@@ -50,7 +50,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_load_at_mod4, size_of_mov64_mod4, size_of_store_at_mod4, split_arm64, was_given_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, emit_runs, jump_if_runs, jump_runs, lea_above_runs, load_at_runs, load_lt_2_64,
-    mov64_runs, mov_reg_runs, runs_nothing, same_meta_refl, same_meta_trans, store_at_runs
+    mov64_runs, mov_reg_runs, reaches_moves, runs_nothing, same_meta_refl, same_meta_trans,
+    store_at_runs
 from RattleMiniArm64Proof.Streams use
     CanTouch, Finds, KeptSaved, kept_saved_refl, kept_saved_trans, run_all, run_bytes,
     size_of_all_down_mod4, size_of_all_filled_mod4, size_of_all_up_mod4, size_of_bytes_up_mod4,

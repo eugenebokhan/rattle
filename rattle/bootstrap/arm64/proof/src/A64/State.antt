@@ -21,7 +21,8 @@ from RattleMini.Frames use image_depth, temporary_bytes
 from RattleMiniArm64.A64 use is_working, r_acc, r_fp, r_sp, r_tp, reload, spill
 from RattleMiniArm64.Code use scratch0, scratch1
 from RattleMiniArm64Proof.Placed use AtArm64, given_arm64, was_given_arm64
-from RattleMiniArm64Proof.Step use Runs, SameGprBase, SameMeta, load_at_runs, store_at_runs
+from RattleMiniArm64Proof.Step use
+    Runs, SameGprBase, SameMeta, load_at_runs, reaches_moves, store_at_runs
 from RattleMiniProof.Machine.Meaning use AllIn, Frame, Rights
 from RattleMiniProof.Machine.Placed use past
 from RattleMiniProof.Machine.Scene use Fits

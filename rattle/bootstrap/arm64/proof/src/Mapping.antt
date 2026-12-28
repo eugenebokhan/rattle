@@ -25,7 +25,8 @@ from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, jump_if_at, moved_arm64, size_of_emit_mod4, size_of_emit_valid,
     size_of_join_mod4, size_of_mov64_mod4, split_arm64
 from RattleMiniArm64Proof.Services use Framed, Room, restores
-from RattleMiniArm64Proof.Step use SameMeta, jump_if_runs, mov64_runs, mov_reg_runs, same_meta_trans
+from RattleMiniArm64Proof.Step use
+    SameMeta, jump_if_runs, mov64_runs, mov_reg_runs, reaches_moves, same_meta_trans
 from RattleMiniArm64Proof.Waiting use
     At, Calling, Tail, calls, compares, ends_with_zero, enters, find_mod4, goes, jumped, pops,
     push4, sets, tail
@@ -148,7 +149,7 @@ mod _ (link : Loaded) where
                 (then : (n2 : State (cpu link))
                   → At link origin n2 args to
                   → Reaches (cpu link) setting Goal n2).
-              RattleMiniArm64Proof.Step.step_det {Goal = Goal} skip skip _ n1
+              RattleMiniArm64Proof.Step.step_det {Holds = Reaches _ _ Goal} skip skip _ n1
                 (record n1.cpu { registers = record r { pc = to } }) skip_at (rt_branch_cond 2 ne)
                 (λ _ never. never) ok at1.at
                 (then _ (

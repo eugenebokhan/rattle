@@ -49,8 +49,8 @@ from RattleMiniArm64Proof.Placed use
 from RattleMiniArm64Proof.Simple use after_scratch, bounds, on_arm64, storage
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, SetsSpAllowing, alloc_temporaries_runs, free_temporaries_runs, lea_below_runs,
-    load_below_runs, load_lt_2_64, mov64_runs, same_meta_refl, same_meta_trans, step_det,
-    store_above_runs
+    load_below_runs, load_lt_2_64, mov64_runs, reaches_moves, same_meta_refl, same_meta_trans,
+    step_det, store_above_runs
 from RattleMiniArm64Proof.Streams use KeptSaved
 from RattleMiniArm64Proof.TargetBridge use as_x86, concrete_as_x86, ctx_as_x86, scalar_value_as_x86
 from RattleMiniProof.Activation.Changes use same_load
@@ -590,7 +590,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           rw same (
             grind_qf only (prepared.target, prepared.registers.words.0 r_target omega,
               prepared.link, can_return.1)) in
-        step_det call call cpu.registers.pc cur after prepared.jumps
+        step_det {Holds = Reaches _ _ _} call call cpu.registers.pc cur after prepared.jumps
           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok (rw same) next
 
     -- The callee can clobber caller-saved registers. Reclaiming the expression

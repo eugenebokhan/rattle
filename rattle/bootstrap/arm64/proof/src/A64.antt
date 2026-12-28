@@ -60,8 +60,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_mov64_mod4, size_of_store_at_mod4, size_of_sub_imm_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, emit_runs, jump_if_runs, jump_runs, lea_above_runs, lea_below_runs,
-    load_at_runs, load_below_runs, mov64_fixed_runs, mov64_runs, mov_reg_runs, runs_mention,
-    same_meta_refl, same_meta_trans
+    load_at_runs, load_below_runs, mov64_fixed_runs, mov64_runs, mov_reg_runs, reaches_moves,
+    runs_mention, same_meta_refl, same_meta_trans
 use RattleMiniProof.Machine.Meaning as Meaning
 from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, address_for, half_of, joined, value
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join, size_of-nothing

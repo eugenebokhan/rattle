@@ -41,7 +41,7 @@ from RattleMiniArm64Proof.Placed use
     size_of_emit_valid, size_of_join_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, cond_holds_invert, emit_runs, jump_back_runs, jump_if_runs, mov_reg_runs,
-    runs_nothing, same_meta_trans
+    reaches_moves, runs_nothing, same_meta_trans
 from RattleMiniProof.Machine.Meaning use CanApply, apply, apply_unary
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join, size_of-nothing
 from RattleMiniProof.Machine.Words use apply_is_word, unary_is_word

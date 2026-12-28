@@ -44,8 +44,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_mov64_fixed, split_arm64
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Step use
-    Runs, SameMeta, emit_runs, mov64_fixed_runs, read_le_eq_load, same_meta_after, same_meta_trans,
-    step_det, write_le_eq_stored
+    Runs, SameMeta, emit_runs, mov64_fixed_runs, reaches_moves, read_le_eq_load, same_meta_after,
+    same_meta_trans, step_det, write_le_eq_stored
 from RattleMiniProof.Host use Describes
 from RattleMiniProof.Machine.Placed use past
 from native.Bool use leb
@@ -68,8 +68,7 @@ mod _ (link : Loaded) where
 
   pub stepped : (now : State (cpu link)) (after : Cpu Registers)
       → SameMeta now (after_instruction (cpu link) setting now after)
-  stepped now after =
-      same_meta_after {setting = setting} {Goal = λ _. Unit} {now = now} {after = after}
+  stepped now after = same_meta_after {setting = setting} {now = now} {after = after}
 
   -- What the caller keeps: MIR's memory and the stack from its SP up.
   abbrev pub is_callers : State (cpu link) → ℕ → Bool
@@ -156,25 +155,24 @@ mod _ (link : Loaded) where
         registers = record (write_xzr true 0 0 r) { pc = pc + 4 };
       } in
       let two : Cpu Registers = record one { registers = record one.registers { pc = r.x 30 } } in
-      emit_runs clear pc now one clear_at (rt_movz 0 0 0) (λ _ never. never)
+      emit_runs {Holds = Reaches _ _ _} clear pc now one clear_at (rt_movz 0 0 0) (λ _ never. never)
         (grind_qf only (at_pc, ends_low_arm64 clear_at)) refl at_pc
         λ mid m1 mid_pc mid_cpu.
-          step_det back back (past (emit clear) pc) mid two back_at
+          step_det {Holds = Reaches _ _ _} back back (past (emit clear) pc) mid two back_at
             (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
             (grind_qf only (mid_cpu, mid_pc, can_return)) mid_pc
-            (next _ (same_meta_trans m1 (same_meta_after {setting = setting} {Goal = Goal}))
-              (record {
-                words = (λ i low. grind_qf only (words.0 i low), words.1);
-                pc = refl;
-                sp = refl;
-                gpr = λ i low _. grind_qf only low;
-                simd = λ _ _ _. refl;
-                tpidrro = refl;
-                result = holds;
-                memory = m1.memory;
-                tables = m1.tables;
-                bytes = λ _ _. refl;
-              }))
+            (next _ (same_meta_trans m1 (same_meta_after {setting = setting})) (record {
+              words = (λ i low. grind_qf only (words.0 i low), words.1);
+              pc = refl;
+              sp = refl;
+              gpr = λ i low _. grind_qf only low;
+              simd = λ _ _ _. refl;
+              tpidrro = refl;
+              result = holds;
+              memory = m1.memory;
+              tables = m1.tables;
+              bytes = λ _ _. refl;
+            }))
 
   -- A caller hands over well-formed registers and a return address.
   pub started : {o : Builtin} {routine : Routine} {args : List Value} {now : State (cpu link)}
@@ -278,9 +276,10 @@ mod _ (link : Loaded) where
           let own = has.hidden a (omega only (has.is_above, lo, before)) (omega only (after, hi)) in
           rw own refl in
       let top = stack_top_is_low in
-      step_det lower lower pc now one lower_at (rt_add_sub_imm 1 1 0 0 16 31 31) (λ _ never. never)
+      step_det {Holds = Reaches _ _ _} lower lower pc now one lower_at
+        (rt_add_sub_imm 1 1 0 0 16 31 31) (λ _ never. never)
         (grind_qf only (at_pc, used, low, has.is_above, has.is_below, top, has.words.1)) at_pc
-        (step_det pair pair (past (emit lower) pc) mid two pair_at
+        (step_det {Holds = Reaches _ _ _} pair pair (past (emit lower) pc) mid two pair_at
           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
           (store_pair (r.sp - 16) (pc + 4) (pc + 8) mid refl refl
             (omega only (has.is_aligned, has.is_above))
@@ -503,17 +502,19 @@ mod _ (link : Loaded) where
             has.hidden a (omega only (has.is_above, frame.sp, lo, before))
               (omega only (past_end, hi, frame.sp)) in
           rw (frame.memory, own) refl in
-      step_det pair pair pc now c2 p2 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-        (λ _ never. never)
+      step_det {Holds = Reaches _ _ _} pair pair pc now c2 p2
+        (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
         (load_pair fp pc (pc + 4) (old.x 29) (old.x 30) now refl at_pc
           (omega only (has.is_aligned, frame.sp)) (omega only (frame.sp, has.is_below, top))
           (omega only low) omega frame.saved_fp frame.saved_lr (may fp omega omega)
           (may (fp + 8) omega omega))
         at_pc
-        (step_det raise raise (past (emit pair) pc) st2 c3 p3 (rt_add_sub_imm 1 0 0 0 16 31 31)
-          (λ _ never. never) (grind_qf only (low, frame.sp, has.is_below, top)) (omega only s2)
-          (step_det back back _ st3 c4 p4 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-            (λ _ never. never) (grind_qf only has.can_return) (omega only (s2, s3))
+        (step_det {Holds = Reaches _ _ _} raise raise (past (emit pair) pc) st2 c3 p3
+          (rt_add_sub_imm 1 0 0 0 16 31 31) (λ _ never. never)
+          (grind_qf only (low, frame.sp, has.is_below, top)) (omega only s2)
+          (step_det {Holds = Reaches _ _ _} back back _ st3 c4 p4
+            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+            (grind_qf only has.can_return) (omega only (s2, s3))
             (next _
               (same_meta_trans (stepped now c2) (same_meta_trans (stepped st2 c3) (stepped st3 c4)))
               (record {

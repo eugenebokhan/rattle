@@ -31,7 +31,7 @@ from RattleMiniArm64Proof.Placed use
     size_of_mov64_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, emit_runs, jump_back_runs, jump_if_runs, load_at_runs, mov64_runs, mov_reg_runs,
-    plain_rights_same, same_meta_refl, same_meta_trans
+    plain_rights_same, reaches_moves, same_meta_refl, same_meta_trans
 from RattleMiniProof.Machine.Meaning use AllIn, compared
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join, size_of-nothing
 from native.Bool use eqb, ltb

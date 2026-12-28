@@ -349,44 +349,79 @@ checked_opcode instr decoded placed round_trip =
     let (small, back) = round_trip w encoded in
     let exact : w % 2 ^ 32 ≡ w = omega only small in (w, rw exact at fetched, back)
 
-mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} where
-  pub same_meta_after : {now : State (arm64 abi)} {after : Cpu Registers}
-      → SameMeta now (after_instruction (arm64 abi) setting now after)
-  same_meta_after = record {
-    thread = refl;
-    memory = refl;
-    frames = refl;
-    touched = refl;
-    steps = refl;
-    tables = refl;
-    instructions = omega;
-  }
+-- What holds before an instruction if it holds after each of its outcomes. Then it also holds before
+-- all the code below.
+pub record Moves {abi : Abi} (Holds : State (arm64 abi) → Type 0) : Type 0 where
+  pub setting : Setting
+  pub by_one : {now : State (arm64 abi)}
+      → MayRun setting.image (plain_rights (arm64 abi) setting now) now.cpu
+      → ((cpu : Cpu Registers)
+          → RattleArm64.Step.Step setting.image (plain_rights (arm64 abi) setting now) now.cpu cpu
+          → Holds (after_instruction (arm64 abi) setting now cpu))
+      → Holds now
 
-  abbrev pub Runs : Code → (from : ℕ) → State (arm64 abi) → (Cpu Registers → Type 0) → Type 0
-  Runs code from now Then =
-      now.cpu.registers.pc ≡ from
-      → ((later : State (arm64 abi))
-          → SameMeta now later
-          → later.cpu.registers.pc ≡ past code from
-          → Then later.cpu
-          → Reaches (arm64 abi) setting Goal later)
-      → Reaches (arm64 abi) setting Goal now
+instance abbrev pub reaches_moves :
+    {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0}
+    → Moves (Reaches (arm64 abi) setting Goal)
+reaches_moves {setting} = record { setting = setting; by_one = by_instruction }
+
+pub same_meta_after :
+    {abi : Abi} {setting : Setting} {now : State (arm64 abi)} {after : Cpu Registers}
+    → SameMeta now (after_instruction (arm64 abi) setting now after)
+same_meta_after = record {
+  thread = refl;
+  memory = refl;
+  frames = refl;
+  touched = refl;
+  steps = refl;
+  tables = refl;
+  instructions = omega;
+}
+
+-- The code runs from here to its end, where this is true of the processor.
+abbrev pub Leads : {abi : Abi} (Holds : State (arm64 abi) → Type 0)
+    → Code
+    → (from : ℕ) → State (arm64 abi)
+    → (Cpu Registers → Type 0)
+    → Type 0
+Leads {abi} Holds code from now Then =
+    now.cpu.registers.pc ≡ from
+    → ((later : State (arm64 abi))
+        → SameMeta now later
+        → later.cpu.registers.pc ≡ past code from
+        → Then later.cpu
+        → Holds later)
+    → Holds now
+
+abbrev pub Runs : {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0}
+    → Code
+    → (from : ℕ) → State (arm64 abi)
+    → (Cpu Registers → Type 0)
+    → Type 0
+Runs {abi} {setting} {Goal} = Leads (Reaches (arm64 abi) setting Goal)
+
+mod _ {abi : Abi} {Holds : State (arm64 abi) → Type 0} ⦃moves : Moves Holds⦄ where
+  abbrev setting : Setting
+  setting = moves.setting
 
   pub runs_nothing :
-      (from : ℕ) (now : State (arm64 abi)) → Runs nothing from now λ cpu. cpu ≡ now.cpu
+      (from : ℕ) (now : State (arm64 abi)) → Leads Holds nothing from now λ cpu. cpu ≡ now.cpu
   runs_nothing from now at_pc next =
       next now same_meta_refl (omega only (at_pc, size_of-nothing)) refl
 
   pub runs_mention : (item : Item) (from : ℕ) (now : State (arm64 abi))
-      → Runs (mention item) from now λ cpu. cpu ≡ now.cpu
+      → Leads Holds (mention item) from now λ cpu. cpu ≡ now.cpu
   runs_mention item from now at_pc next =
       next now same_meta_refl (omega only (at_pc, size_of_mention item)) refl
 
   pub runs_join :
       (a b : Code) (from : ℕ) (now : State (arm64 abi)) (Mid Then : Cpu Registers → Type 0)
-      → Runs a from now Mid
-      → ((mid : State (arm64 abi)) → SameMeta now mid → Mid mid.cpu → Runs b (past a from) mid Then)
-      → Runs (a ++ b) from now Then
+      → Leads Holds a from now Mid
+      → ((mid : State (arm64 abi))
+          → SameMeta now mid
+          → Mid mid.cpu
+          → Leads Holds b (past a from) mid Then)
+      → Leads Holds (a ++ b) from now Then
   runs_join a b from now _ _ first second at_pc next = first at_pc λ mid m1 mid_pc mid_ok.
       second mid m1 mid_ok mid_pc λ last m2 last_pc last_ok.
         next last (same_meta_trans m1 m2)
@@ -394,9 +429,9 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
 
   pub runs_conseq :
       (code : Code) (from : ℕ) (now : State (arm64 abi)) (P Q : Cpu Registers → Type 0)
-      → Runs code from now P
+      → Leads Holds code from now P
       → ((cpu : Cpu Registers) → P cpu → Q cpu)
-      → Runs code from now Q
+      → Leads Holds code from now Q
   runs_conseq _ _ _ _ _ run imp at_pc next =
       run at_pc λ later m pc ok. next later m pc (imp later.cpu ok)
 
@@ -407,8 +442,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → ((b : Cpu Registers) → is_stxr_fail decoded now.cpu b → ⊥)
       → exec_instr (plain_rights (arm64 abi) setting now) decoded now.cpu ≡ some after
       → now.cpu.registers.pc ≡ from
-      → Reaches (arm64 abi) setting Goal (after_instruction (arm64 abi) setting now after)
-      → Reaches (arm64 abi) setting Goal now
+      → Holds (after_instruction (arm64 abi) setting now after)
+      → Holds now
   step_det instr decoded from now after placed rt no_fail ok at_pc rest =
       let (w, at, dec) = checked_opcode instr decoded placed rt in
       let fetched : fetch_word setting.image now.cpu.registers.pc ≡ some w = rw at_pc at in
@@ -419,12 +454,10 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
         decoded = dec;
         runs = grind_qf only ok;
       } in
-      by_instruction may λ cpu step. elim (step_outcome fetched dec step) [
+      moves.by_one may λ cpu step. elim (step_outcome fetched dec step) [
         | inl result ↦
             let same = some-injective cpu after (sym result ∙ ok) in
-            subst
-              (λ c. Reaches (arm64 abi) setting Goal (after_instruction (arm64 abi) setting now c))
-              (sym same) rest
+            subst (λ c. Holds (after_instruction (arm64 abi) setting now c)) (sym same) rest
         | inr failure ↦ absurd (no_fail cpu failure)
       ]
 
@@ -434,12 +467,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → ((b : Cpu Registers) → is_stxr_fail instr now.cpu b → ⊥)
       → exec_instr (plain_rights (arm64 abi) setting now) instr now.cpu ≡ some after
       → after.registers.pc ≡ from + 4
-      → Runs (emit instr) from now λ cpu. cpu ≡ after
+      → Leads Holds (emit instr) from now λ cpu. cpu ≡ after
   emit_runs instr from now after placed rt no_fail ok after_pc at_pc next =
       let (w, enc, _) = emit_at instr placed in
       let sz : size_of (emit instr) ≡ 4 = size_of_emit_some instr w enc in
       step_det instr instr from now after placed rt no_fail ok at_pc (
-        next (after_instruction (arm64 abi) setting now after) same_meta_after
+        next (after_instruction (arm64 abi) setting now after) (same_meta_after {setting = setting})
           (after_pc ∙ sym (ap (from +◌) sz)) refl)
 
   -- ---- Register moves
@@ -448,7 +481,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → rd < 32
       → rn < 32
       → AtArm64 setting.image (mov_reg rd rn) from
-      → Runs (mov_reg rd rn) from now λ cpu.
+      → Leads Holds (mov_reg rd rn) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × (cpu.registers ≡ record (write_xzr true rd
               (read_xzr now.cpu.registers rn)
@@ -472,7 +505,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub mov_from_sp_runs : (rd from : ℕ) (now : State (arm64 abi))
       → rd < 32
       → AtArm64 setting.image (mov_from_sp rd) from
-      → Runs (mov_from_sp rd) from now λ cpu.
+      → Leads Holds (mov_from_sp rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × (cpu.registers ≡ record (write_sp true rd
               (trunc 64 now.cpu.registers.sp)
@@ -495,7 +528,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub mov_to_sp_runs : (rn from : ℕ) (now : State (arm64 abi))
       → rn < 32
       → AtArm64 setting.image (mov_to_sp rn) from
-      → Runs (mov_to_sp rn) from now λ cpu.
+      → Leads Holds (mov_to_sp rn) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × (cpu.registers ≡ record (write_sp true 31
               (read_sp now.cpu.registers rn)
@@ -524,7 +557,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → (sh ≡ 16) ⊎ (sh ≡ 32) ⊎ (sh ≡ 48)
       → st.cpu.registers.x rd ≡ cur
       → AtArm64 setting.image (cond (eqb h 0) nothing (emit (mov_wide true movk (sh / 16) h rd))) p
-      → Runs (cond (eqb h 0) nothing (emit (mov_wide true movk (sh / 16) h rd))) p st λ cpu.
+      → Leads Holds (cond (eqb h 0) nothing (emit (mov_wide true movk (sh / 16) h rd))) p st λ cpu.
         (cpu.bytes ≡ st.cpu.bytes)
         × (cpu.registers ≡ record (write_xzr true rd
               (cur % 2 ^ sh + h * 2 ^ sh + cur / 2 ^ (sh + 16) * 2 ^ (sh + 16))
@@ -536,7 +569,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       go : (b : Bool)
           → eqb h 0 ≡ b
           → AtArm64 setting.image (cond b nothing (emit (mov_wide true movk (sh / 16) h rd))) p
-          → Runs (cond b nothing (emit (mov_wide true movk (sh / 16) h rd))) p st λ cpu.
+          → Leads Holds (cond b nothing (emit (mov_wide true movk (sh / 16) h rd))) p st λ cpu.
             (cpu.bytes ≡ st.cpu.bytes)
             × (cpu.registers ≡ record (write_xzr true rd
                   (cur % 2 ^ sh + h * 2 ^ sh + cur / 2 ^ (sh + 16) * 2 ^ (sh + 16))
@@ -617,7 +650,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub mov64_fixed_runs : (rd val from : ℕ) (now : State (arm64 abi))
       → rd < 31
       → AtArm64 setting.image (mov64_fixed rd val) from
-      → Runs (mov64_fixed rd val) from now λ cpu.
+      → Leads Holds (mov64_fixed rd val) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × (cpu.registers ≡ record (write_xzr true rd (val % 2 ^ 64) now.cpu.registers) {
           pc = from + 16;
@@ -626,8 +659,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let cpu = λ (r : Registers). record now.cpu { registers = r } in
       let at = λ (r : Registers) (count : ℕ). record now { cpu = cpu r; instructions = count } in
       constant_steps setting.image rd val from now.cpu.registers rd_lt placed at_pc
-        (λ r.
-          (count : ℕ) → now.instructions ≤ count → Reaches (arm64 abi) setting Goal (at r count))
+        (λ r. (count : ℕ) → now.instructions ≤ count → Holds (at r count))
         (λ op hw value address r s code decoded does here then count grown.
           let instr = mov_wide true op hw value rd in
           step_det instr instr address (at r count) (cpu s) code decoded (λ _ never. never)
@@ -650,7 +682,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub mov64_runs : (rd val from : ℕ) (now : State (arm64 abi))
       → rd < 31
       → AtArm64 setting.image (mov64 rd val) from
-      → Runs (mov64 rd val) from now λ cpu.
+      → Leads Holds (mov64 rd val) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × (cpu.registers ≡ record (write_xzr true rd (val % 2 ^ 64) now.cpu.registers) {
           pc = past (mov64 rd val) from;
@@ -730,7 +762,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → (eqb offset 0 && eqb rd rn ≡ false)
         ⊎ (cond (eqb rn 31) now.cpu.registers.sp (now.cpu.registers.x rn) < 2 ^ 64)
       → AtArm64 setting.image (add_imm rd rn offset tmp) from
-      → Runs (add_imm rd rn offset tmp) from now λ cpu.
+      → Leads Holds (add_imm rd rn offset tmp) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd tmp
             (trunc 64 (read_sp now.cpu.registers rn + offset))
@@ -751,7 +783,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 | false ↦ mov64 tmp offset ++ emit (add_sub_ext true false false tmp uxtx 0 rn rd)
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go2 true h1 hb pl =
           let instr = add_sub_imm 1 0 0 1 (offset / 4096) rn rd in
           let imm_lt : offset / 4096 < 4096 = grind_qf only hb in
@@ -824,7 +856,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 ]
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go1 false hf pl = go2 (ltb offset (4096 * 4096) && eqb (offset % 4096) 0) hf refl pl
       go1 true ht pl =
           elim (eqb offset 0 && eqb rd rn)
@@ -833,7 +865,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 → AtArm64 setting.image
                     (elim c [ true ↦ nothing | false ↦ emit (add_sub_imm 1 0 0 0 offset rn rd) ])
                     from
-                → Reaches (arm64 abi) setting Goal now) [
+                → Holds now) [
                   | true ↦ λ hc _.
                       let rn_lt64 : cond (eqb rn 31) now.cpu.registers.sp (now.cpu.registers.x rn)
                           < 2 ^ 64 =
@@ -884,7 +916,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → (eqb offset 0 && eqb rd rn ≡ false)
         ⊎ (cond (eqb rn 31) now.cpu.registers.sp (now.cpu.registers.x rn) < 2 ^ 64)
       → AtArm64 setting.image (sub_imm rd rn offset tmp) from
-      → Runs (sub_imm rd rn offset tmp) from now λ cpu.
+      → Leads Holds (sub_imm rd rn offset tmp) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd tmp
             (trunc 64 (read_sp now.cpu.registers rn + (2 ^ 64 - offset % 2 ^ 64)))
@@ -905,7 +937,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 | false ↦ mov64 tmp offset ++ emit (add_sub_ext true true false tmp uxtx 0 rn rd)
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go2 true h1 hb pl =
           let instr = add_sub_imm 1 1 0 1 (offset / 4096) rn rd in
           let imm_lt : offset / 4096 < 4096 = grind_qf only hb in
@@ -978,7 +1010,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 ]
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go1 false hf pl = go2 (ltb offset (4096 * 4096) && eqb (offset % 4096) 0) hf refl pl
       go1 true ht pl =
           elim (eqb offset 0 && eqb rd rn)
@@ -987,7 +1019,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 → AtArm64 setting.image
                     (elim c [ true ↦ nothing | false ↦ emit (add_sub_imm 1 1 0 0 offset rn rd) ])
                     from
-                → Reaches (arm64 abi) setting Goal now) [
+                → Holds now) [
                   | true ↦ λ hc _.
                       let rn_lt64 : cond (eqb rn 31) now.cpu.registers.sp (now.cpu.registers.x rn)
                           < 2 ^ 64 =
@@ -1036,7 +1068,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → base ≢ scratch0
       → cond (eqb base 31) now.cpu.registers.sp (now.cpu.registers.x base) < 2 ^ 64
       → AtArm64 setting.image (lea_below base depth rd) from
-      → Runs (lea_below base depth rd) from now λ cpu.
+      → Leads Holds (lea_below base depth rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd scratch0
             (trunc 64 (read_sp now.cpu.registers base + (2 ^ 64 - depth % 2 ^ 64)))
@@ -1050,7 +1082,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → base ≢ scratch0
       → cond (eqb base 31) now.cpu.registers.sp (now.cpu.registers.x base) < 2 ^ 64
       → AtArm64 setting.image (lea_above base offset rd) from
-      → Runs (lea_above base offset rd) from now λ cpu.
+      → Leads Holds (lea_above base offset rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd scratch0
             (trunc 64 (read_sp now.cpu.registers base + offset))
@@ -1088,7 +1120,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (load_at w false base offset rd) from
-      → Runs (load_at w false base offset rd) from now λ cpu.
+      → Leads Holds (load_at w false base offset rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd scratch0
             (load (byte_count w) (trunc 64 (read_sp now.cpu.registers base + offset)) now.cpu.bytes)
@@ -1119,7 +1151,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                     ++ emit (load_store sz load_u (unsigned_off 0) scratch0 rd)
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go true hb pl =
           let instr = load_store sz load_u (unsigned_off (offset / nb)) base rd in
           let ea_eq : trunc 64
@@ -1201,7 +1233,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (store_at w base offset rs) from
-      → Runs (store_at w base offset rs) from now λ cpu.
+      → Leads Holds (store_at w base offset rs) from now λ cpu.
         (cpu.bytes ≡ stored
             (byte_count w)
             (trunc 64 (read_sp now.cpu.registers base + offset))
@@ -1238,7 +1270,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                     ++ emit (load_store sz store_m (unsigned_off 0) scratch0 rs)
               ])
               from
-          → Reaches (arm64 abi) setting Goal now
+          → Holds now
       go true hb pl =
           let instr = load_store sz store_m (unsigned_off (offset / nb)) base rs in
           let ea_eq : trunc 64
@@ -1318,7 +1350,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (load_below w base depth rd) from
-      → Runs (load_below w base depth rd) from now λ cpu.
+      → Leads Holds (load_below w base depth rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd scratch0
             (load
@@ -1375,7 +1407,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (store_below w base depth rs) from
-      → Runs (store_below w base depth rs) from now λ cpu.
+      → Leads Holds (store_below w base depth rs) from now λ cpu.
         (cpu.bytes ≡ stored
             (byte_count w)
             (trunc 64 (read_sp now.cpu.registers base + (2 ^ 64 - depth % 2 ^ 64)))
@@ -1434,7 +1466,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (load_above w base offset rd) from
-      → Runs (load_above w base offset rd) from now λ cpu.
+      → Leads Holds (load_above w base offset rd) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing rd scratch0
             (load (byte_count w) (trunc 64 (read_sp now.cpu.registers base + offset)) now.cpu.bytes)
@@ -1454,7 +1486,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           (byte_count w)
         ≡ true
       → AtArm64 setting.image (store_above w base offset rs) from
-      → Runs (store_above w base offset rs) from now λ cpu.
+      → Leads Holds (store_above w base offset rs) from now λ cpu.
         (cpu.bytes ≡ stored
             (byte_count w)
             (trunc 64 (read_sp now.cpu.registers base + offset))
@@ -1470,7 +1502,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub alloc_temporaries_runs : (bytes from : ℕ) (now : State (arm64 abi))
       → now.cpu.registers.sp < 2 ^ 64
       → AtArm64 setting.image (alloc_temporaries bytes) from
-      → Runs (alloc_temporaries bytes) from now λ cpu.
+      → Leads Holds (alloc_temporaries bytes) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing 31 scratch0
             (trunc 64 (trunc 64 now.cpu.registers.sp + (2 ^ 64 - bytes % 2 ^ 64)))
@@ -1481,7 +1513,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
   pub free_temporaries_runs : (bytes from : ℕ) (now : State (arm64 abi))
       → now.cpu.registers.sp < 2 ^ 64
       → AtArm64 setting.image (free_temporaries bytes) from
-      → Runs (free_temporaries bytes) from now λ cpu.
+      → Leads Holds (free_temporaries bytes) from now λ cpu.
         (cpu.bytes ≡ now.cpu.bytes)
         × SetsSpAllowing 31 scratch0
             (trunc 64 (trunc 64 now.cpu.registers.sp + bytes))
@@ -1498,8 +1530,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           → SameMeta now later
           → later.cpu.bytes ≡ now.cpu.bytes
           → later.cpu.registers ≡ record now.cpu.registers { pc = from + jump_size + distance }
-          → Reaches (arm64 abi) setting Goal later)
-      → Reaches (arm64 abi) setting Goal now
+          → Holds later)
+      → Holds now
   jump_runs distance from now placed at_pc next =
       let (aligned, near, _, em) = jump_at distance placed in
       let imm = (distance + 4) / 4 in
@@ -1513,7 +1545,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
         grind_qf only (at_pc, target) in
       step_det (branch_imm false imm) (branch_imm false (sign_extend 26 64 imm)) from now after_cpu
         em (rt_branch_imm false imm) (λ _ f. f) ok at_pc
-        (next (after_instruction (arm64 abi) setting now after_cpu) same_meta_after refl refl)
+        (next (after_instruction (arm64 abi) setting now after_cpu)
+          (same_meta_after {setting = setting}) refl refl)
 
   pub jump_if_runs : (c : Condition) (distance from : ℕ) (now : State (arm64 abi))
       → c ≢ Condition.al
@@ -1524,20 +1557,20 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           → (later : State (arm64 abi)) → SameMeta now later
           → later.cpu.bytes ≡ now.cpu.bytes
           → later.cpu.registers ≡ record now.cpu.registers { pc = from + jump_if_size + distance }
-          → Reaches (arm64 abi) setting Goal later)
+          → Holds later)
       → (cond_holds c now.cpu.registers.nzcv ≡ false
           → (later : State (arm64 abi)) → SameMeta now later
           → later.cpu.bytes ≡ now.cpu.bytes
           → later.cpu.registers ≡ record now.cpu.registers { pc = from + jump_if_size }
-          → Reaches (arm64 abi) setting Goal later)
-      → Reaches (arm64 abi) setting Goal now
+          → Holds later)
+      → Holds now
   jump_if_runs c distance from now not_al not_nv placed at_pc taken not_taken =
       let (_, _, _, br_at, j_at) = jump_if_at c distance placed in
       let inv = invert_cond c in
       let inv_eq = cond_holds_invert c now.cpu.registers.nzcv not_al not_nv in
       let skip_t = target_cond_skip from (omega only (ends_low_arm64 placed)) in
       elim (cond_holds c now.cpu.registers.nzcv)
-          as (λ b. cond_holds c now.cpu.registers.nzcv ≡ b → Reaches (arm64 abi) setting Goal now) [
+          as (λ b. cond_holds c now.cpu.registers.nzcv ≡ b → Holds now) [
             | true ↦ λ ht.
                 let after_br : Cpu Registers = record now.cpu {
                   registers = record now.cpu.registers { pc = from + 4 };
@@ -1553,7 +1586,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                     λ l m b_eq r_eq.
                       let pc_eq : from + 4 + jump_size + distance ≡ from + jump_if_size + distance =
                         omega only in
-                      taken ht l (same_meta_trans same_meta_after m) b_eq (
+                      taken ht l (same_meta_trans (same_meta_after {setting = setting}) m) b_eq (
                         subst (λ p. l.cpu.registers ≡ record now.cpu.registers { pc = p }) pc_eq
                           r_eq))
             | false ↦ λ hf.
@@ -1566,8 +1599,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                   grind_qf only (at_pc, ends_low_arm64 br_at, inv_eq, hf, skip_t) in
                 step_det (branch_cond 2 inv) (branch_cond (sign_extend 19 64 2) inv) from now
                   after_br br_at (rt_branch_cond 2 inv) (λ _ f. f) ok at_pc
-                  (not_taken hf (after_instruction (arm64 abi) setting now after_br) same_meta_after
-                    refl refl)
+                  (not_taken hf (after_instruction (arm64 abi) setting now after_br)
+                    (same_meta_after {setting = setting}) refl refl)
           ]
         refl
 
@@ -1575,11 +1608,11 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       → distance ≤ from + jump_size
       → AtArm64 setting.image (jump_back distance) from
       → now.cpu.registers.pc ≡ from
-      → Reaches (arm64 abi) setting Goal (
+      → Holds (
           after_instruction (arm64 abi) setting now (record now.cpu {
             registers = record now.cpu.registers { pc = from + jump_size - distance };
           }))
-      → Reaches (arm64 abi) setting Goal now
+      → Holds now
   jump_back_step distance from now inside placed at_pc next =
       let (ge4, aligned, near, _, em) = jump_back_at distance placed in
       let imm = (2 ^ 64 - (distance - 4) / 4) % 2 ^ 64 in
@@ -1603,7 +1636,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           → SameMeta now later
           → later.cpu.bytes ≡ now.cpu.bytes
           → later.cpu.registers ≡ record now.cpu.registers { pc = from + jump_size - distance }
-          → Reaches (arm64 abi) setting Goal later)
-      → Reaches (arm64 abi) setting Goal now
+          → Holds later)
+      → Holds now
   jump_back_runs distance from now inside placed at_pc next =
-      jump_back_step distance from now inside placed at_pc (next _ same_meta_after refl refl)
+      jump_back_step distance from now inside placed at_pc
+        (next _ (same_meta_after {setting = setting}) refl refl)

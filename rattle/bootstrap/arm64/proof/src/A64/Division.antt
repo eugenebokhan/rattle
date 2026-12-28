@@ -22,7 +22,8 @@ from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, first_arm64, jump_back_at, jump_if_at, size_of_assemble_mod4,
     size_of_emit_mod4, size_of_emit_valid, size_of_join_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
-    Runs, SameMeta, emit_runs, jump_back_runs, jump_if_runs, same_meta_refl, same_meta_trans
+    Runs, SameMeta, emit_runs, jump_back_runs, jump_if_runs, reaches_moves, same_meta_refl,
+    same_meta_trans
 from RattleMiniProof.Machine.Meaning use joined
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-nothing
 from native.Bool use eqb, ltb
