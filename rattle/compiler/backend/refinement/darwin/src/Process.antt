@@ -41,7 +41,7 @@ from RattleDarwinProcess.LibSystem use
     PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
     PthreadQueryEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
     WaitCall, can_call_libsystem, is_anonymous_map, may_wait, posix_key_of, prepare_call,
-    valid_call_stack, wait_call, wake_call
+    valid_call_stack, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -156,7 +156,7 @@ is_valid_launch dest f launch =
 
 pub data DarwinTask : Type 0 where
   ready : Registers → DarwinTask
-  blocked_ulock : WaitCall → (regs : Registers) → DarwinTask
+  blocked_ulock : WaitCall → (is_woken : Bool) (regs : Registers) → DarwinTask
   awaiting_posix :
       (spec : DarwinRow) (pending : OpenCall) (errno_addr : ℕ) (regs : Registers) → DarwinTask
   absent : DarwinTask
@@ -173,6 +173,14 @@ pub record DarwinProcess : Type 0 where
   pub ended : Option Status
   pub was_killed : Bool
   pub open_fds : ℕ → Bool
+
+abbrev pub is_asleep_at : (address : ℕ) → DarwinTask → Bool
+is_asleep_at address (blocked_ulock it false _) = eqb it.address address
+is_asleep_at _ _ = false
+
+abbrev pub wake_task : (is_woken : Bool) → DarwinTask → DarwinTask
+wake_task true (blocked_ulock it _ regs) = blocked_ulock it true regs
+wake_task _ task = task
 
 abbrev pub empty_ledger : Ledger
 empty_ledger = record { asked = λ _. 0; refused_maps = λ _. 0; refused_threads = 0 }
@@ -731,13 +739,17 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
       → it.address % 4 ≡ 0
       → may_wait it ≡ true
+      → all_read (rights_of_perms p.perms) it.address 4 ≡ true
       → read_le 4 p.mem.ram it.address ≡ trunc 32 it.expected
       → DarwinStep p
           (advancing tid)
-          (record p { tasks = set_task tid (blocked_ulock it before) p.tasks })
-  wake_ulock_woken : (tid : ThreadId) (it : WaitCall) (before after : Registers) (next_ram : ℕ → ℕ)
+          (record p { tasks = set_task tid (blocked_ulock it false before) p.tasks })
+  -- A sleeper may also return without a wake.
+  wake_ulock_woken :
+      (tid : ThreadId) (it : WaitCall) (is_woken : Bool) (before after : Registers)
+      (next_ram : ℕ → ℕ)
       → p.ended ≡ none
-      → p.tasks tid ≡ blocked_ulock it before
+      → p.tasks tid ≡ blocked_ulock it is_woken before
       → UlockWaitOutcome it true before after p.mem.ram next_ram (p.envs tid).errno_addr
       → DarwinStep p (advancing tid) (record p {
         tasks = set_task tid (ready after) p.tasks;
@@ -745,14 +757,19 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       })
   call_ulock_wake :
       (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (address : ℕ) (next_ram : ℕ → ℕ)
+      (is_woken : ThreadId → Bool)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
       → wake_call sym before ≡ some address
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → UlockWakeOutcome address before after p.mem.ram next_ram (p.envs tid).errno_addr
+      → UlockWakeOutcome address
+          (wakes_every sym before)
+          (λ other. is_asleep_at address (p.tasks other))
+          is_woken before after p.mem.ram next_ram
+          (p.envs tid).errno_addr
       → DarwinStep p (advancing tid) (record p {
-        tasks = set_task tid (ready after) p.tasks;
+        tasks = set_task tid (ready after) λ other. wake_task (is_woken other) (p.tasks other);
         mem = record p.mem { ram = next_ram };
       })
   -- The request snapshots the caller's bytes. Keep the same output buffers
@@ -836,9 +853,10 @@ abbrev pub is_tid_flush : ThreadId → DarwinLabel → Bool
 is_tid_flush tid (flushing t) = eqb t tid
 is_tid_flush _ _ = false
 
+-- A woken thread has to return, so a fair run cannot leave it blocked.
 abbrev pub is_task_stuck : DarwinTask → Bool
 is_task_stuck absent = true
-is_task_stuck (blocked_ulock it _) = not (is_some it.timeout)
+is_task_stuck (blocked_ulock it is_woken _) = not (is_woken || is_some it.timeout)
 is_task_stuck _ = false
 
 abbrev pub may_stay_darwin : HangingCalls → DarwinTask → Bool
@@ -983,9 +1001,9 @@ step_preserves_wx (call_pthread_query _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_exit _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_sched_yield _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_exit _ _ _ _ _ _ _ _ _ _) wx = wx
@@ -1027,9 +1045,9 @@ step_keeps_unkilled (call_pthread_query _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_exit _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_sched_yield _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wait_returns _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ e _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ e _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_request _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_exit _ _ _ _ e _ _ _ _ _) _ never = absurd (cc only never)

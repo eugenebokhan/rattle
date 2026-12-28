@@ -222,8 +222,10 @@ mod _ (link : Loaded) where
 
   -- A libSystem call has returned. The bytes that it changed or mapped are no code, before or after.
   pub after_call :
-      {p : DarwinProcess} {before : Cpu Registers} (after : Registers) (ram : ℕ → ℕ)
-      (perms : ℕ → PageProt) (trace : List Event) (ledger : Ledger) (changed : ℕ → Bool)
+      {p : DarwinProcess} {before : Cpu Registers} (tasks : ThreadId → DarwinTask)
+      (after : Registers) (ram : ℕ → ℕ) (perms : ℕ → PageProt) (trace : List Event)
+      (ledger : Ledger) (changed : ℕ → Bool)
+      → tasks 0 ≡ ready after
       → Executing p 0 before
       → p.mem.pending_stores 0 ≡ []
       → ((a : ℕ)
@@ -236,7 +238,7 @@ mod _ (link : Loaded) where
       → ((a : ℕ) → ram a < 256)
       → Executing
           (record p {
-            tasks = set_task 0 (ready after) p.tasks;
+            tasks = tasks;
             mem = record p.mem { ram = ram };
             perms = perms;
             trace = trace;
@@ -244,7 +246,7 @@ mod _ (link : Loaded) where
           })
           0
           (record { registers = after; bytes = ram })
-  after_call {p} after ram perms _ _ changed cur empty inert keeps cell bounded = record {
+  after_call {p} _ after ram perms _ _ changed at cur empty inert keeps cell bounded = record {
     active = record {
       alive = cur.active.alive;
       bindings = cur.active.bindings;
@@ -263,7 +265,7 @@ mod _ (link : Loaded) where
                   (λ yes. absurd (grind_qf only ((inert (r.pc + i) yes).1, runs))) λ no. no) in
           grind_qf only (fetched, byte 0 omega, byte 1 omega, byte 2 omega, byte 3 omega);
     };
-    task = refl;
+    task = at;
     view = rw empty refl;
     wx = λ a.
         by_test (changed a) (λ yes. grind_qf only (inert a yes).2)

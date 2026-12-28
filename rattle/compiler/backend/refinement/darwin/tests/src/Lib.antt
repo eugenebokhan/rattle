@@ -38,9 +38,10 @@ from RattleDarwinProcess.Dyld use
 from RattleDarwinProcess.Executable use IsCompiledFrom, LoadedSlicesPreserved, darwin_launched
 from RattleDarwinProcess.Instructions use Action, RunsInstruction, action, cpu_at, instruction_step
 from RattleDarwinProcess.LibSystem use
-    MmapOutcome, PosixCallEffect, accepts_thread, can_call_libsystem, is_anonymous_map,
-    is_valid_darwin_prot, posix_key_of, prepare_call, preserves_aapcs64, prot_of_darwin_flags,
-    reply_memory, result_value, returned_bits, thread_value
+    MmapOutcome, PosixCallEffect, UlockWakeOutcome, accepts_thread, can_call_libsystem, int_failed,
+    is_anonymous_map, is_valid_darwin_prot, posix_key_of, prepare_call, preserves_aapcs64,
+    prot_of_darwin_flags, reply_memory, result_value, returned_bits, thread_value, ulock_not_woken,
+    ulock_woke
 from RattleDarwinProcess.Library use
     EmbedsExport, IsCompiledLibraryFrom, codesign_preserves_library, library_implements_exports
 from RattleDarwinProcess.MachO use
@@ -50,10 +51,11 @@ from RattleDarwinProcess.MachO use
     mh_object, mh_pie, mh_twolevel, read_file_byte, with_code_signature
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinLabel, DarwinLaunch, DarwinProcess, DarwinRun, DarwinStep, DarwinTask,
-    DefinedAt, IsDarwinStart, MemStep, Reachable, absent, advancing, awaiting_posix, external_step,
-    fetch_entry, fetch_exec_word, fetch_text_word, flushing, halted_step, image_of_process,
-    init_process, inputs_of_launch, instruction_rights, is_valid_launch, ready, rights_of_perms,
-    set_task, snapshot, stays, step_then, with_inputs
+    DefinedAt, IsDarwinStart, MemStep, Reachable, absent, advancing, awaiting_posix, blocked_ulock,
+    external_step, fetch_entry, fetch_exec_word, fetch_text_word, flushing, halted_step,
+    image_of_process, init_process, inputs_of_launch, instruction_rights, is_asleep_at,
+    is_task_stuck, is_valid_launch, ready, rights_of_perms, set_task, snapshot, stays, step_then,
+    wake_task, with_inputs
 from RattleDarwinProcess.Threads use HasFairSimulation, darwin_simulation_runs_as
 from RattleDarwinProcessTests.Starting use
     IsFresh, darwin_apart, darwin_as_usual, darwin_inputs_start, darwin_starts_fresh, world_from
@@ -85,7 +87,7 @@ from RattleMachine.World use World
 from RattleMachineTests.Build use fn, over, usual_limits
 from RattleMachineTests.Run use ScriptCaller, at_root, thread_of
 from RattleMachineTests.Script use Script, no_scripts, op_script, ret_script, scripted_enter
-from RattleMemory.Memory use Memory
+from RattleMemory.Memory use Memory, ThreadId
 from RattleMemory.ThreadLocals use cleanup
 from RattleTrees.Node use op, ret
 from RattleTrees.Tree use node, pure, root
@@ -1137,13 +1139,13 @@ mod _ (launch : DarwinLaunch)
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd
         (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))
-  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ eq_t rs asked _ _ _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ eq_t rs asked _ _ _ _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd
         (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))
-  only_from_exit _ _ (DarwinStep.wake_ulock_woken tid _ _ _ _ _ eq_t _) =
+  only_from_exit _ _ (DarwinStep.wake_ulock_woken tid _ _ _ _ _ _ eq_t _) =
       absurd (cc only (main_task lp3 lr3 refl (λ _. grind_qf) eq_t λ h. cc only h).1)
-  only_from_exit _ _ (DarwinStep.call_ulock_wake _ _ _ _ _ _ _ eq_t rs asked _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wake _ _ _ _ _ _ _ _ eq_t rs asked _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd
         (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wake_call x _ ≡ some _) eq_s asked))
@@ -1817,6 +1819,43 @@ unfolding test_table
 write_from_registers =
     DarwinStep.call_posix_request 0 sym_write "write" write_spec io_regs pending_write refl refl
       refl refl refl refl refl
+
+-- A wake that reaches every waiter leaves none of them blocked for good.
+pub woken_cannot_stay :
+    {address errno : ℕ} {tasks : ThreadId → DarwinTask} {is_woken : ThreadId → Bool}
+    {before after : Registers} {ram next : ℕ → ℕ}
+    → UlockWakeOutcome address true
+        (λ tid. is_asleep_at address (tasks tid))
+        is_woken before after ram next errno
+    → trunc 32 (after.x 0) ≡ 0
+    → (tid : ThreadId) → is_asleep_at address (tasks tid) ≡ true
+    → is_task_stuck (wake_task (is_woken tid) (tasks tid)) ≡ false
+woken_cannot_stay {tasks = tasks} (ulock_woke _ _ (inr every) _ _ _) _ tid asleep =
+    by_task (tasks tid) asleep (every tid ∙ asleep)
+  where
+    by_task : {address : ℕ} {woken : Bool} (task : DarwinTask)
+        → is_asleep_at address task ≡ true
+        → woken ≡ true
+        → is_task_stuck (wake_task woken task) ≡ false
+    by_task (blocked_ulock _ _ _) _ woken = rw woken refl
+    by_task (ready _) awake _ = absurd (cc only awake)
+    by_task (awaiting_posix _ _ _ _) awake _ = absurd (cc only awake)
+    by_task absent awake _ = absurd (cc only awake)
+woken_cannot_stay (ulock_woke _ _ (inl (never, _)) _ _ _) _ _ _ = absurd (cc only never)
+woken_cannot_stay (ulock_not_woken _ _ _ _ _ failed _) woke _ _ = absurd (cc only (failed, woke))
+
+-- The kernel says that nobody waits only if nobody does.
+pub cannot_miss_waiter :
+    {address errno : ℕ} {every : Bool} {is_asleep is_woken : ThreadId → Bool}
+    {before after : Registers} {ram next : ℕ → ℕ}
+    → UlockWakeOutcome address every is_asleep is_woken before after ram next errno
+    → address % 4 ≡ 0
+    → ¬ (address ≡ 0)
+    → trunc 32 (after.x 0) ≡ int_failed
+    → (tid : ThreadId) → is_asleep tid ≡ false
+cannot_miss_waiter (ulock_woke _ _ _ _ woke _) _ _ failed = absurd (cc only (woke, failed))
+cannot_miss_waiter (ulock_not_woken error known _ nobody _ _ _) aligned real _ =
+    nobody (grind_qf only (known, aligned, real))
 
 abbrev write_exchange : ℕ → Exchange
 write_exchange n = record { request = pending_write.request; result = pos n; received = [] }

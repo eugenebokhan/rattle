@@ -35,6 +35,7 @@ from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -350,6 +351,11 @@ wake_call sym_os_sync_wake_any r = os_sync_wake r
 wake_call sym_os_sync_wake_all r = os_sync_wake r
 wake_call _ _ = none
 
+abbrev pub wakes_every : LibSysSym → Registers → Bool
+wakes_every sym_ulock_wake r = eqb (trunc 32 (r.x 0)) (ul_compare_and_wait + ulf_wake_all)
+wakes_every sym_os_sync_wake_all _ = true
+wakes_every _ _ = false
+
 -- A timeout of zero is refused before the word is read.
 abbrev pub may_wait : WaitCall → Bool
 may_wait it = elim it.timeout [ some ns ↦ not (eqb ns 0) | none ↦ true ]
@@ -383,26 +389,34 @@ pub data UlockWaitOutcome (it : WaitCall) (slept : Bool) (before after : Registe
       → (ram_after ≡ write_errno errno_addr error ram_before)
       → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
 
--- A wake that finds nobody fails with `ENOENT`, which can also happen just before a thread goes to
--- sleep. Nobody can wait at a null or misaligned address, and the kernel may refuse it.
+-- A wake fails with `ENOENT` only if nobody is asleep at the address. Nobody can wait at a null or
+-- misaligned address, and the kernel may refuse it.
 abbrev pub wake_errors : (address : ℕ) → List ℕ
 wake_errors address = enoent ∷ cond (eqb address 0 || not (eqb (address % 4) 0)) [ einval ] []
 
--- `___ulock_wake`, `_os_sync_wake_by_address_any`, and `_os_sync_wake_by_address_all`.
-pub data UlockWakeOutcome (address : ℕ) (before after : Registers) (ram_before ram_after : ℕ → ℕ)
-    (errno_addr : ℕ) : Type 0 where
+-- `___ulock_wake`, `_os_sync_wake_by_address_any`, and `_os_sync_wake_by_address_all`. The model
+-- also lets one of them succeed when nobody is asleep.
+pub data UlockWakeOutcome (address : ℕ) (every : Bool) (is_asleep is_woken : ThreadId → Bool)
+    (before after : Registers) (ram_before ram_after : ℕ → ℕ) (errno_addr : ℕ) : Type 0 where
   ulock_woke :
       (address % 4 ≡ 0)
+      → ((tid : ThreadId) → is_woken tid ≡ true → is_asleep tid ≡ true)
+      → ((every ≡ false) × ((tid : ThreadId) × (is_woken tid ≡ true)))
+        ⊎ ((tid : ThreadId) → is_woken tid ≡ is_asleep tid)
       → (preserves_aapcs64 before after ≡ true)
       → (trunc 32 (after.x 0) ≡ 0)
       → (ram_after ≡ ram_before)
-      → UlockWakeOutcome address before after ram_before ram_after errno_addr
+      → UlockWakeOutcome address every is_asleep is_woken before after ram_before ram_after
+          errno_addr
   ulock_not_woken : (error : ℕ)
       → (any (eqb error) (wake_errors address) ≡ true)
+      → ((tid : ThreadId) → is_woken tid ≡ false)
+      → (error ≡ enoent → (tid : ThreadId) → is_asleep tid ≡ false)
       → (preserves_aapcs64 before after ≡ true)
       → (trunc 32 (after.x 0) ≡ int_failed)
       → (ram_after ≡ write_errno errno_addr error ram_before)
-      → UlockWakeOutcome address before after ram_before ram_after errno_addr
+      → UlockWakeOutcome address every is_asleep is_woken before after ram_before ram_after
+          errno_addr
 
 -- `__exit(code)` and returning from `_main` via `sym_main_return_exit`.
 pub record ExitCallEffect (before : Registers) (code : ℕ) : Type 0 where

@@ -19,10 +19,11 @@ from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe
 from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_none, prot_rw, sym_mmap
 from RattleDarwinProcess.LibSystem use
     can_call_libsystem, eintr, einval, enoent, enomem, map_failed, may_wait, mmap_ok, mmap_refused,
-    preserves_aapcs64, ulock_failed, ulock_not_woken, wait_call, wait_errors, wake_call, write_errno
+    preserves_aapcs64, ulock_failed, ulock_not_woken, ulock_woke, wait_call, wait_errors, wake_call,
+    write_errno
 from RattleDarwinProcess.MachO use align_up_16k, darwin_page_size
 from RattleDarwinProcess.Process use
-    DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process,
+    DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process, is_asleep_at,
     reachable_unkilled_when_alive, set_task, snapshot, stays, step_then
 from RattleDenotation.Intrinsics use null
 use RattleDenotation.Operations
@@ -61,7 +62,7 @@ from RattleMachine.Proofs.Progress use
     Goes, by_option, latest_goes, load_goes, record_goes, required_goes, skips_none
 from RattleMachine.Thread use Caller, Computation, Thread, new_thread
 from RattleMachine.World use RequestChoice, World, access_at, perform, plain_access, refusals
-from RattleMemory.Memory use Memory, MemoryChoice, perform_memory, pointer_into
+from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, perform_memory, pointer_into
 from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, spawn_code
@@ -604,54 +605,73 @@ mod _ (link : Loaded) where
               0
               (routine_result o said.answer)
 
-    -- The kernel fails a call that asks for `it`, sets `errno` and returns -1.
-    abbrev Fails : (LibSysSym → Registers → Option ℕ) → (it : ℕ) → Type 0
-    Fails ask it =
-        (p : DarwinProcess) (symbol : LibSysSym) (before after : Registers)
-        → p.ended ≡ none
-        → p.tasks 0 ≡ DarwinTask.ready before
-        → p.loaded.table.resolve before.pc ≡ some symbol
-        → can_call_libsystem before p.mem 0 (p.envs 0).stack ≡ true
-        → ask symbol before ≡ some it
-        → preserves_aapcs64 before after ≡ true
-        → after.x 0 ≡ map_failed
-        → (error : ℕ) × (trace : List Event) × (ledger : Ledger) × DarwinStep p (advancing 0)
-            (record p {
-              tasks = set_task 0 (DarwinTask.ready after) p.tasks;
-              mem = record p.mem { ram = write_errno (p.envs 0).errno_addr error p.mem.ram };
+    -- What a libSystem call leaves in the registers.
+    abbrev back_with : ℕ → Registers → Registers
+    back_with value r = record (write_xzr true 0 value r) { pc = r.x 30 }
+
+    -- The kernel answers a call that asks for `it`, and writes at most `errno`.
+    abbrev Answers : (value : ℕ) → (LibSysSym → Registers → Option ℕ) → (it : ℕ) → Type 0
+    Answers value ask it =
+        (p : DarwinProcess) (symbol : LibSysSym) (before : Registers)
+        → let after = back_with value before in
+          p.ended ≡ none
+          → p.tasks 0 ≡ DarwinTask.ready before
+          → p.loaded.table.resolve before.pc ≡ some symbol
+          → can_call_libsystem before p.mem 0 (p.envs 0).stack ≡ true
+          → ask symbol before ≡ some it
+          → preserves_aapcs64 before after ≡ true
+          → (tasks : ThreadId → DarwinTask) × (tasks 0 ≡ DarwinTask.ready after)
+            × (ram : ℕ → ℕ) × ((ram ≡ p.mem.ram)
+                ⊎ ((error : ℕ) × (ram ≡ write_errno (p.envs 0).errno_addr error p.mem.ram)))
+            × (trace : List Event) × (ledger : Ledger) × DarwinStep p (advancing 0) (record p {
+              tasks = tasks;
+              mem = record p.mem { ram = ram };
               trace = trace;
               ledger = ledger;
             })
-          × (calls_in trace ≡ calls_in p.trace)
+            × (calls_in trace ≡ calls_in p.trace)
 
-    -- Nobody is there to wake.
-    wake_fails : (address : ℕ) → Fails wake_call address
-    wake_fails address p symbol before after live task bound can asks keeps failed = (enoent, _, _,
-        DarwinStep.call_ulock_wake 0 symbol before after address _ live task bound asks can
-          (ulock_not_woken enoent refl keeps (rw failed refl) refl),
-        refl)
+    -- It wakes whoever is asleep there. Nobody can sleep at a misaligned address.
+    wake_answers : (address : ℕ) → (value : ℕ) × (value < 2 ^ 64) × Answers value wake_call address
+    wake_answers address =
+        by_test (eqb (address % 4) 0)
+          (λ aligned. (0, omega,
+            λ p symbol before live task bound can asks keeps. (_, refl, _, inl refl, _, _,
+              DarwinStep.call_ulock_wake 0 symbol before (back_with 0 before) address _
+                (λ tid. is_asleep_at address (p.tasks tid)) live task bound asks can
+                (ulock_woke (grind_qf only aligned) (λ _ yes. yes) (inr λ _. refl) keeps refl refl),
+              refl)))
+          λ misaligned. (map_failed, omega,
+            λ p symbol before live task bound can asks keeps. (_, refl, _, inr (einval, refl), _, _,
+              DarwinStep.call_ulock_wake 0 symbol before (back_with map_failed before) address _
+                (λ _. false) live task bound asks can
+                (ulock_not_woken einval (grind_qf only misaligned) (λ _. refl)
+                  (λ same. absurd (cc only same)) keeps refl refl),
+              refl))
 
     -- A signal interrupts the wait, unless its timeout is zero, which the kernel refuses.
-    wait_fails : (address : ℕ) → address % 4 ≡ 0 → Fails (waited link) address
-    wait_fails address aligned p symbol before after live task bound can asks keeps failed =
+    wait_answers : (address : ℕ) → address % 4 ≡ 0 → Answers map_failed (waited link) address
+    wait_answers address aligned p symbol before live task bound can asks keeps =
         by_option (wait_call symbol before) (λ no. absurd (cc only (rw no at asks)))
           λ it found.
             let same : it.address ≡ address = some-injective _ _ (rw found at asks) in
             let error = cond (may_wait it) eintr einval in
             let allowed : any (eqb error) (wait_errors false it) ≡ true =
               by_test (may_wait it) (λ yes. rw yes refl) λ no. rw no refl in
-            (error, _, _,
-              DarwinStep.call_ulock_wait_returns 0 symbol before after it _ live task bound found
-                can (rw same aligned) (ulock_failed error allowed keeps (rw failed refl) refl),
+            (_, refl, _, inr (error, refl), _, _,
+              DarwinStep.call_ulock_wait_returns 0 symbol before (back_with map_failed before) it _
+                live task bound found can (rw same aligned)
+                (ulock_failed error allowed keeps refl refl),
               refl)
 
     -- No address range is free.
-    map_fails : (size : ℕ) → Fails asked_pages size
-    map_fails size p sym_mmap before after live task bound can asks keeps failed = (enomem, _, _,
-        DarwinStep.call_mmap 0 before after _ _ [ map_refused (before.x 1) ] live task bound can
-          (grind_qf only asks) (mmap_refused failed keeps refl refl refl),
+    map_fails : (size : ℕ) → Answers map_failed asked_pages size
+    map_fails size p sym_mmap before live task bound can asks keeps = (_, refl, _,
+        inr (enomem, refl), _, _,
+        DarwinStep.call_mmap 0 before (back_with map_failed before) _ _ [ map_refused (before.x 1) ]
+          live task bound can (grind_qf only asks) (mmap_refused refl keeps refl refl refl),
         drops_refusals p.trace [ map_refused (before.x 1) ] refl)
-    map_fails _ _ _ _ _ _ _ _ _ asks _ _ = absurd (none-ne-some _ asks)
+    map_fails _ _ _ _ _ _ _ _ asks _ = absurd (none-ne-some _ asks)
 
     -- A routine that makes one libSystem call about the address in X0, and ignores its result.
     record Sync (o : Builtin) (routine : Routine) (args : List Value) : Type 0 where
@@ -662,12 +682,13 @@ mod _ (link : Loaded) where
           → Room link now
           → now.cpu.registers.pc ≡ base link + offset
           → Reaches (cpu link) setting (Calling link ask (now.cpu.registers.x 0) now λ _. 0) now
-      fails : (now : State (cpu link))
+      answers : (now : State (cpu link))
           → IsCall (cpu link) setting routine args now
           → (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
             (w : World)
           → w.sleepers ≡ []
-          → Faults o next callers others w ⊎ Fails ask (now.cpu.registers.x 0)
+          → Faults o next callers others w
+            ⊎ ((value : ℕ) × (value < 2 ^ 64) × Answers value ask (now.cpu.registers.x 0))
       said : Answer o
       nothing : routine_result o said.answer ≡ unit
 
@@ -764,7 +785,7 @@ mod _ (link : Loaded) where
           entry = runtime_linked link wake Runtime.Wake offset refl found;
           ask = wake_call;
           walk = λ now has at. Waiting.wakes link now offset has code at;
-          fails = λ now _ _ _ _ _ _. inr (wake_fails (now.cpu.registers.x 0));
+          answers = λ now _ _ _ _ _ _. inr (wake_answers (now.cpu.registers.x 0));
           said = record {
             answer = tt;
             step = λ next callers _ w rested.
@@ -786,7 +807,7 @@ mod _ (link : Loaded) where
           entry = runtime_linked link wait Runtime.Wait offset refl found;
           ask = waited link;
           walk = λ now has at. Waiting.waits link now offset has code at;
-          fails = λ now ready next callers others w rested.
+          answers = λ now ready next callers others w rested.
               let does =
                 waits {pointer = pointer} {expected = expected} {has_timeout = has_timeout}
                   {nanoseconds = nanoseconds} in
@@ -799,7 +820,7 @@ mod _ (link : Loaded) where
               elim (waits_once pointer expected has_timeout next callers others w rested) [
                 | inl fault ↦ inl fault
                 | inr (_, _, _, (aligned, _, _, _)) ↦
-                    inr (wait_fails (now.cpu.registers.x 0) (rw same aligned))
+                    inr (map_failed, omega, wait_answers (now.cpu.registers.x 0) (rw same aligned))
               ];
           said = record {
             answer = tt;
@@ -820,10 +841,6 @@ mod _ (link : Loaded) where
         → is_errno link a ≡ false
     off_errno pair a present =
         grind_qf only (real_byte setting (usable pair.process) pair.mapped a present)
-
-    -- What a libSystem call leaves in the registers.
-    abbrev back_with : ℕ → Registers → Registers
-    back_with value r = record (write_xzr true 0 value r) { pc = r.x 30 }
 
     -- The main thread at the entry of `symbol`, with its stores drained.
     record Entered (now : State (cpu link)) (pair : Paired now) (symbol : LibSysSym) : Type 0 where
@@ -899,41 +916,42 @@ mod _ (link : Loaded) where
           bytes = λ a mine. same a (rw framed.memory (grind_qf only mine)) ∙ framed.bytes a mine;
         }
 
-    -- The kernel fails the call and returns to the routine.
-    call_fails :
+    -- The kernel returns to the routine.
+    call_answers :
         {ask : LibSysSym → Registers → Option ℕ} {gives : ℕ → ℕ} {origin now : State (cpu link)}
-        {it : ℕ}
+        {it value : ℕ}
+        → value < 2 ^ 64
         → Room link origin
-        → Fails ask it
+        → Answers value ask it
         → Calling link ask it origin gives now
         → Paired now
         → (later : State (cpu link)) × Paired later
           × SameMeta origin later
           × Framed link origin later
           × (later.cpu.registers.pc ≡ now.cpu.registers.x 30)
-          × (later.cpu.registers.x 0 ≡ map_failed)
-    call_fails {origin = origin} {now} has fails calling pair =
+          × (later.cpu.registers.x 0 ≡ value)
+    call_answers {origin = origin} {now} {value = value} fits has answers calling pair =
         let entered = enter has calling pair in
         let q = entered.process in
         let cur = entered.current in
         let r = now.cpu.registers in
         let errno = link.launch.errno_addr in
-        let after = back_with map_failed r in
-        let (error, trace, ledger, failing, silent) =
-          fails q calling.symbol r after cur.active.alive cur.task entered.bound entered.can
-            calling.asks (entered.keeps map_failed) refl in
-        let ram = write_errno errno error q.mem.ram in
-        let step : DarwinStep q (advancing 0) (record q {
-          tasks = set_task 0 (DarwinTask.ready after) q.tasks;
-          mem = record q.mem { ram = ram };
-          trace = trace;
-          ledger = ledger;
-        }) =
-          rw cur.env at failing in
-        let keeps : (a : ℕ) → is_errno link a ≡ false → ram a ≡ q.mem.ram a =
-          λ a off. write_le_outside 4 error errno a q.mem.ram (grind_qf only off) in
-        let bounded : (a : ℕ) → ram a < 256 =
-          λ a. write_le_lt_256 4 error errno a q.mem.ram (cur.bounded a) in
+        let after = back_with value r in
+        let (tasks, at, ram, stored, trace, ledger, step, silent) =
+          answers q calling.symbol r cur.active.alive cur.task entered.bound entered.can
+            calling.asks (entered.keeps value) in
+        let keeps : (a : ℕ) → is_errno link a ≡ false → ram a ≡ q.mem.ram a = λ a off. elim stored [
+          | inl same ↦ ap (λ f. f a) same
+          | inr (error, same) ↦
+              ap (λ f. f a) same
+              ∙ write_le_outside 4 error (q.envs 0).errno_addr a q.mem.ram
+                  (rw cur.env (grind_qf only off))
+        ] in
+        let bounded : (a : ℕ) → ram a < 256 = λ a. elim stored [
+          | inl same ↦ rw same (cur.bounded a)
+          | inr (error, same) ↦
+              rw same (write_le_lt_256 4 error (q.envs 0).errno_addr a q.mem.ram (cur.bounded a))
+        ] in
         let later : State (cpu link) = record now {
           cpu = record { registers = after; bytes = ram };
         } in
@@ -960,7 +978,8 @@ mod _ (link : Loaded) where
             retired = omega only (pair.retired, count_from pair.reached run);
             reached = continue_from pair.reached run;
             current =
-                after_call link after ram q.perms trace ledger (is_errno link) cur entered.empty
+                after_call link tasks after ram q.perms trace ledger (is_errno link) at cur
+                  entered.empty
                   (λ a within.
                     let runs_not : (q.perms a).executable ≡ false = rw (cur.errno a within) refl in
                     let no_image : (host link).setting.image.bytes a ≡ none =
@@ -971,11 +990,11 @@ mod _ (link : Loaded) where
             mapped = rw entered.perms pair.mapped;
           },
           same_meta_trans calling.meta meta,
-          frame_stays map_failed ram has calling.framed omega λ a mine. rw entered.seen (
+          frame_stays value ram has calling.framed fits λ a mine. rw entered.seen (
             keeps a (
               by_test (any (has_byte a) now.memory) (λ present. off_errno pair a present)
                 λ absent. grind_qf only (rw absent at mine, link.valid))),
-          refl, refl)
+          refl, omega only fits)
 
     mod _ (safe : IsSafe source) (bound : ℕ) where
       mod _ {Goal : State (cpu link) → Type 0}
@@ -1111,12 +1130,12 @@ mod _ (link : Loaded) where
           let has = room link call.does call.ready well_formed in
           advance {Goal = Calling link it.ask (now.cpu.registers.x 0) now λ _. 0}
             (λ later calling mine.
-              elim (it.fails now call.ready call.next call.callers mine.others mine.world
+              elim (it.answers now call.ready call.next call.callers mine.others mine.world
                 mine.rested) [
                   | inl fault ↦ rejects call calling.meta mine fault
-                  | inr fails ↦
+                  | inr (_, fits, gives) ↦
                       let (mid, paired, meta, framed, back, _) =
-                        call_fails has fails calling mine in
+                        call_answers fits has gives calling mine in
                       advance {Goal = Done link now unit}
                         (λ last (meta, finished) its.
                           answers call it.said again last meta (rw it.nothing finished) its)
@@ -1476,7 +1495,8 @@ mod _ (link : Loaded) where
                       (continue_from entered.run (step_then step stays))
                       (drops_refusals q.trace [] refl ∙ ap calls_in entered.trace)
                       (record { registers = after; bytes = ram })
-                      (after_call link after ram perms trace _ (in_range part) cur entered.empty
+                      (after_call link _ after ram perms trace _ (in_range part) refl cur
+                        entered.empty
                         (λ a within. (grind_qf only (remade.off_image a within),
                           rw (unused a within) refl, rw within refl))
                         (λ a off. (rw off refl, rw off refl))
@@ -1536,7 +1556,7 @@ mod _ (link : Loaded) where
               elim (search (2 ^ 47) (is_free entered.process.perms asked)) [
                 | none ↦
                     let (later, paired, meta, framed, back, failed) =
-                      call_fails has (map_fails asked) calling mine in
+                      call_answers {value = map_failed} omega has (map_fails asked) calling mine in
                     advance {Goal = Done link now (ptr null)}
                       (λ last (since, finished) its.
                         answers call said again last since finished its)
@@ -1694,8 +1714,8 @@ mod _ (link : Loaded) where
                                 (continue_from entered.run (step_then step stays))
                                 (ap calls_in entered.trace)
                                 (record { registers = after; bytes = q.mem.ram })
-                                (after_call link after q.mem.ram perms q.trace _ (in_range part) cur
-                                  entered.empty
+                                (after_call link _ after q.mem.ram perms q.trace _ (in_range part)
+                                  refl cur entered.empty
                                   (λ a within. (grind_qf only (remade.off_image a within),
                                     was_data a within, rw within refl))
                                   (λ a off. (refl, rw off refl))
