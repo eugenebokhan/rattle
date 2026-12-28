@@ -5,8 +5,8 @@
 
 from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
-from Rattle.assembler.specs.Lemmas.Bytes use load-stored, stored_writes
-from Rattle.assembler.specs.Machine use stored
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Step use Registers, bits_of, exec_instr, is_stxr_fail, read_gpr_w, write_xzr
 from RattleArm64.Syntax use
@@ -16,12 +16,14 @@ from RattleArm64.Words use
 from RattleDarwinProcess.Dyld use
     LibSysSym, is_valid_libsys_sym, lookup_libsys_name, sym_os_sync_wait, sym_os_sync_wait_timeout,
     sym_os_sync_wake_all, sym_os_sync_wake_any
-from RattleDarwinProcess.LibSystem use os_clock_mach_absolute_time, wait_call, wake_call
+from RattleDarwinProcess.LibSystem use
+    WaitCall, holds_words, os_clock_mach_absolute_time, preserves_aapcs64, wait_call, wake_call,
+    wakes_every
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleFunction.Processor use Cpu, Setting
 from RattleFunction.Simulation use State, after_instruction, plain_rights
 from RattleLanguage.Bytes use Range
-from RattleLanguage.Options use bind
+from RattleLanguage.Options use bind, is_some
 from RattleMini.Code use Code, size_of, ◌++◌
 from RattleMiniArm64.Code use emit, jump, jump_if, jump_if_size, jump_size
 from RattleMiniArm64.Directory use calls_made
@@ -43,11 +45,11 @@ from RattleMiniArm64Proof.Services use
 from RattleMiniArm64Proof.Step use
     Moves, SameMeta, emit_runs, jump_if_runs, jump_runs, same_meta_trans, step_det
 from RattleMiniProof.Machine.Placed use past, size_of-join
-from native.Bool use eqb
+from native.Bool use all_below, eqb, ltb, of_all_below
 from native.List use get_elem?
-from std.Bool use Bool, cond, false, true
+from std.Bool use Bool, cond, false, not, true, ◌||◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
-from std.Option use Option, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 mod _ (link : Loaded) (stack : Range) where
@@ -89,6 +91,34 @@ mod _ (link : Loaded) (stack : Range) where
     pub framed : Framed link stack origin now
     pub resumes : Tail After gives (now.cpu.registers.x 30)
 
+  -- The same call, by less than it says.
+  pub asks_for :
+      {After : Goals} {A B : Type 0} {ask : LibSysSym → Registers → Option A}
+      {other : LibSysSym → Registers → Option B} {it : A} {seen : B} {origin now : State (cpu link)}
+      {gives : ℕ → ℕ}
+      → ((symbol : LibSysSym) (r : Registers) → ask symbol r ≡ some it → other symbol r ≡ some seen)
+      → Calling After ask it origin gives now
+      → Calling After other seen origin gives now
+  asks_for {now = now} sees calling = record {
+    symbol = calling.symbol;
+    is_valid = calling.is_valid;
+    at = calling.at;
+    asks = sees calling.symbol now.cpu.registers calling.asks;
+    meta = calling.meta;
+    framed = calling.framed;
+    resumes = calling.resumes;
+  }
+
+  -- The address whose waiters a call wakes, and whether it wakes them all.
+  abbrev pub wake_request : LibSysSym → Registers → Option (ℕ × Bool)
+  wake_request symbol r = bind (wake_call symbol r) λ address. some (address, wakes_every symbol r)
+
+  -- What the arguments of the wait routine ask for.
+  pub record Asked (r : Registers) (it : WaitCall) : Type 0 where
+    pub address : it.address ≡ r.x 0
+    pub expected : trunc 32 it.expected ≡ trunc 32 (r.x 1)
+    pub has_timeout : is_some it.timeout ≡ not (eqb (r.x 2 % 256) 0)
+
   -- The registers that a frame rests on, and all of memory.
   pub record Keeps (old new : Cpu Registers) : Type 0 where
     pub words : WordsWellFormed new.registers
@@ -115,6 +145,61 @@ mod _ (link : Loaded) (stack : Range) where
     tables = meta.tables ∙ was.tables;
     bytes = λ a own. rw kept.bytes (was.bytes a own);
   }
+
+  -- The frame outlives a call that keeps what the ABI asks and leaves these bytes alone.
+  pub answered : {origin now later : State (cpu link)}
+      → Framed link stack origin now
+      → SameMeta now later
+      → preserves_aapcs64 now.cpu.registers later.cpu.registers ≡ true
+      → ((a : ℕ)
+          → a - now.cpu.registers.sp < 16
+          → now.cpu.registers.sp ≤ a
+          → later.cpu.bytes a ≡ now.cpu.bytes a)
+      → ((a : ℕ) → is_callers link stack origin a ≡ true → later.cpu.bytes a ≡ now.cpu.bytes a)
+      → Framed link stack origin later
+  answered {now = now} {later} was meta saves frame callers =
+      let old = now.cpu.registers in
+      let new = later.cpu.registers in
+      let same_sp : new.sp ≡ old.sp = grind_qf only saves in
+      let all_gpr : all_below 29 (λ i. ltb i 19 || eqb (new.x i) (old.x i)) ≡ true =
+        grind_qf only saves in
+      let all_simd : all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (new.v i)) (trunc 64 (old.v i)))
+          ≡ true =
+        grind_qf only saves in
+      let all_words : holds_words new ≡ true = grind_qf only saves in
+      let restored : (from : ℕ)
+          → old.sp ≤ from
+          → from + 8 ≤ old.sp + 16
+          → load 8 from later.cpu.bytes ≡ load 8 from now.cpu.bytes =
+        λ from low high.
+          load_cong 8 from from now.cpu.bytes later.cpu.bytes
+            λ i inside. ap (λ n. n % 256) (frame (from + i) omega omega) in
+      record {
+        words =
+            (λ i low. grind_qf only (of_all_below 31 (λ i. ltb (new.x i) (2 ^ 64)) all_words i low),
+              rw same_sp was.words.1);
+        sp = rw same_sp was.sp;
+        gpr = λ i lo hi.
+            let same : new.x i ≡ old.x i =
+              grind_qf only
+                (of_all_below 29 (λ i. ltb i 19 || eqb (new.x i) (old.x i)) all_gpr i
+                    (omega only hi),
+                  lo) in
+            same ∙ was.gpr i lo hi;
+        simd = λ i lo hi.
+            let same : trunc 64 (new.v i) ≡ trunc 64 (old.v i) =
+              grind_qf only
+                (of_all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (new.v i)) (trunc 64 (old.v i)))
+                    all_simd i (omega only hi),
+                  lo) in
+            same ∙ was.simd i lo hi;
+        tpidrro = grind_qf only (saves, was.tpidrro);
+        saved_fp = rw same_sp (restored old.sp omega omega ∙ was.saved_fp);
+        saved_lr = rw same_sp (restored (old.sp + 8) omega omega ∙ was.saved_lr);
+        memory = meta.memory ∙ was.memory;
+        tables = meta.tables ∙ was.tables;
+        bytes = λ a mine. callers a mine ∙ was.bytes a mine;
+      }
 
   -- Below the caller's SP nothing is the caller's.
   callers_are_above : (origin : State (cpu link)) (a : ℕ)
@@ -206,10 +291,6 @@ mod _ (link : Loaded) (stack : Range) where
   pub joins :
       (instr : Instr) (rest : Code) → size_of rest % 4 ≡ 0 → size_of (emit instr ++ rest) % 4 ≡ 0
   joins instr rest ok = size_of_join_mod4 (emit instr) rest (size_of_emit_mod4 instr) ok
-
-  -- The address that a wait names, without what it compares or how long it may sleep.
-  abbrev pub waited : LibSysSym → Registers → Option ℕ
-  waited symbol r = bind (wait_call symbol r) λ it. some it.address
 
   mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
     instance abbrev moving : Moves Goal
@@ -369,6 +450,7 @@ mod _ (link : Loaded) (stack : Range) where
             → At origin later
                 (λ i. cond (eqb i rd) (trunc (bits_of wide) value) (args i))
                 (past (emit instr) pc)
+            → later.cpu.registers.nzcv ≡ now.cpu.registers.nzcv
             → Goal later)
         → Goal now
     puts {now = now} {args = args} {pc = pc} instr wide rd value here small placed rt no_fail ok
@@ -388,7 +470,8 @@ mod _ (link : Loaded) (stack : Range) where
             tpidrro = grind_qf only small;
             bytes = refl;
           })
-          (λ i lt. grind_qf only (here.holds i lt, small)) λ later there _. next later there
+          (λ i lt. grind_qf only (here.holds i lt, small))
+          λ later there same. next later there (rw same (grind_qf only small))
 
     pub sets : {origin now : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ} (value rd : ℕ)
         → At origin now args pc
@@ -399,6 +482,7 @@ mod _ (link : Loaded) (stack : Range) where
             → At origin later
                 (λ i. cond (eqb i rd) (trunc 64 value) (args i))
                 (past (emit (mov_wide true movz 0 value rd)) pc)
+            → later.cpu.registers.nzcv ≡ now.cpu.registers.nzcv
             → Goal later)
         → Goal now
     sets value rd here fits small placed =
@@ -462,7 +546,7 @@ mod _ (link : Loaded) (stack : Range) where
           {args = later.cpu.registers.x} 0 0
           (record { meta = meta; framed = framed; at = at; holds = λ _ _. refl }) omega omega
           clear_at
-          λ _ there.
+          λ _ there _.
             restores link stack {Goal = After origin 0} ⦃carries = ends.carries origin 0⦄ _ has
               there.framed pop_at there.at
               λ _ more finished.
@@ -482,8 +566,12 @@ mod _ (link : Loaded) (stack : Range) where
           → Imported second name2 symbol2
           → At origin now args (base link + here)
           → AtArm64 setting.image (either_call c here first second) (base link + here)
-          → ((r : Registers) → ((i : ℕ) → i < 16 → r.x i ≡ args i) → ask symbol1 r ≡ some it)
-          → ((r : Registers) → ((i : ℕ) → i < 16 → r.x i ≡ args i) → ask symbol2 r ≡ some it)
+          → (cond_holds c now.cpu.registers.nzcv ≡ false
+              → (r : Registers) → ((i : ℕ) → i < 16 → r.x i ≡ args i)
+              → ask symbol1 r ≡ some it)
+          → (cond_holds c now.cpu.registers.nzcv ≡ true
+              → (r : Registers) → ((i : ℕ) → i < 16 → r.x i ≡ args i)
+              → ask symbol2 r ≡ some it)
           → ((later : State (cpu link)) → Calling After ask it origin (λ _. 0) later → Goal later)
           → Goal now
       either ask it {origin} {now} {args} c here first second {name1} {name2} {symbol1} {symbol2}
@@ -513,23 +601,23 @@ mod _ (link : Loaded) (stack : Range) where
           let sum2 = size_of-join find2 blr16 in
           jump_if_runs c (size_of one + jump_size) (base link + here) now not_al not_nv skip_one_at
             start.at
-            (λ _ later meta bytes regs.
+            (λ holds later meta bytes regs.
               let there = jumped _ start meta bytes regs in
               calls ask it origin (λ _. 0) two_off second name2 symbol2 later
                 (i2.fits, i2.enabled, i2.named, i2.found, i2.is_valid) there.meta there.framed
                 (moved_arm64 (omega only (s1, s2)) find2_at)
                 (moved_arm64 (omega only (s1, s2)) blr2_at) (there.at ∙ omega only)
-                (λ r same. asks2 r λ i small. same i small ∙ there.holds i small)
+                (λ r same. asks2 holds r λ i small. same i small ∙ there.holds i small)
                 (λ caller last has more framed at.
                   ending caller last has more framed (omega only (at, sum2)))
                 next)
-            λ _ later meta bytes regs.
+            λ holds later meta bytes regs.
               let there = jumped _ start meta bytes regs in
               calls ask it origin (λ _. 0) one_off first name1 symbol1 later
                 (i1.fits, i1.enabled, i1.named, i1.found, i1.is_valid) there.meta there.framed
                 (moved_arm64 (omega only s1) find1_at) (moved_arm64 (omega only s1) blr1_at)
                 (there.at ∙ omega only)
-                (λ r same. asks1 r λ i small. same i small ∙ there.holds i small)
+                (λ r same. asks1 holds r λ i small. same i small ∙ there.holds i small)
                 (λ caller back has more framed at.
                   jump_runs {Holds = After caller 0}
                     ⦃moves = moves link stack ⦃carries = ends.carries caller 0⦄⦄ (size_of two) _
@@ -548,7 +636,11 @@ mod _ (link : Loaded) (stack : Range) where
           → Present link offset (wake_code link.hints.sizes offset)
           → origin.cpu.registers.pc ≡ base link + offset
           → ((later : State (cpu link))
-              → Calling After wake_call (origin.cpu.registers.x 0) origin (λ _. 0) later
+              → Calling After wake_request
+                  (origin.cpu.registers.x 0, not (eqb (origin.cpu.registers.x 1) 1))
+                  origin
+                  (λ _. 0)
+                  later
               → Goal later)
           → Goal origin
       unfolding wake_code load_got_at
@@ -568,45 +660,53 @@ mod _ (link : Loaded) (stack : Range) where
           let (push_at, h1) = split_arm64 push_fp_lr c1 push4 head_at in
           let (test_at, h2) = pops test c2 h1 in
           let (size_at, flags_at) = pops size (emit flags) h2 in
-          enters _ origin has push_at at_pc λ _ s1. compares 1 1 s1 omega omega test_at λ _ s2 _.
-            sets 4 1 s2 omega omega size_at λ _ s3. sets 0 2 s3 omega omega flags_at λ _ s4.
-              either wake_call (origin.cpu.registers.x 0) ne here 4 5
-                {name1 = "_os_sync_wake_by_address_any"} {name2 = "_os_sync_wake_by_address_all"}
-                {symbol1 = sym_os_sync_wake_any} {symbol2 = sym_os_sync_wake_all}
-                (λ never. absurd (cc only never)) (λ never. absurd (cc only never))
-                (record {
-                  fits = omega;
-                  enabled = refl;
-                  named = refl;
-                  found = refl;
-                  is_valid = refl;
-                })
-                (record {
-                  fits = omega;
-                  enabled = refl;
-                  named = refl;
-                  found = refl;
-                  is_valid = refl;
-                })
-                (record {
-                  meta = s4.meta;
-                  framed = s4.framed;
-                  at =
-                      s4.at
-                      ∙ omega only (size_of-join push_fp_lr c1, size_of-join (emit test) c2,
-                          size_of-join (emit size) (emit flags));
-                  holds = s4.holds;
-                })
-                (moved_arm64 (omega only) rest)
-                (λ r same. rw (same 0 omega, same 1 omega, same 2 omega) refl)
-                (λ r same. rw (same 0 omega, same 1 omega, same 2 omega) refl) next
+          enters _ origin has push_at at_pc λ _ s1.
+            compares 1 1 s1 omega omega test_at λ _ s2 tells.
+              sets 4 1 s2 omega omega size_at λ _ s3 f3. sets 0 2 s3 omega omega flags_at λ _ s4 f4.
+                either wake_request
+                  (origin.cpu.registers.x 0, not (eqb (origin.cpu.registers.x 1) 1)) ne here 4 5
+                  {name1 = "_os_sync_wake_by_address_any"} {name2 = "_os_sync_wake_by_address_all"}
+                  {symbol1 = sym_os_sync_wake_any} {symbol2 = sym_os_sync_wake_all}
+                  (λ never. absurd (cc only never)) (λ never. absurd (cc only never))
+                  (record {
+                    fits = omega;
+                    enabled = refl;
+                    named = refl;
+                    found = refl;
+                    is_valid = refl;
+                  })
+                  (record {
+                    fits = omega;
+                    enabled = refl;
+                    named = refl;
+                    found = refl;
+                    is_valid = refl;
+                  })
+                  (record {
+                    meta = s4.meta;
+                    framed = s4.framed;
+                    at =
+                        s4.at
+                        ∙ omega only (size_of-join push_fp_lr c1, size_of-join (emit test) c2,
+                            size_of-join (emit size) (emit flags));
+                    holds = s4.holds;
+                  })
+                  (moved_arm64 (omega only) rest)
+                  (λ taken r same.
+                    rw (same 0 omega, same 1 omega, same 2 omega)
+                      (grind_qf only (taken, f4, f3, tells)))
+                  (λ taken r same.
+                    rw (same 0 omega, same 1 omega, same 2 omega)
+                      (grind_qf only (taken, f4, f3, tells)))
+                  next
 
       pub waits : (origin : State (cpu link)) (offset : ℕ)
           → Room link stack origin
           → Present link offset (wait_code link.hints.sizes offset)
           → origin.cpu.registers.pc ≡ base link + offset
-          → ((later : State (cpu link))
-              → Calling After waited (origin.cpu.registers.x 0) origin (λ _. 0) later
+          → ((later : State (cpu link)) (it : WaitCall)
+              → Asked origin.cpu.registers it
+              → Calling After wait_call it origin (λ _. 0) later
               → Goal later)
           → Goal origin
       unfolding wait_code load_got_at
@@ -647,21 +747,38 @@ mod _ (link : Loaded) (stack : Range) where
               time_at (rt_logical_shift64 op_orr 3 31 5) (λ _ never. never)
               (grind_qf only
                 (s1.at, ends_low_arm64 time_at, size_of_emit_valid time time_at.placed.is_valid))
-              λ n2 s2.
+              λ n2 s2 _.
                 puts timed false 6 (ubfm_op 32 (trunc 32 (n2.cpu.registers.x 2)) 0 7) s2 omega
                   timed_at (rt_ubfm32 0 7 2 6) (λ _ never. never)
                   (grind_qf only (s2.at, ends_low_arm64 timed_at,
                     size_of_emit_valid timed timed_at.placed.is_valid))
-                  λ n3 s3.
+                  λ n3 s3 _.
                     puts expected true 1 (ubfm_op 64 (n3.cpu.registers.x 1) 0 31) s3 omega
                       expected_at (rt_ubfm64 0 31 1 1) (λ _ never. never)
                       (grind_qf only (s3.at, ends_low_arm64 expected_at, s3.framed.words.0 1 omega,
                         size_of_emit_valid expected expected_at.placed.is_valid))
-                      λ _ s4. sets 4 2 s4 omega omega size_at λ _ s5.
-                        sets 0 3 s5 omega omega flags_at λ _ s6.
-                          sets os_clock_mach_absolute_time 4 s6 omega omega clock_at λ _ s7.
-                            compares 0 6 s7 omega omega test_at λ _ s8 _.
-                              either waited (origin.cpu.registers.x 0) eq here 3 2
+                      λ _ s4 _. sets 4 2 s4 omega omega size_at λ _ s5 _.
+                        sets 0 3 s5 omega omega flags_at λ _ s6 _.
+                          sets os_clock_mach_absolute_time 4 s6 omega omega clock_at λ _ s7 _.
+                            compares 0 6 s7 omega omega test_at λ _ s8 tells.
+                              let long = trunc 64 (
+                                bit_or 0 (
+                                  trunc 64
+                                    (shift_lsl 64 (read_gpr_w true n1.cpu.registers 3) 0))) in
+                              let timed_out =
+                                trunc 32 (ubfm_op 32 (trunc 32 (n2.cpu.registers.x 2)) 0 7) in
+                              let it : WaitCall = record {
+                                address = origin.cpu.registers.x 0;
+                                expected = trunc 64 (ubfm_op 64 (n3.cpu.registers.x 1) 0 31);
+                                timeout = cond (eqb timed_out 0) none (some long);
+                              } in
+                              let asked : Asked origin.cpu.registers it = record {
+                                address = refl;
+                                expected =
+                                    grind_qf only (s3.holds 1 omega, s1.framed.words.0 1 omega);
+                                has_timeout = grind_qf only (s2.holds 2 omega);
+                              } in
+                              either wait_call it eq here 3 2
                                 {name1 = "_os_sync_wait_on_address_with_timeout"}
                                 {name2 = "_os_sync_wait_on_address"}
                                 {symbol1 = sym_os_sync_wait_timeout} {symbol2 = sym_os_sync_wait}
@@ -693,10 +810,11 @@ mod _ (link : Loaded) (stack : Range) where
                                   holds = s8.holds;
                                 })
                                 (moved_arm64 (omega only) rest)
-                                (λ r same.
+                                (λ taken r same.
                                   rw (same 0 omega, same 1 omega, same 2 omega, same 3 omega,
-                                      same 4 omega)
-                                    refl)
-                                (λ r same.
-                                  rw (same 0 omega, same 1 omega, same 2 omega, same 3 omega) refl)
-                                next
+                                      same 4 omega, same 5 omega)
+                                    (grind_qf only (taken, tells)))
+                                (λ taken r same.
+                                  rw (same 0 omega, same 1 omega, same 2 omega, same 3 omega)
+                                    (grind_qf only (taken, tells)))
+                                λ later calling. next later it asked calling

@@ -47,7 +47,7 @@ from RattleFunction.Simulation use
 from RattleInstances.Proofs.ToMir use thread_step
 from RattleLanguage.Bytes use Range, in_range, range, read_number
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, map_pages, unmap_pages
-from RattleLanguage.Options use any
+from RattleLanguage.Options use any, bind
 from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, u64, user_abort
 from RattleLanguage.Target use Target, apple_arm64
 from RattleLanguage.Types use scalar
@@ -97,7 +97,7 @@ from RattleMiniArm64Proof.StaticBytes use image_off_errno
 from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
 use RattleMiniArm64Proof.Waiting
-from RattleMiniArm64Proof.Waiting use Calling, Done, Ends, Goals, Tail, waited
+from RattleMiniArm64Proof.Waiting use Calling, Done, Ends, Goals, Tail, asks_for
 from RattleMiniProof.Host use Describes
 from RattleThreads.Proofs.Sharing.Blocks use becomes_itself, block_at, block_cases
 from RattleThreads.Proofs.Sharing.Cutting use cutting_found, cutting_is_possible
@@ -659,21 +659,20 @@ mod _ (link : Loaded) where
                   (λ same. absurd (cc only same)) keeps refl refl),
               refl))
 
-    -- A signal interrupts the wait, unless its timeout is zero, which the kernel refuses.
-    wait_answers : (address : ℕ)
-        → address % 4 ≡ 0
-        → Answers map_failed (waited link (whole_stack link)) address
-    wait_answers address aligned p symbol before live task bound can asks keeps =
+    abbrev waited : LibSysSym → Registers → Option ℕ
+    waited symbol r = bind (wait_call symbol r) λ it. some it.address
+
+    -- A signal interrupts the wait, unless the kernel refuses it.
+    wait_answers : (address : ℕ) → Answers map_failed waited address
+    wait_answers address p symbol before live task bound can asks keeps =
         by_option (wait_call symbol before) (λ no. absurd (cc only (rw no at asks)))
           λ it found.
-            let same : it.address ≡ address = some-injective _ _ (rw found at asks) in
             let error = cond (may_wait it) eintr einval in
             let allowed : any (eqb error) (wait_errors false it) ≡ true =
               by_test (may_wait it) (λ yes. rw yes refl) λ no. rw no refl in
             (_, refl, _, inr (error, refl), _, _,
               DarwinStep.call_ulock_wait_returns 0 symbol before (back_with map_failed before) it _
-                live task bound found can (rw same aligned)
-                (ulock_failed error allowed keeps refl refl),
+                live task bound found can (ulock_failed error allowed keeps refl refl),
               refl)
 
     -- No address range is free.
@@ -805,7 +804,9 @@ mod _ (link : Loaded) where
                 {Goal = Reaches (cpu link) setting (
                   Calling link (whole_stack link) (Back link) wake_call (now.cpu.registers.x 0) now
                     λ _. 0)}
-                now offset has code at λ _. arrives;
+                now offset has code at
+                λ _ calling. arrives (
+                  asks_for link (whole_stack link) (λ symbol r found. grind_qf only found) calling);
           answers = λ now _ _ _ _ _ _. inr (wake_answers (now.cpu.registers.x 0));
           said = record {
             answer = tt;
@@ -826,28 +827,18 @@ mod _ (link : Loaded) where
         some (record {
           offset = offset;
           entry = runtime_linked link wait Runtime.Wait offset refl found;
-          ask = waited link (whole_stack link);
+          ask = waited;
           walk = λ now has at.
               Waiting.waits link (whole_stack link) (reaches_back link)
                 {Goal = Reaches (cpu link) setting (
-                  Calling link (whole_stack link) (Back link) (waited link (whole_stack link))
-                    (now.cpu.registers.x 0) now λ _. 0)}
-                now offset has code at λ _. arrives;
-          answers = λ now ready next callers others w rested.
-              let does =
-                waits {pointer = pointer} {expected = expected} {has_timeout = has_timeout}
-                  {nanoseconds = nanoseconds} in
-              let start = rw (signature_of_routine setting does).0 at ready.passes in
-              let same : now.cpu.registers.x 0 ≡ pointer.address =
-                (represents_of_holds (as_x86 declarations) refl
-                  (Describes (base link) (places link.hints)) now.memory (now.cpu.registers.x 0)
-                  (ptr pointer) _ refl (start.words.0 0 omega)
-                  (holds_to_x86 link.arm start.has_arguments.0)).1 in
-              elim (waits_once pointer expected has_timeout next callers others w rested) [
-                | inl fault ↦ inl fault
-                | inr (_, _, _, (aligned, _, _, _)) ↦
-                    inr (map_failed, omega, wait_answers (now.cpu.registers.x 0) (rw same aligned))
-              ];
+                  Calling link (whole_stack link) (Back link) waited (now.cpu.registers.x 0) now
+                    λ _. 0)}
+                now offset has code at
+                λ _ it asked calling. arrives (
+                  asks_for link (whole_stack link)
+                    (λ symbol r found. rw found (rw asked.address refl)) calling);
+          answers =
+              λ now _ _ _ _ _ _. inr (map_failed, omega, wait_answers (now.cpu.registers.x 0));
           said = record {
             answer = tt;
             step = λ next callers others w rested.

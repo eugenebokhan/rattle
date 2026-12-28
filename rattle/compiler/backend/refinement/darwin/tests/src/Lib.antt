@@ -1120,11 +1120,11 @@ mod _ (launch : DarwinLaunch)
       absurd (cc only (exit_symbol eq_t rs))
   only_from_exit _ _ (DarwinStep.call_pthread_exit _ _ _ eq_t rs _ _) =
       absurd (cc only (exit_symbol eq_t rs))
-  only_from_exit _ _ (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ _ eq_t rs asked _ _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ _ eq_t rs asked _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd
         (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))
-  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ eq_t rs asked _ _ _ _ _) =
+  only_from_exit _ _ (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ eq_t rs asked _ _ _ _) =
       let eq_s = some-injective _ _ (exit_symbol eq_t rs) in
       absurd
         (cc only (subst (λ x. RattleDarwinProcess.LibSystem.wait_call x _ ≡ some _) eq_s asked))

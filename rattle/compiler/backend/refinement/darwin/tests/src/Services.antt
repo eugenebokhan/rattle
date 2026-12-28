@@ -10,9 +10,9 @@ from RattleArm64.Words use empty_flags, write_le
 from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDarwin.SystemCalls use darwin_row
 from RattleDarwinProcess.Dyld use
-    LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait_timeout,
-    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread
-from RattleDarwinProcess.LibSystem use preserves_aapcs64
+    LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait,
+    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread
+from RattleDarwinProcess.LibSystem use efault, eintr, einval, enomem, preserves_aapcs64, wait_errors
 from RattleDarwinProcess.Process use ThreadEnv
 from RattleDarwinProcess.Services use own_service, transfer_at, trap_service
 from RattleLanguage.Bytes use range
@@ -92,7 +92,7 @@ own_calls = (refl, refl, refl, refl, refl, refl)
 pub sleeping_calls :
     (asks sym_os_sync_wait_timeout [ 0x9000, 2 ^ 32 + 7, 4, 0, 32, 100 ]
       ≡ some (waits 0x9000 7 (some (range 0 0))))
-    × (asks sym_os_sync_wait_timeout [ 0x9002, 7, 4, 0, 32, 100 ] ≡ none)
+    × (asks sym_os_sync_wait [ 0x9002, 7, 4, 0 ] ≡ some (waits 0x9002 7 none))
     × (asks sym_os_sync_wake_any [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 (some 1)))
     × (asks sym_os_sync_wake_all [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 none))
 sleeping_calls = (refl, refl, refl, refl)
@@ -111,3 +111,10 @@ pub registers_hold_words :
     (preserves_aapcs64 (passing []) (returned (2 ^ 64 - 1)) ≡ true)
     × (preserves_aapcs64 (passing []) (returned (2 ^ 64)) ≡ false)
 registers_hold_words = (refl, refl)
+
+-- Apple's kernel answers a wait at a null or misaligned address with `EINVAL`.
+pub refuses_bad_words :
+    let at = λ (address : ℕ).
+      wait_errors false (record { address = address; expected = 0; timeout = none }) in
+    (at 0 ≡ [ einval ]) × (at 0x5002 ≡ [ einval ]) × (at 0x5004 ≡ [ eintr, efault, enomem ])
+refuses_bad_words = (refl, refl, refl)

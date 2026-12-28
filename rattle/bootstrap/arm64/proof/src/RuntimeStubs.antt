@@ -1,0 +1,601 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linked runtime does what the proof about threads asks of a runtime.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Machine use bit
+from Rattle.object.types use symbol-Runtime as Runtime
+from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use
+    holds_of_represents, holds_unit, represents_of_holds
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwinProcess.Dyld use
+    LibSysSym, is_valid_libsys_sym, sym_os_sync_wait, sym_os_sync_wait_deadline,
+    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_ulock_wait,
+    sym_ulock_wait2, sym_ulock_wake
+from RattleDarwinProcess.LibSystem use
+    WaitCall, map_failed, posix_row_of, preserves_aapcs64, wait_call
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use ThreadEnv
+from RattleDarwinProcess.Services use OwnAnswer, own_service
+from RattleDenotation.Intrinsics use null
+from RattleDenotation.Operations use Builtin, Request, on_memory, on_world
+from RattleFunction.Operations use IsRoutine, number, wake_count
+from RattleFunction.Processor use Cpu, Routine, map_pages, remap_pages, unmap_pages, wait, wake
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Moves use public_is_shared
+from RattleFunction.Simulation use State
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.MemoryOp use MemoryOp
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use u32, u64
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Pointer, Provenance, Value, bool, fits, ptr, unit
+from RattleMemory.Memory use pointer_into
+from RattleMiniArm64.Directory use places
+from RattleMiniArm64.Runtime use remap_pages_code, reserve
+from RattleMiniArm64Proof.Alone use
+    Alone, Backs, alone_carries, backs, beginning, linked_build, own_stack, runs_alone, then_on,
+    there
+from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, runtime_linked
+use RattleMiniArm64Proof.Mapping
+from RattleMiniArm64Proof.Mapping use
+    asked_pages, at_least_one, given_pages, maps_with, or_null, unmaps_with
+from RattleMiniArm64Proof.Routines use signature_of_routine
+from RattleMiniArm64Proof.Services use Carries, Finished, Room, refuses, whole_stack
+from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
+from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
+use RattleMiniArm64Proof.Waiting
+from RattleMiniArm64Proof.Waiting use Calling, Ends, Goals, answered, wake_request
+from RattleMiniProof.Host use Describes
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Kernel use IsEnough, Service, kernel_reads, maps, unmaps, waits, wakes
+from RattleThreads.Stubs use
+    Condition, Does, DoesUnmap, IsCalled, IsPublicIn, Knowledge, MakesRoom, ReturnsOn, ReturnsPages,
+    ReturnsValue, RunsWithin, encoding_in, provenance_of, scratch_of
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (others : Build (cpu link))
+    (region : Region) (is_region : IsRegion (linked_build link main failure_size others) region)
+    (arm : others.source.program.declarations.target ≡ apple_arm64) where
+  abbrev build : Build (cpu link)
+  build = linked_build link main failure_size others
+
+  -- What the kernel sees at the entry of a libSystem call.
+  entered : {symbol : LibSysSym} {r : Registers}
+      → is_valid_libsys_sym symbol ≡ true
+      → r.pc ≡ link.launch.table.addr_of symbol
+      → link.launch.table.resolve r.pc ≡ some symbol
+  entered {symbol} valid at = rw at (link.launch.table.round_trip symbol valid)
+
+  asks_kernel : {symbol : LibSysSym} {r : Registers} {service : Service}
+      → link.launch.table.resolve r.pc ≡ some symbol
+      → posix_row_of symbol ≡ none
+      → own_service main symbol r ≡ some service
+      → build.host.kernel.service_at r ≡ some service
+  asks_kernel found own asks = rw (found, own) asks
+
+  answers : {symbol : LibSysSym} {before after : Registers} {result : ℤ}
+      → link.launch.table.resolve before.pc ≡ some symbol
+      → posix_row_of symbol ≡ none
+      → build.host.kernel.Resumes before result after
+      → (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
+  answers found own resumes = rw (found, own) at resumes
+
+  abbrev declarations : Declarations
+  declarations = as_x86 others.source.program.declarations
+
+  abbrev stands : Provenance → Type 0
+  stands = Describes (base link) (places link.hints)
+
+  -- One of the calls that are not in the table of system calls asks for this service.
+  abbrev IsOwn : LibSysSym → Registers → Service → Type 0
+  IsOwn symbol r service = (posix_row_of symbol ≡ none) × (own_service main symbol r ≡ some service)
+
+  wake_service : (symbol : LibSysSym) (r : Registers) {address : ℕ} {all : Bool}
+      → wake_request link (whole_stack link) symbol r ≡ some (address, all)
+      → IsOwn symbol r (wakes address (cond all none (some 1)))
+  wake_service sym_ulock_wake r asks = (refl, grind_qf only asks)
+  wake_service sym_os_sync_wake_any r asks = (refl, grind_qf only asks)
+  wake_service sym_os_sync_wake_all r asks = (refl, grind_qf only asks)
+  wake_service _ _ asks = absurd (none-ne-some _ asks)
+
+  -- The kernel takes no timeout from memory.
+  abbrev limit : (is_limited : Bool) → Option Range
+  limit is_limited = cond is_limited (some (range 0 0)) none
+
+  limit_is_known : (is_limited : Bool) → is_some (limit is_limited) ≡ is_limited
+  limit_is_known true = refl
+  limit_is_known false = refl
+
+  reads_nothing : (word expected : ℕ) (is_limited : Bool) (address : ℕ)
+      → kernel_reads (waits word expected (limit is_limited)) address ≡ false
+  reads_nothing _ _ true _ = grind_qf only tt
+  reads_nothing _ _ false _ = refl
+
+  wait_service : (symbol : LibSysSym) (r : Registers) {it : WaitCall}
+      → wait_call symbol r ≡ some it
+      → IsOwn symbol r (waits it.address (trunc 32 it.expected) (limit (is_some it.timeout)))
+  wait_service symbol r {it} asks = by_symbol symbol asks
+    where
+      has_limit :
+          (timeout : Option ℕ) → std.Option.map (λ _. range 0 0) timeout ≡ limit (is_some timeout)
+      has_limit none = refl
+      has_limit (some _) = refl
+
+      by_symbol : (symbol : LibSysSym)
+          → wait_call symbol r ≡ some it
+          → IsOwn symbol r (waits it.address (trunc 32 it.expected) (limit (is_some it.timeout)))
+      by_symbol sym_ulock_wait asks = (refl, rw (asks, has_limit it.timeout) refl)
+      by_symbol sym_ulock_wait2 asks = (refl, rw (asks, has_limit it.timeout) refl)
+      by_symbol sym_os_sync_wait asks = (refl, rw (asks, has_limit it.timeout) refl)
+      by_symbol sym_os_sync_wait_deadline asks = (refl, rw (asks, has_limit it.timeout) refl)
+      by_symbol sym_os_sync_wait_timeout asks = (refl, rw (asks, has_limit it.timeout) refl)
+      by_symbol _ never = absurd (none-ne-some _ never)
+
+  unmap_service : (symbol : LibSysSym) (r : Registers) {address size start rest : ℕ}
+      → given_pages symbol r ≡ some (address, size)
+      → address ≡ start
+      → size ≡ suc rest
+      → start % darwin_page_size ≡ 0
+      → IsOwn symbol r (unmaps (range start (suc rest)))
+  unmap_service symbol r {start = start} {rest} asks at sized aligned =
+      let (is, some_bytes, from, long) = unmaps_with symbol r _ _ asks in
+      rw is (refl, rw (from ∙ at, long ∙ sized) (grind_qf only aligned))
+
+  map_service : (symbol : LibSysSym) (r : Registers) {asked size : ℕ}
+      → asked_pages symbol r ≡ some (at_least_one asked)
+      → asked ≡ size
+      → IsOwn symbol r (maps (max 1 size))
+  map_service symbol r {asked} asks sized =
+      let (is, anonymous, access, long) = maps_with symbol r _ asks in
+      let some_bytes : at_least_one asked ≡ max 1 asked =
+        by_test (eqb asked 0) (λ none. grind_qf only none) λ other. grind_qf only other in
+      rw (is, ← sized) (refl, rw (anonymous, access, long ∙ some_bytes) (grind_qf only tt))
+
+  mod _ {known : Knowledge build} {o : Builtin} {routine : Routine} {arguments : List Value}
+      {start : Cpu Registers} (does : IsRoutine o routine arguments)
+      (called : IsCalled build (setting_of build region) known routine arguments start) where
+    abbrev top : ℕ
+    top = (cpu link).frame_top (setting_of build region) routine arguments start
+
+    abbrev stack : Range
+    stack = own_stack link main failure_size others region top
+
+    abbrev first : State (cpu link)
+    first = beginning link main failure_size others region top start
+
+    is_below : (start.registers.sp ≤ top) × (top ≤ end_of region.stack)
+    is_below =
+        let (signature, no_result) = signature_of_routine (setting_of build region) does in
+        let passed = rw (signature, no_result) at called.1 in
+        (omega, rw signature (omega only passed.has_result_place.is_above))
+
+    has_room : region.stack.start + reserve ≤ start.registers.sp
+    has_room = let passed = called.1 in omega only (passed.has_limit, passed.is_above_limit)
+
+    alone_room : Room link stack first
+    alone_room =
+        let passed = called.1 in
+        let (above, fits) = is_below in
+        let room = has_room in
+        record {
+          words = passed.words;
+          can_return = passed.can_return;
+          is_aligned = passed.is_aligned;
+          is_above = room;
+          is_below = omega only (above, room);
+          hidden = λ a low high. grind_qf only (low, high, above);
+        }
+
+    -- Back in the caller, the word in X0 is the routine's answer.
+    comes_back :
+        (value : Value) (word : ℕ) (later : State (cpu link)) (after : Knowledge build)
+        (bytes : ℕ → ℕ)
+        → Holds others.source.program.declarations (encoding_in build after) value (word_bytes word)
+        → Finished link stack first later word
+        → (cpu link).Returns
+            (setting_of build region)
+            (encoding_in build after)
+            routine arguments start value
+            (record later.cpu { bytes = bytes })
+    comes_back value word later after bytes holds done =
+        let (signature, _) = signature_of_routine (setting_of build region) does in
+        rw signature (record {
+          words = done.words;
+          has_result = rw done.result holds;
+          is_back = (done.pc, done.sp);
+          keeps_gpr = done.gpr;
+          keeps_simd = done.simd;
+          keeps_tpidrro = done.tpidrro;
+        })
+
+    abbrev Ending : Goals link stack
+    Ending = Backs link main failure_size others region top
+
+    ending : Ends link stack Ending
+    ending =
+        let (above, fits) = is_below in
+        backs link main failure_size others region top fits (omega only is_region.has_stack)
+
+    -- The kernel has answered, and the routine returns this value.
+    goes_back :
+        {A : Type 0} {ask : LibSysSym → Registers → Option A} {it : A} {gives : ℕ → ℕ}
+        {now : State (cpu link)} (value : Value)
+        (calling : Calling link stack Ending ask it first gives now) (after : Cpu Registers)
+        → preserves_aapcs64 now.cpu.registers after.registers ≡ true
+        → ((a : ℕ)
+            → scratch_of build region known routine arguments start a ≡ true
+            → after.bytes a ≡ now.cpu.bytes a)
+        → ((later : Knowledge build)
+            → IsPublicIn build later (provenance_of value)
+            → Holds others.source.program.declarations
+                (encoding_in build later)
+                value
+                (word_bytes (gives (after.registers.x 0))))
+        → ReturnsValue build region known routine arguments start value after
+    goes_back {gives = gives} {now} value calling after saves same holds =
+        let later : State (cpu link) = record now { cpu = after } in
+        let on : SameMeta now later = record {
+          thread = refl;
+          memory = refl;
+          frames = refl;
+          touched = refl;
+          steps = refl;
+          tables = refl;
+          instructions = omega;
+        } in
+        let meta = same_meta_trans calling.meta on in
+        let (above, fits) = is_below in
+        let room = has_room in
+        let framed =
+          answered link stack calling.framed on saves
+            (λ a inside from.
+              same a (grind_qf only (inside, from, calling.framed.sp, above, fits, room)))
+            λ a mine. same a (grind_qf only (mine, fits)) in
+        runs_alone link main failure_size others region top {now = later} meta.memory meta.touched (
+          then_on link main failure_size others region top later
+            (λ last (back, is_last, finished) known_later is_public.
+              subst
+                (λ (it : Cpu Registers).
+                  (cpu link).Returns (setting_of build region) (encoding_in build known_later)
+                    routine arguments start value it)
+                is_last
+                (comes_back value _ back known_later back.cpu.bytes (holds known_later is_public)
+                  finished))
+            (calling.resumes first later alone_room meta framed
+              (grind_qf only (saves, calling.framed.words.0 30 omega))))
+
+    begins_at : {offset : ℕ}
+        → build.host.image.entry routine ≡ some (base link + offset)
+        → start.registers.pc ≡ base link + offset
+    begins_at entry = some-injective _ _ (sym called.0 ∙ entry)
+
+    abbrev Alone_to : Condition build → State (cpu link) → Type 0
+    Alone_to = Alone link main failure_size others region top
+
+    carrying : {Then : Condition build} → Carries link stack (Alone_to Then)
+    carrying =
+        let (_, fits) = is_below in
+        alone_carries link main failure_size others region top fits (omega only is_region.has_stack)
+
+    runs : {Then : Condition build}
+        → Alone_to Then first
+        → RunsWithin build
+            (scratch_of build region known routine arguments start)
+            (λ _. false)
+            Then start
+    runs = runs_alone link main failure_size others region top {now = first} refl refl
+
+    -- At its one request, whose answer the routine ignores.
+    abbrev Asks : Service → Condition build
+    Asks service at =
+        (build.host.kernel.service_at at.registers ≡ some service)
+        × ((result : ℤ) → ReturnsOn build region known routine arguments start result unit at)
+
+    -- At its end, with any bytes.
+    abbrev Leaves_with : Value → Condition build
+    Leaves_with value last =
+        (later : Knowledge build) (bytes : ℕ → ℕ)
+        → (cpu link).Returns (setting_of build region) (encoding_in build later) routine arguments
+            start value (record last { bytes = bytes })
+
+    asks_only :
+        {A : Type 0} {ask : LibSysSym → Registers → Option A} {it : A} {now : State (cpu link)}
+        {service : Service}
+        → ((symbol : LibSysSym) (r : Registers) → ask symbol r ≡ some it → IsOwn symbol r service)
+        → Calling link stack Ending ask it first (λ _. 0) now
+        → Alone_to (Asks service) now
+    asks_only {now = now} meaning calling =
+        let (row, asks) = meaning calling.symbol now.cpu.registers calling.asks in
+        let found = entered {r = now.cpu.registers} calling.is_valid calling.at in
+        there link main failure_size others region top {now = now} (asks_kernel found row asks,
+          λ result after resumes same_bytes.
+            goes_back unit calling after (answers {before = now.cpu.registers} found row resumes).0
+              same_bytes
+              λ later _. holds_as_x86 arm (holds_unit declarations refl stands later.memory _))
+
+  -- The words that the arguments are in.
+  abbrev Stands : Knowledge build → (word : ℕ) → Value → Type 0
+  Stands known word value =
+      Holds others.source.program.declarations (encoding_in build known) value (word_bytes word)
+
+  a_u64 : {known : Knowledge build} {word n : ℕ}
+      → word < 2 ^ 64
+      → Stands known word (number u64 n)
+      → word ≡ n
+  a_u64 {known} {word} {n} small holds =
+      let same =
+        represents_of_holds declarations refl stands known.memory word (number u64 n) _ refl small
+          (holds_to_x86 arm holds) in
+      grind_qf only (same.0, same.1)
+
+  a_u32 : {known : Knowledge build} {word n : ℕ}
+      → word < 2 ^ 64
+      → Stands known word (number u32 n)
+      → (word % 2 ^ 32 ≡ n) × (n < 2 ^ 32)
+  a_u32 {known} {word} {n} small holds =
+      let same =
+        represents_of_holds declarations refl stands known.memory word (number u32 n) _ refl small
+          (holds_to_x86 arm holds) in
+      (grind_qf only (same.0, same.1), grind_qf only same.0)
+
+  a_pointer : {known : Knowledge build} {word : ℕ} {pointer : Pointer}
+      → word < 2 ^ 64
+      → Stands known word (ptr pointer)
+      → (word ≡ pointer.address) × IsPublicIn build known pointer.provenance
+  a_pointer {known} {word} {pointer} small holds =
+      let same =
+        represents_of_holds declarations refl stands known.memory word (ptr pointer) _ refl small
+          (holds_to_x86 arm holds) in
+      (same.1, same.2)
+
+  -- The routine wakes one thread only if it was asked for at most one.
+  is_enough : (count : Option ℕ) (word : ℕ)
+      → word % 2 ^ 32 ≡ wake_count count
+      → IsEnough count (cond (not (eqb word 1)) none (some 1))
+  is_enough none word same =
+      by_test (eqb word 1) (λ one. absurd (grind_qf only (one, same))) λ other. rw other tt
+  is_enough (some count) word same =
+      by_test (eqb word 1) (λ one. rw one (grind_qf only (one, same))) λ other. rw other tt
+
+  wakes_stub : {known : Knowledge build} {address : ℕ} {count : Option ℕ} {start : Cpu Registers}
+      → let values = [ number u64 address, number u32 (wake_count count) ] in
+        IsCalled build (setting_of build region) known wake values start
+        → Does build region known wake values start (on_world (Request.wake address count))
+  wakes_stub {known} {address} {count} {start} called =
+      let does = IsRoutine.wakes {address = address} {count = count} in
+      let (offset, found, code) = (core link).wakes in
+      let passed = called.1 in
+      let named : start.registers.x 0 ≡ address =
+        a_u64 {known = known} {n = address} (passed.words.0 0 omega) passed.has_arguments.0 in
+      let counted : (start.registers.x 1 % 2 ^ 32 ≡ wake_count count)
+          × (wake_count count < 2 ^ 32) =
+        a_u32 {known = known} {n = wake_count count} (passed.words.0 1 omega)
+          passed.has_arguments.1.0 in
+      let asked = cond (not (eqb (start.registers.x 1) 1)) none (some 1) in
+      (asked, is_enough count (start.registers.x 1) counted.0,
+        runs does called (
+          Waiting.wakes link (stack does called) (ending does called)
+            {Goal = Alone_to does called (Asks does called (wakes address asked))}
+            ⦃carries = carrying does called⦄ (first does called) offset (alone_room does called)
+            code (begins_at does called (runtime_linked link wake Runtime.Wake offset refl found))
+            λ _. asks_only does called λ symbol r asks. rw named at (wake_service symbol r asks)))
+
+  a_bool : {known : Knowledge build} {word : ℕ} {b : Bool}
+      → word < 2 ^ 64
+      → Stands known word (bool b)
+      → not (eqb (word % 256) 0) ≡ b
+  a_bool {known} {word} {b} small holds =
+      let same =
+        represents_of_holds declarations refl stands known.memory word (bool b) _ refl small
+          (holds_to_x86 arm holds) in
+      elim b as (λ it. word % 256 ≡ bit it → not (eqb (word % 256) 0) ≡ it) [
+        | true ↦ λ is. rw is refl
+        | false ↦ λ is. rw is refl
+      ]
+        same
+
+  waits_stub :
+      {known : Knowledge build} {word : Pointer} {expected : ℕ} {is_limited : Bool}
+      {nanoseconds : ℕ} {start : Cpu Registers}
+      → let values = [ ptr word, number u32 expected, bool is_limited, number u64 nanoseconds ] in
+        IsCalled build (setting_of build region) known wait values start
+        → Does build region known wait values start
+            (on_world (Request.wait word expected is_limited))
+  waits_stub {known} {word} {expected} {is_limited} {nanoseconds} {start} called =
+      let does =
+        IsRoutine.waits {pointer = word} {expected = expected} {has_timeout = is_limited}
+          {nanoseconds = nanoseconds} in
+      let (offset, found, code) = (core link).waits in
+      let passed = called.1 in
+      let pointed : (start.registers.x 0 ≡ word.address) × IsPublicIn build known word.provenance =
+        a_pointer {known = known} {pointer = word} (passed.words.0 0 omega)
+          passed.has_arguments.0 in
+      let compared : (start.registers.x 1 % 2 ^ 32 ≡ expected) × (expected < 2 ^ 32) =
+        a_u32 {known = known} {n = expected} (passed.words.0 1 omega) passed.has_arguments.1.0 in
+      let flagged : not (eqb (start.registers.x 2 % 256) 0) ≡ is_limited =
+        a_bool {known = known} {b = is_limited} (passed.words.0 2 omega)
+          passed.has_arguments.1.1.0 in
+      let service = waits word.address expected (limit is_limited) in
+      (public_is_shared stands known.memory word pointed.1,
+        inl (limit is_limited, limit_is_known is_limited,
+          λ address read.
+            absurd (cc only (read, reads_nothing word.address expected is_limited address)),
+          runs does called (
+            Waiting.waits link (stack does called) (ending does called)
+              {Goal = Alone_to does called (Asks does called service)}
+              ⦃carries = carrying does called⦄ (first does called) offset (alone_room does called)
+              code (begins_at does called (runtime_linked link wait Runtime.Wait offset refl found))
+              λ _ it asked. asks_only does called λ symbol r asks.
+                rw (asked.address ∙ pointed.0, asked.expected ∙ compared.0,
+                    asked.has_timeout ∙ flagged)
+                  at (wait_service symbol r asks))))
+
+  a_word_holds : {after : Knowledge build} {word : ℕ} {pointer : Pointer}
+      → word < 2 ^ 64
+      → word ≡ pointer.address
+      → IsPublicIn build after pointer.provenance
+      → Stands after word (ptr pointer)
+  a_word_holds {after} {word} {pointer} small same is_public = holds_as_x86 arm (
+      holds_of_represents declarations refl stands after.memory word (ptr pointer)
+        (small, same, is_public))
+
+  remaps_stub :
+      {known : Knowledge build} {pointer : Pointer} {size new_size : ℕ} {start : Cpu Registers}
+      → let values = [ ptr pointer, number u64 size, number u64 new_size ] in
+        IsCalled build (setting_of build region) known remap_pages values start
+        → Does build region known remap_pages values start
+            (on_world (Request.remap_pages pointer size new_size))
+  unfolding remap_pages_code
+  remaps_stub {pointer} {size} {new_size} called =
+      let does = IsRoutine.remaps {pointer = pointer} {size = size} {new_size = new_size} in
+      let (offset, found, code) = (core link).remaps in
+      let passed = called.1 in
+      inl (
+        runs does called (
+          refuses link (stack does called)
+            {Goal = Alone_to does called (Leaves_with does called (ptr null))}
+            ⦃carries = carrying does called⦄ offset code
+            (begins_at does called
+              (runtime_linked link remap_pages Runtime.RemapPages offset refl found))
+            passed.words passed.can_return
+            λ later _ finished.
+              there link main failure_size others region (top does called) {now = later}
+                λ after bytes.
+                  comes_back does called (ptr null) 0 later after bytes (a_word_holds omega refl tt)
+                    finished))
+
+  unmaps_stub : {known : Knowledge build} {pointer : Pointer} {size : ℕ} {start : Cpu Registers}
+      → let values = [ ptr pointer, number u64 size ] in
+        IsCalled build (setting_of build region) known unmap_pages values start
+        → Does build region known unmap_pages values start
+            (on_memory (MemoryOp.unmap_pages pointer size))
+  unmaps_stub {known} {pointer} {size} {start} called = by_size size refl
+    where
+      does :
+          IsRoutine
+            (on_memory (MemoryOp.unmap_pages pointer size))
+            unmap_pages
+            [ ptr pointer, number u64 size ]
+      does = IsRoutine.unmaps
+
+      named : start.registers.x 0 ≡ pointer.address
+      named =
+          (a_pointer {known = known} {pointer = pointer} (called.1.words.0 0 omega)
+            called.1.has_arguments.0).0
+
+      sized : start.registers.x 1 ≡ size
+      sized = a_u64 {known = known} {n = size} (called.1.words.0 1 omega) called.1.has_arguments.1.0
+
+      walks : (Goal : Condition build)
+          → ((now : State (cpu link))
+              → Mapping.Unmapping link
+                  (stack does called)
+                  (Ending does called)
+                  (first does called)
+                  now
+              → Alone_to does called Goal now)
+          → RunsWithin build
+              (scratch_of build region known unmap_pages [ ptr pointer, number u64 size ] start)
+              (λ _. false)
+              Goal start
+      walks Goal next =
+          let (offset, found, code) = (core link).unmaps in
+          runs does called (
+            Mapping.unmaps link (stack does called) {Goal = Alone_to does called Goal}
+              ⦃carries = carrying does called⦄ (ending does called) (first does called) offset
+              (alone_room does called) code
+              (begins_at does called
+                (runtime_linked link unmap_pages Runtime.UnmapPages offset refl found))
+              next)
+
+      by_size : (n : ℕ)
+          → n ≡ size
+          → DoesUnmap build region known unmap_pages
+              [ ptr pointer, number u64 size ]
+              start pointer n
+      by_size zero empty = walks (Leaves_with does called unit) λ now. elim [
+        | inl calling ↦
+            let (_, some_bytes, _, same) =
+              unmaps_with calling.symbol now.cpu.registers _ _ calling.asks in
+            absurd (omega only (some_bytes, same, sized, empty))
+        | inr skipping ↦
+            then_on link main failure_size others region (top does called) now
+              (λ last (back, is_last, finished) after bytes.
+                subst
+                  (λ (it : Cpu Registers).
+                    (cpu link).Returns (setting_of build region) (encoding_in build after)
+                      unmap_pages [ ptr pointer, number u64 size ] start unit
+                      (record it { bytes = bytes }))
+                  is_last
+                  (comes_back does called unit 0 back after bytes
+                    (holds_as_x86 arm (holds_unit declarations refl stands after.memory _))
+                    finished))
+              (skipping.resumes (first does called) now (alone_room does called) skipping.meta
+                skipping.framed refl)
+      ]
+      by_size (suc n) some_pages = λ are_pages. inl (
+          walks (Asks does called (unmaps (range pointer.address (suc n)))) λ now. elim [
+            | inl calling ↦
+                asks_only does called
+                  (λ symbol r asks.
+                    unmap_service symbol r asks named (sized ∙ sym some_pages) are_pages)
+                  calling
+            | inr skipping ↦ absurd (omega only (skipping.is_empty, sized, some_pages))
+          ])
+
+  maps_stub : {known : Knowledge build} {size : ℕ} {start : Cpu Registers}
+      → let values = [ number u64 size ] in
+        IsCalled build (setting_of build region) known map_pages values start
+        → Does build region known map_pages values start (on_memory (MemoryOp.map_pages size))
+  maps_stub {known} {size} {start} called =
+      let does = IsRoutine.maps {size = size} in
+      let (offset, found, code) = (core link).maps in
+      let sized : start.registers.x 0 ≡ size =
+        a_u64 {known = known} {n = size} (called.1.words.0 0 omega) called.1.has_arguments.0 in
+      let Gets : Condition build = λ at.
+        (build.host.kernel.service_at at.registers ≡ some (maps (max 1 size)))
+        × ReturnsPages build region known map_pages [ number u64 size ] start
+            (MakesRoom build region known map_pages [ number u64 size ] start (ptr null)) at in
+      inl (
+        runs does called (
+          Mapping.maps link (stack does called) {Goal = Alone_to does called Gets}
+            ⦃carries = carrying does called⦄ (ending does called) (first does called) offset
+            (alone_room does called) code
+            (begins_at does called
+              (runtime_linked link map_pages Runtime.MapPages offset refl found))
+            λ now calling.
+              let (row, asks) = map_service calling.symbol now.cpu.registers calling.asks sized in
+              let is = (maps_with calling.symbol now.cpu.registers _ calling.asks).0 in
+              let entry = entered {r = now.cpu.registers} calling.is_valid calling.at in
+              there link main failure_size others region (top does called) {now = now}
+                (asks_kernel entry row asks,
+                  (λ error after resumes same_bytes.
+                    let (saves, returned) =
+                      answers {before = now.cpu.registers} {after = after.registers} entry row
+                        resumes in
+                    let failed : after.registers.x 0 ≡ map_failed = rw is at returned in
+                    inl (
+                      goes_back does called (ptr null) calling after saves same_bytes
+                        λ later _. a_word_holds (rw failed omega) (rw failed refl) tt),
+                  λ address block low high after resumes same_bytes.
+                    let (saves, returned) =
+                      answers {before = now.cpu.registers} {after = after.registers} entry row
+                        resumes in
+                    let given : after.registers.x 0 ≡ address = rw is at returned in
+                    let kept : or_null (after.registers.x 0) ≡ address =
+                      rw given (grind_qf only high) in
+                    goes_back does called (ptr (pointer_into block address)) calling after saves
+                      same_bytes
+                      λ later is_public. a_word_holds (rw kept (omega only high)) kept is_public))))

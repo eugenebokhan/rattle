@@ -715,7 +715,6 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → p.loaded.table.resolve before.pc ≡ some sym
       → wait_call sym before ≡ some it
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → it.address % 4 ≡ 0
       → UlockWaitOutcome it false before after p.mem.ram next_ram (p.envs tid).errno_addr
       → DarwinStep p (advancing tid) (record p {
         tasks = set_task tid (ready after) p.tasks;
@@ -727,7 +726,6 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → p.loaded.table.resolve before.pc ≡ some sym
       → wait_call sym before ≡ some it
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → it.address % 4 ≡ 0
       → may_wait it ≡ true
       → all_read (rights_of_perms p.perms) it.address 4 ≡ true
       → read_le 4 p.mem.ram it.address ≡ trunc 32 it.expected
@@ -988,8 +986,8 @@ step_preserves_wx (call_pthread_create_refused _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_detach _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_query _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_exit _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _) wx = wx
@@ -1031,8 +1029,8 @@ step_keeps_unkilled (call_pthread_create_refused _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_detach _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_query _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_exit _ _ e _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wait_returns _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wait_returns _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ e _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_request _ _ _ _ _ e _ _ _ _ _) ih _ = ih e

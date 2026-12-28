@@ -356,9 +356,13 @@ wakes_every sym_ulock_wake r = eqb (trunc 32 (r.x 0)) (ul_compare_and_wait + ulf
 wakes_every sym_os_sync_wake_all _ = true
 wakes_every _ _ = false
 
--- A timeout of zero is refused before the word is read.
+-- The kernel lets nobody wait at a null or misaligned address.
+abbrev may_hold_word : (address : ℕ) → Bool
+may_hold_word address = not (eqb address 0) && eqb (address % 4) 0
+
+-- Such an address is refused before the word is read, and so is a timeout of zero.
 abbrev pub may_wait : WaitCall → Bool
-may_wait it = elim it.timeout [ some ns ↦ not (eqb ns 0) | none ↦ true ]
+may_wait it = may_hold_word it.address && elim it.timeout [ some ns ↦ not (eqb ns 0) | none ↦ true ]
 
 abbrev pub wait_errors : (slept : Bool) → WaitCall → List ℕ
 wait_errors slept it =
@@ -389,10 +393,10 @@ pub data UlockWaitOutcome (it : WaitCall) (slept : Bool) (before after : Registe
       → (ram_after ≡ write_errno errno_addr error ram_before)
       → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
 
--- A wake fails with `ENOENT` only if nobody is asleep at the address. Nobody can wait at a null or
--- misaligned address, and the kernel may refuse it.
+-- A wake fails with `ENOENT` only if nobody is asleep at the address. The kernel may also refuse an
+-- address where nobody can wait.
 abbrev pub wake_errors : (address : ℕ) → List ℕ
-wake_errors address = enoent ∷ cond (eqb address 0 || not (eqb (address % 4) 0)) [ einval ] []
+wake_errors address = enoent ∷ cond (may_hold_word address) [] [ einval ]
 
 -- `___ulock_wake`, `_os_sync_wake_by_address_any`, and `_os_sync_wake_by_address_all`. The model
 -- also lets one of them succeed when nobody is asleep.

@@ -44,7 +44,7 @@ from RattleThreads.Stubs use
 from native.Bool use eqb
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, sym, ◌∙◌, ◌≡◌
 
 mod _ {chip : Chip} {interface : Interface} {linked : Linked}
@@ -67,9 +67,12 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
             120
             (Returning build.host.image scratch first λ word. word ≡ 0))
           pc s
-      → At chip (Releases build scratch 0 (Releases build scratch 1 Done)) pc s
-  makes_room {pc} {s} Done afterwards =
-      releases built _ (releases built Done afterwards 1 omega) 0 omega pc s
+      → At chip
+          (λ cpu. Done cpu ⊎ Releases build scratch 0 (Releases build scratch 1 Done) cpu)
+          pc s
+  makes_room {pc} {s} Done afterwards releasing registers shows = inr (
+      releases built _ (releases built Done afterwards 1 omega) 0 omega pc s releasing registers
+        shows)
 
   pub does_map : (size : ℕ)
       → let arguments = [ int u64 (pos size) ] in

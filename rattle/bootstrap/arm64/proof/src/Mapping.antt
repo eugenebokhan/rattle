@@ -170,7 +170,7 @@ mod _ (link : Loaded) (stack : Range) where
                       holds = at2.holds;
                     })
                     fits omega load_at
-                    λ n3 at3.
+                    λ n3 at3 _.
                       next n3
                         (record {
                           meta = at3.meta;
@@ -310,12 +310,12 @@ mod _ (link : Loaded) (stack : Range) where
                 sets link stack 0 0
                   (record { meta = s3.meta; framed = s3.framed; at = pc3; holds = s3.holds }) omega
                   omega any_at
-                  λ n4 s4. sets link stack 3 2 s4 omega omega prot_at λ n5 s5.
-                    sets link stack 0x1002 3 s5 omega omega flags_at λ n6 s6.
+                  λ n4 s4 _. sets link stack 3 2 s4 omega omega prot_at λ n5 s5 _.
+                    sets link stack 0x1002 3 s5 omega omega flags_at λ n6 s6 _.
                       mov64_runs 4 (2 ^ 64 - 1) _ n6 omega fd_at s6.at λ n7 m7 pc7 (b7, r7).
                         sets link stack 0 5 (wrote 4 (2 ^ 64 - 1) _ s6 omega omega m7 b7 r7) omega
                           omega start_at
-                          λ n8 s8.
+                          λ n8 s8 _.
                             calls link stack asked_pages (at_least_one first) origin or_null here 0
                               "_mmap" sym_mmap n8 (omega, refl, refl, refl, refl) s8.meta s8.framed
                               (moved_arm64 (omega only) find_at) (moved_arm64 (omega only) call_at)

@@ -282,13 +282,13 @@ same_table_step _ _ tb _ (DarwinStep.call_pthread_query tid query b af e task_r 
 same_table_step _ _ tb _ (DarwinStep.call_pthread_exit tid b e task_r res can eff) =
     DarwinStep.call_pthread_exit tid b e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can eff
 same_table_step _ _ tb _
-      (DarwinStep.call_ulock_wait_returns tid s b af it nr e task_r res is can al out) =
+      (DarwinStep.call_ulock_wait_returns tid s b af it nr e task_r res is can out) =
     DarwinStep.call_ulock_wait_returns tid s b af it nr e task_r
-      (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) is can al out
+      (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) is can out
 same_table_step _ _ tb _
-      (DarwinStep.call_ulock_wait_sleep tid s b it e task_r res is can al may reads rd) =
+      (DarwinStep.call_ulock_wait_sleep tid s b it e task_r res is can may reads rd) =
     DarwinStep.call_ulock_wait_sleep tid s b it e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res)
-      is can al may reads rd
+      is can may reads rd
 same_table_step _ _ _ _ (DarwinStep.wake_ulock_woken tid it w b af nr e task_r out) =
     DarwinStep.wake_ulock_woken tid it w b af nr e task_r out
 same_table_step _ _ tb _ (DarwinStep.call_ulock_wake tid s b af addr nr w e task_r res is can out) =
@@ -324,8 +324,8 @@ step_keeps_loaded (DarwinStep.call_pthread_create_refused _ _ _ _ _ _ _ _ _) = r
 step_keeps_loaded (DarwinStep.call_pthread_detach _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_pthread_query _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_pthread_exit _ _ _ _ _ _ _) = refl
-step_keeps_loaded (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
-step_keeps_loaded (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
+step_keeps_loaded (DarwinStep.call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _) = refl
+step_keeps_loaded (DarwinStep.call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.wake_ulock_woken _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_posix_request _ _ _ _ _ _ _ _ _ _ _) = refl

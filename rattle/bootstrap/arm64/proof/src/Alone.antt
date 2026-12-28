@@ -5,76 +5,83 @@
 -- of such a run too: here MIR's memory is empty, and the thread's stack is what the routine may
 -- overwrite.
 
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
-from RattleArm64.Processor use Abi, arm64, may_run_same_code, step_same_code
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
 from RattleArm64.Step use Registers
-from RattleFunction.Processor use Cpu, Setting, plain
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwinProcess.Process use ThreadEnv
+from RattleDarwinProcess.Services use darwin_kernel
+from RattleFunction.Processor use Cpu, Processor, Rights, plain
 from RattleFunction.Simulation use State
-from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some
 from RattleMachine.Thread use new_thread
-from RattleMiniArm64Proof.Step use Moves
+from RattleMiniArm64.Directory use places
+from RattleMiniArm64Proof.Host use mini_abi
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host
+from RattleMiniArm64Proof.Services use Carries, Finished, setting_with
+from RattleMiniArm64Proof.Waiting use Ends, Goals
 from RattleThreads.Build use Build, Region
 from RattleThreads.Stubs use
-    HasImage, RunsTo, RunsWithin, has_run, knows_image, runs_one, stack_below
+    Condition, RunsTo, RunsWithin, has_run, knows_image, runs_one, stack_below
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use []
 from std.Path use refl, ◌∙◌, ◌≡◌
 
-mod _ {abi : Abi} (build : Build (arm64 abi)) (region : Region) (top : ℕ)
-    (fits : top ≤ end_of region.stack) where
+-- The program as the proof about threads sees it. The linker supplies the image and Darwin the
+-- kernel, and `others` everything else.
+abbrev pub linked_build :
+    (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (others : Build (cpu link))
+    → Build (cpu link)
+linked_build link main failure_size others = record others {
+  host = record others.host {
+    kernel =
+        darwin_kernel link.launch.table main failure_size (host link).setting.image
+          (mini_abi (base link) (places link.hints));
+    image = (host link).setting.image;
+  };
+}
+
+pub runs_on :
+    {processor : Processor} (build : Build processor) {rights : Rights}
+    {Then After : Condition build} {cpu : Cpu processor.Registers}
+    → ((last : Cpu processor.Registers) → Then last → After last)
+    → RunsTo build rights Then cpu
+    → RunsTo build rights After cpu
+runs_on _ next (has_run holds) = has_run (next _ holds)
+runs_on build next (knows_image runs) = knows_image λ valid. runs_on build next (runs valid)
+runs_on build next (runs_one may runs) =
+    runs_one may λ after step. runs_on build next (runs after step)
+
+mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (others : Build (cpu link))
+    (region : Region) (top : ℕ) where
+  abbrev build : Build (cpu link)
+  build = linked_build link main failure_size others
+
   abbrev scratch : (address : ℕ) → Bool
   scratch = stack_below build region top
 
-  -- Its code reads no tables.
-  abbrev pub setting : Setting
-  setting = record {
-    program = build.source.program;
-    image = record build.host.image { cache_words = range 0 0; table_space = range 0 0 };
-    stack = range region.stack.start (top - region.stack.start);
-    thread_pointer = 0;
-  }
+  abbrev pub own_stack : Range
+  own_stack = range region.stack.start (top - region.stack.start)
 
-  mod _ (origin : Cpu Registers) (readable writable : ℕ → Bool)
-      (writes_scratch : Within scratch writable)
-      (reads_enough : (address : ℕ)
-        → scratch address || is_some (build.host.image.bytes address) ≡ true
-        → readable address ≡ true)
-      (Then : Cpu Registers → Type 0) where
-    abbrev pub Alone : State (arm64 abi) → Type 0
-    Alone now =
-        now.memory ≡ []
-        → now.touched ≡ []
-        → SameOutside scratch origin.bytes now.cpu.bytes
-        → RunsTo build (plain readable writable)
-            (λ last. SameOutside scratch origin.bytes last.bytes × Then last) now.cpu
+  -- Whatever bytes it began with, and whatever else it may access.
+  abbrev pub Alone : Condition build → State (cpu link) → Type 0
+  Alone Then now =
+      (origin : Cpu Registers) (readable writable : ℕ → Bool)
+      → Within scratch writable
+      → ((address : ℕ)
+          → scratch address || is_some (build.host.image.bytes address) ≡ true
+          → readable address ≡ true)
+      → now.memory ≡ []
+      → now.touched ≡ []
+      → SameOutside scratch origin.bytes now.cpu.bytes
+      → RunsTo build (plain readable writable)
+          (λ last. SameOutside scratch origin.bytes last.bytes × Then last) now.cpu
 
-    instance pub alone_moves : Moves Alone
-    alone_moves = record {
-      setting = setting;
-      by_one = λ {now} may next no_memory untouched same.
-          let less_read : Within _ readable = λ address allowed.
-            reads_enough address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
-          let less_written : Within _ writable = λ address allowed.
-            writes_scratch address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
-          let same_code = may_run_same_code build.host.image setting.image _ _ refl in
-          runs_one (same_code (may_run_more less_read less_written may)) λ after step.
-            let (as_few, changes) =
-              steps_as_few less_read less_written may
-                (step_same_code build.host.image setting.image _ _ _ refl step) in
-            next after as_few no_memory untouched λ address outside.
-              changes address (rw (no_memory, untouched) (grind_qf only (fits, outside)))
-              ∙ same address outside;
-    }
+  pub there : {Then : Condition build} {now : State (cpu link)} → Then now.cpu → Alone Then now
+  there done _ _ _ _ _ _ _ same = has_run (same, done)
 
-    pub there : {now : State (arm64 abi)} → Then now.cpu → Alone now
-    there done _ _ same = has_run (same, done)
-
-    pub knowing : {now : State (arm64 abi)} → (HasImage build now.cpu.bytes → Alone now) → Alone now
-    knowing next no_memory untouched same = knows_image λ has. next has no_memory untouched same
-
-  abbrev pub beginning : Cpu Registers → State (arm64 abi)
+  abbrev pub beginning : Cpu Registers → State (cpu link)
   beginning start = record {
     thread = new_thread build.source.main;
     memory = [];
@@ -82,18 +89,62 @@ mod _ {abi : Abi} (build : Build (arm64 abi)) (region : Region) (top : ℕ)
     touched = [];
     steps = 0;
     cpu = start;
-    tables = (abi.cache build.source.program setting.image).empty;
+    tables = tt;
     instructions = 0;
   }
 
-  pub runs_alone : {Then : Cpu Registers → Type 0} (start : Cpu Registers)
-      → ((readable writable : ℕ → Bool) (writes_scratch : Within scratch writable)
-            (reads_enough : (address : ℕ)
-              → scratch address || is_some (build.host.image.bytes address) ≡ true
-              → readable address ≡ true)
-          → Alone start readable writable writes_scratch reads_enough Then (beginning start))
-      → RunsWithin build scratch (λ _. false) Then start
-  runs_alone start runs readable writable writes_scratch reads_enough =
-      runs readable writable writes_scratch
+  pub runs_alone : {Then : Condition build} {now : State (cpu link)}
+      → now.memory ≡ []
+      → now.touched ≡ []
+      → Alone Then now
+      → RunsWithin build scratch (λ _. false) Then now.cpu
+  runs_alone {now = now} no_memory untouched runs readable writable writes_scratch reads_enough =
+      runs now.cpu readable writable writes_scratch
         (λ address allowed. reads_enough address (grind_qf only (allowed, writes_scratch address)))
-        refl refl λ _ _. refl
+        no_memory untouched λ _ _. refl
+
+  pub then_on : {Then After : Condition build} (now : State (cpu link))
+      → ((last : Cpu Registers) → Then last → After last)
+      → Alone Then now
+      → Alone After now
+  then_on _ next runs origin readable writable writes reads no_memory untouched same =
+      runs_on build (λ last (outside, holds). (outside, next last holds))
+        (runs origin readable writable writes reads no_memory untouched same)
+
+  -- What holds once a routine that `origin` called is back.
+  abbrev pub Backs : Goals link own_stack
+  Backs origin word = Alone λ last.
+      (later : State (cpu link)) × (later.cpu ≡ last) × Finished link own_stack origin later word
+
+  mod _ (fits : top ≤ end_of region.stack) (low : end_of region.stack < 2 ^ 47) where
+    pub alone_carries : {Then : Condition build} → Carries link own_stack (Alone Then)
+    alone_carries = record {
+      stack_is_low = omega only (fits, low);
+      by_one =
+          λ {now} may next origin readable writable writes_scratch reads_enough no_memory untouched
+              same.
+            let setting = setting_with link own_stack in
+            let image = build.host.image in
+            let less_read : Within _ readable = λ address allowed.
+              reads_enough address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
+            let less_written : Within _ writable = λ address allowed.
+              writes_scratch address (grind_qf only (fits, rw (no_memory, untouched) at allowed)) in
+            runs_one (may_run_more less_read less_written may) λ after step.
+              let (as_few, changes) = steps_as_few less_read less_written may step in
+              next after as_few origin readable writable writes_scratch reads_enough no_memory
+                untouched
+                λ address outside.
+                  changes address (rw (no_memory, untouched) (grind_qf only (fits, outside)))
+                  ∙ same address outside;
+      by_image =
+          λ next origin readable writable writes_scratch reads_enough no_memory untouched same.
+            knows_image λ has.
+              next has.1 origin readable writable writes_scratch reads_enough no_memory untouched
+                same;
+    }
+
+    pub backs : Ends link own_stack Backs
+    backs = record {
+      carries = λ _ _. alone_carries;
+      done = λ {later = later} (_, finished). there {now = later} (later, refl, finished);
+    }

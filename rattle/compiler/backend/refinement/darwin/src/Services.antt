@@ -68,8 +68,7 @@ own_service main (sym_pthread stack_extent) r =
 own_service _ sym_exit r = some (ends_process (exited (r.x 0 % 256)))
 own_service _ symbol r = elim (wait_call symbol r) [
   | some it ↦
-      only_if (eqb (it.address % 4) 0)
-        (waits it.address (trunc 32 it.expected) (std.Option.map (λ _. range 0 0) it.timeout))
+      some (waits it.address (trunc 32 it.expected) (std.Option.map (λ _. range 0 0) it.timeout))
   | none ↦ do some (wakes (← wake_call symbol r) (cond (wakes_every symbol r) none (some 1)))
 ]
 
