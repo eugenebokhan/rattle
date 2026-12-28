@@ -56,7 +56,7 @@ mod _ (id : ThreadId) (new_size start : ℕ) where
     pub once_read : History
     pub history : History
     pub memory : Memory
-    pub cutting : Cutting world.memory pointer size memory
+    pub cutting : Cutting x86_64 world.memory pointer size memory
     pub has_read : Notes id (access_at pointer size false false) world.history once_read
     pub has_cut : Notes id (access_at pointer size true false) once_read history
     pub goes_on :
@@ -91,9 +91,9 @@ mod _ (id : ThreadId) (new_size start : ℕ) where
                   (then_map (bytes_of block))
                   (rest_is_defined loading (then_unmap pointer size) defined
                     (bytes_of block, middle) noted.2))
-                (cutting_is_possible world.memory pointer size) in
+                (cutting_is_possible x86_64 world.memory pointer size) in
             let cutting =
-              cutting_found world.memory pointer size outcome.memory outcome.on_memory in
+              cutting_found x86_64 world.memory pointer size outcome.memory outcome.on_memory in
             record {
               once_read = noted.0;
               history = outcome.history;

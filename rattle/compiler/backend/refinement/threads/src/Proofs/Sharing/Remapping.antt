@@ -11,6 +11,7 @@ from RattleFunction.Processor use Processor
 from RattleFunction.Proofs.Blocks use by_equality, by_test
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use bind
+from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Pointer, byte, no_provenance, uninit
 from RattleMachine.History use Access, History, record_access
 from RattleMachine.World use World, access_at
@@ -118,7 +119,8 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
 mod _ {processor : Processor} {build : Build processor} {g : Global processor}
     {locals : ThreadId → Option (Local processor)} {id : ThreadId} {region : Region}
     {spare : Option Reserve} (away : Away build g locals id region spare) (pointer : Pointer)
-    (size : ℕ) (after : Memory) (cutting : Cutting g.memory pointer size after) (history : History)
+    (size : ℕ) (after : Memory) (cutting : Cutting x86_64 g.memory pointer size after)
+    (history : History)
     (notes : Notes id (access_at pointer size true false) g.history history) where
   abbrev part : Range
   part = range pointer.address size

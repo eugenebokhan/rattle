@@ -1,0 +1,394 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of the map and unmap routines, up to their libSystem call and back.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Step use Registers, exec_instr, read_xzr, write_xzr
+from RattleArm64.Syntax use Instr, add_sub_imm, blr, branch_cond, branch_reg, mov_wide, movz
+from RattleArm64.Words use Flags, add_with_carry, cond_holds, eq, ne
+from RattleDarwinProcess.Dyld use LibSysSym, sym_mmap, sym_munmap
+from RattleDarwinProcess.LibSystem use is_anonymous_map, map_failed
+from RattleFunction.Processor use Setting
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Simulation use Reaches, State, arrives, plain_rights
+from RattleLanguage.Options use only_if
+from RattleMini.Code use Code, size_of, ◌++◌
+from RattleMiniArm64.Code use emit, jump_if, jump_if_size, mov64, mov_reg
+from RattleMiniArm64.Runtime use
+    load_got_at, load_slot, map_pages_code, pop_fp_lr_ret, push_fp_lr, unmap_pages_code
+from RattleMiniArm64.Statements.Calls use image_base_at
+from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4
+from RattleMiniArm64Proof.Decode use rt_add_sub_imm, rt_branch_cond
+from RattleMiniArm64Proof.Linker use Loaded, Present, base, cpu, host, loaded_at
+from RattleMiniArm64Proof.Placed use
+    AtArm64, ends_low_arm64, jump_if_at, moved_arm64, size_of_emit_mod4, size_of_emit_valid,
+    size_of_join_mod4, size_of_mov64_mod4, split_arm64
+from RattleMiniArm64Proof.Services use Framed, Room, restores
+from RattleMiniArm64Proof.Step use SameMeta, jump_if_runs, mov64_runs, mov_reg_runs, same_meta_trans
+from RattleMiniArm64Proof.Waiting use
+    At, Calling, Tail, calls, compares, ends_with_zero, enters, find_mod4, goes, jumped, pops,
+    push4, sets, tail
+from RattleMiniProof.Machine.Placed use past, size_of-join
+from native.Bool use eqb
+from std.Bool use cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The size that an anonymous read-write mapping asks for.
+abbrev pub asked_pages : LibSysSym → Registers → Option ℕ
+asked_pages sym_mmap r = only_if (is_anonymous_map r && eqb (r.x 2) 3) (r.x 1)
+asked_pages _ _ = none
+
+-- The address and size that an unmapping names. The kernel refuses an empty one.
+abbrev pub given_pages : LibSysSym → Registers → Option (ℕ × ℕ)
+given_pages sym_munmap r = only_if (not (eqb (r.x 1) 0)) (r.x 0, r.x 1)
+given_pages _ _ = none
+
+pub maps_with : (symbol : LibSysSym) (r : Registers) (size : ℕ)
+    → asked_pages symbol r ≡ some size
+    → (symbol ≡ sym_mmap) × (is_anonymous_map r ≡ true) × (r.x 2 ≡ 3) × (r.x 1 ≡ size)
+maps_with sym_mmap _ _ asks = (refl, grind_qf only asks, grind_qf only asks, grind_qf only asks)
+maps_with _ _ _ asks = absurd (none-ne-some _ asks)
+
+pub unmaps_with : (symbol : LibSysSym) (r : Registers) (address size : ℕ)
+    → given_pages symbol r ≡ some (address, size)
+    → (symbol ≡ sym_munmap) × (0 < r.x 1) × (r.x 0 ≡ address) × (r.x 1 ≡ size)
+unmaps_with sym_munmap _ _ _ asks =
+    (refl, grind_qf only asks, grind_qf only asks, grind_qf only asks)
+unmaps_with _ _ _ _ asks = absurd (none-ne-some _ asks)
+
+-- The kernel maps no empty range, so the routine asks for a byte.
+abbrev pub at_least_one : ℕ → ℕ
+at_least_one size = cond (eqb size 0) 1 size
+
+-- MAP_FAILED becomes MIR's null.
+abbrev pub or_null : ℕ → ℕ
+or_null address = cond (eqb address map_failed) 0 address
+
+mod _ (link : Loaded) where
+  abbrev setting : Setting
+  setting = (host link).setting
+
+  -- `test x0; b.ne end; movz x0, good; end:`
+  abbrev replace_code : Instr → (good : ℕ) → Code → Code
+  replace_code test good rest =
+      emit test ++ emit (branch_cond 2 ne) ++ emit (mov_wide true movz 0 good 0) ++ rest
+
+  abbrev replace_end : Instr → (good pc : ℕ) → ℕ
+  replace_end test good pc =
+      past (emit (mov_wide true movz 0 good 0))
+        (past (emit (branch_cond 2 ne)) (past (emit test) pc))
+
+  replace_size : (test : Instr) (good : ℕ) (rest : Code)
+      → size_of (replace_code test good rest)
+        ≡ size_of (emit test)
+          + size_of (emit (branch_cond 2 ne))
+          + size_of (emit (mov_wide true movz 0 good 0))
+          + size_of rest
+  replace_size test good rest =
+      let skip = emit (branch_cond 2 ne) in
+      let load = emit (mov_wide true movz 0 good 0) in
+      omega only (size_of-join (emit test) (skip ++ load ++ rest), size_of-join skip (load ++ rest),
+        size_of-join load rest)
+
+  abbrev replaced : (bad good : ℕ) (args : ℕ → ℕ) → ℕ → ℕ
+  replaced bad good args i = cond (eqb i 0) (cond (eqb (args 0) bad) good (args 0)) (args i)
+
+  replaces :
+      {Goal : State (cpu link) → Type 0} {origin now : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ}
+      (sub imm bad good : ℕ) (rest : Code) (flags : Flags)
+      → let test = add_sub_imm 1 sub 1 0 imm 0 31 in
+        At link origin now args pc
+        → good < 2 ^ 16
+        → AtArm64 setting.image (replace_code test good rest) pc
+        → exec_instr (plain_rights (cpu link) setting now) test now.cpu
+          ≡ some (record now.cpu {
+            registers = record now.cpu.registers { pc = pc + 4; nzcv = flags };
+          })
+        → cond_holds ne flags ≡ not (eqb (now.cpu.registers.x 0) bad)
+        → ((later : State (cpu link))
+            → At link origin later (replaced bad good args) (replace_end test good pc)
+            → AtArm64 setting.image rest (replace_end test good pc)
+            → Reaches (cpu link) setting Goal later)
+        → Reaches (cpu link) setting Goal now
+  replaces {Goal} {origin} {now} {args} {pc} sub imm bad good rest flags here fits placed ran tells
+        next =
+      let test = add_sub_imm 1 sub 1 0 imm 0 31 in
+      let skip = branch_cond 2 ne in
+      let load = mov_wide true movz 0 good 0 in
+      let (test_at, r1) = pops link test (emit skip ++ emit load ++ rest) placed in
+      let (skip_at, r2) = pops link skip (emit load ++ rest) r1 in
+      let (load_at, rest_at) = pops link load rest r2 in
+      let s1 = size_of_emit_valid test test_at.placed.is_valid in
+      let s2 = size_of_emit_valid skip skip_at.placed.is_valid in
+      let s3 = size_of_emit_valid load load_at.placed.is_valid in
+      let low = ends_low_arm64 load_at in
+      let x0 = here.holds 0 omega in
+      let keeps = λ (r : Registers). r in
+      goes link test (record now.cpu.registers { pc = pc + 4; nzcv = flags }) args here test_at
+        (rt_add_sub_imm 1 sub 1 0 imm 0 31) (λ _ never. never) ran refl
+        (record {
+          words = here.framed.words;
+          sp = refl;
+          gpr = λ _ _ _. refl;
+          v = refl;
+          tpidrro = refl;
+          bytes = refl;
+        })
+        here.holds
+        λ n1 at1 regs1.
+          let r = n1.cpu.registers in
+          let holds : cond_holds ne r.nzcv ≡ not (eqb (args 0) bad) = rw regs1 (rw (← x0) tells) in
+          let branches =
+            λ (to : ℕ)
+                (ok : exec_instr (plain_rights (cpu link) setting n1) skip n1.cpu
+                  ≡ some (record n1.cpu { registers = record r { pc = to } }))
+                (then : (n2 : State (cpu link))
+                  → At link origin n2 args to
+                  → Reaches (cpu link) setting Goal n2).
+              RattleMiniArm64Proof.Step.step_det {Goal = Goal} skip skip _ n1
+                (record n1.cpu { registers = record r { pc = to } }) skip_at (rt_branch_cond 2 ne)
+                (λ _ never. never) ok at1.at
+                (then _ (
+                  jumped link to at1 (RattleMiniArm64Proof.Services.stepped link n1 _) refl
+                    refl)) in
+          by_test (eqb (args 0) bad)
+            (λ same. branches (pc + 8) (grind_qf only (at1.at, holds, same, s1, low, s2)) λ n2 at2.
+              sets link good 0
+                (record {
+                  meta = at2.meta;
+                  framed = at2.framed;
+                  at = at2.at ∙ omega only (s1, s2);
+                  holds = at2.holds;
+                })
+                fits omega load_at
+                λ n3 at3.
+                  next n3
+                    (record {
+                      meta = at3.meta;
+                      framed = at3.framed;
+                      at = at3.at;
+                      holds = λ i small. at3.holds i small ∙ grind_qf only (same, fits);
+                    })
+                    rest_at)
+            λ other.
+              branches (pc + 12) (grind_qf only (at1.at, holds, other, s1, low, s2)) λ n2 at2.
+                next n2
+                  (record {
+                    meta = at2.meta;
+                    framed = at2.framed;
+                    at = at2.at ∙ omega only (s1, s2, s3);
+                    holds = λ i small. at2.holds i small ∙ grind_qf only other;
+                  })
+                  rest_at
+
+  -- After a move that is more than one instruction, or that has a lemma of its own.
+  wrote : {origin now later : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ} (rd value to : ℕ)
+      → At link origin now args pc
+      → rd < 16
+      → value < 2 ^ 64
+      → SameMeta now later
+      → later.cpu.bytes ≡ now.cpu.bytes
+      → later.cpu.registers ≡ record (write_xzr true rd value now.cpu.registers) { pc = to }
+      → At link origin later (λ i. cond (eqb i rd) value (args i)) to
+  wrote rd value to here small fits meta bytes regs = record {
+    meta = same_meta_trans here.meta meta;
+    framed =
+        let was = here.framed in
+        record {
+          words = (λ i lt. rw regs (grind_qf only (was.words.0 i lt, fits, small)),
+              rw regs (grind_qf only (was.words.1, small)));
+          sp = rw regs (grind_qf only (was.sp, small));
+          gpr = λ i lo hi. rw regs (grind_qf only (was.gpr i lo hi, lo, small));
+          simd = λ i lo hi. rw regs (grind_qf only (was.simd i lo hi, small));
+          tpidrro = rw regs (grind_qf only (was.tpidrro, small));
+          saved_fp = rw (regs, bytes) (grind_qf only (was.saved_fp, small));
+          saved_lr = rw (regs, bytes) (grind_qf only (was.saved_lr, small));
+          memory = meta.memory ∙ was.memory;
+          tables = meta.tables ∙ was.tables;
+          bytes = λ a own. rw bytes (was.bytes a own);
+        };
+    at = rw regs refl;
+    holds = λ i lt. rw regs (grind_qf only (here.holds i lt, small, fits));
+  }
+
+  -- Asks for the pages, and makes a failure null.
+  pub maps : (origin : State (cpu link)) (offset : ℕ)
+      → Room link origin
+      → Present link offset (map_pages_code link.hints.sizes offset)
+      → origin.cpu.registers.pc ≡ base link + offset
+      → Reaches
+          (cpu link)
+          setting
+          (Calling link asked_pages (at_least_one (origin.cpu.registers.x 0)) origin or_null)
+          origin
+  unfolding map_pages_code load_got_at
+  maps origin offset has code at_pc =
+      let test = add_sub_imm 1 1 1 0 0 0 31 in
+      let skip = branch_cond 2 ne in
+      let one = mov_wide true movz 0 1 0 in
+      let any = mov_wide true movz 0 0 0 in
+      let prot = mov_wide true movz 0 3 2 in
+      let flags = mov_wide true movz 0 0x1002 3 in
+      let start = mov_wide true movz 0 0 5 in
+      let fd = mov64 4 (2 ^ 64 - 1) in
+      let c7 = fd ++ emit start in
+      let c6 = emit flags ++ c7 in
+      let c5 = emit prot ++ c6 in
+      let c4 = emit any ++ c5 in
+      let c3 = mov_reg 1 0 ++ c4 in
+      let c1 = replace_code test 1 c3 in
+      let head = push_fp_lr ++ c1 in
+      let here = offset + size_of head in
+      let call = emit (branch_reg blr 16) in
+      let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 0 in
+      let back = add_sub_imm 1 0 1 0 1 0 31 in
+      let ends = replace_code back 0 pop_fp_lr_ret in
+      let fd4 = size_of_mov64_mod4 4 (2 ^ 64 - 1) in
+      let c7_4 = size_of_join_mod4 fd (emit start) fd4 (size_of_emit_mod4 start) in
+      let c3_4 : size_of c3 % 4 ≡ 0 =
+        size_of_join_mod4 (mov_reg 1 0) c4 (size_of_emit_mod4 _)
+          (joins' any c5 (joins' prot c6 (joins' flags c7 c7_4))) in
+      let head4 : size_of head % 4 ≡ 0 =
+        size_of_join_mod4 push_fp_lr c1 (push4 link)
+          (joins' test _ (joins' skip _ (joins' one c3 c3_4))) in
+      let (head_at, rest) =
+        split_arm64 head (find ++ call ++ ends) head4 (loaded_at link offset _ code) in
+      let (find_at, rest2) = split_arm64 find (call ++ ends) (find_mod4 link here 0) rest in
+      let (call_at, ends_at) =
+        split_arm64 call ends (size_of_emit_mod4 (branch_reg blr 16)) rest2 in
+      let (push_at, h1) = split_arm64 push_fp_lr c1 (push4 link) head_at in
+      let first = origin.cpu.registers.x 0 in
+      let whole_size : at_least_one first % 2 ^ 64 ≡ at_least_one first =
+        grind_qf only (has.words.0 0 omega) in
+      enters link _ origin has push_at at_pc λ n1 s1.
+        let x0 : n1.cpu.registers.x 0 < 2 ^ 64 = s1.framed.words.0 0 omega in
+        let test_at = (pops link test _ h1).0 in
+        replaces 1 0 0 1 c3 (RattleArm64.Words.sub_with_borrow 64 (n1.cpu.registers.x 0) 0 true).1
+          s1 omega h1
+          (grind_qf only
+            (s1.at, x0, ends_low_arm64 test_at, size_of_emit_valid test test_at.placed.is_valid))
+          (grind_qf only x0)
+          λ n2 s2 c3_at.
+            let (move_at, h2) = split_arm64 (mov_reg 1 0) c4 (size_of_emit_mod4 _) c3_at in
+            let (any_at, h3) = pops link any c5 h2 in
+            let (prot_at, h4) = pops link prot c6 h3 in
+            let (flags_at, h5) = pops link flags c7 h4 in
+            let (fd_at, start_at) = split_arm64 fd (emit start) fd4 h5 in
+            mov_reg_runs 1 0 _ n2 omega omega move_at s2.at λ n3 m3 pc3 (b3, r3).
+              let s3 =
+                wrote 1 (read_xzr n2.cpu.registers 0) _ s2 omega
+                  (omega only (s2.framed.words.0 0 omega)) m3 b3 r3 in
+              sets link 0 0
+                (record { meta = s3.meta; framed = s3.framed; at = pc3; holds = s3.holds }) omega
+                omega any_at
+                λ n4 s4. sets link 3 2 s4 omega omega prot_at λ n5 s5.
+                  sets link 0x1002 3 s5 omega omega flags_at λ n6 s6.
+                    mov64_runs 4 (2 ^ 64 - 1) _ n6 omega fd_at s6.at λ n7 m7 pc7 (b7, r7).
+                      sets link 0 5 (wrote 4 (2 ^ 64 - 1) _ s6 omega omega m7 b7 r7) omega omega
+                        start_at
+                        λ n8 s8.
+                          calls link asked_pages (at_least_one first) origin or_null here 0 "_mmap"
+                            sym_mmap n8 (omega, refl, refl, refl, refl) s8.meta s8.framed
+                            (moved_arm64 (omega only) find_at) (moved_arm64 (omega only) call_at)
+                            (s8.at
+                              ∙ omega only (size_of-join push_fp_lr c1, replace_size test 1 c3,
+                                  size_of-join (mov_reg 1 0) c4, size_of-join (emit any) c5,
+                                  size_of-join (emit prot) c6, size_of-join (emit flags) c7,
+                                  size_of-join fd (emit start)))
+                            (λ r same.
+                              rw (same 0 omega, same 1 omega, same 2 omega, same 3 omega,
+                                  same 4 omega, same 5 omega, s8.holds 0 omega, s8.holds 1 omega,
+                                  s8.holds 2 omega, s8.holds 3 omega, s8.holds 4 omega,
+                                  s8.holds 5 omega, s2.holds 0 omega)
+                                (ap some whole_size))
+                            (λ caller later value has' meta framed at holds.
+                              let r = later.cpu.registers in
+                              let back_at = (pops link back _ ends_at).0 in
+                              let low = framed.words.0 0 omega in
+                              let begun : At link caller later r.x _ = record {
+                                meta = meta;
+                                framed = framed;
+                                at = at ∙ omega only;
+                                holds = λ _ _. refl;
+                              } in
+                              replaces 0 1 map_failed 0 pop_fp_lr_ret
+                                (add_with_carry 64 (r.x 0) 1 false).1 begun omega ends_at
+                                (grind_qf only (begun.at, low, ends_low_arm64 back_at,
+                                  size_of_emit_valid back back_at.placed.is_valid))
+                                (grind_qf only low)
+                                λ _ s9 pop_at.
+                                  restores link _ value has' s9.framed pop_at s9.at
+                                    (rw (s9.holds 0 omega) holds)
+                                    λ _ more finished.
+                                      arrives (same_meta_trans s9.meta more, finished))
+                            λ _ it. it
+    where
+      joins' : (instr : Instr) (rest : Code)
+          → size_of rest % 4 ≡ 0
+          → size_of (emit instr ++ rest) % 4 ≡ 0
+      joins' = RattleMiniArm64Proof.Waiting.joins link
+
+  -- An empty unmapping needs no call.
+  pub record Skipping (origin now : State (cpu link)) : Type 0 where
+    pub is_empty : origin.cpu.registers.x 1 ≡ 0
+    pub meta : SameMeta origin now
+    pub framed : Framed link origin now
+    pub resumes : Tail link (λ _. 0) now.cpu.registers.pc
+
+  abbrev pub Unmapping : (origin now : State (cpu link)) → Type 0
+  Unmapping origin now =
+      let r = origin.cpu.registers in
+      Calling link given_pages (r.x 0, r.x 1) origin (λ _. 0) now ⊎ Skipping origin now
+
+  pub unmaps : (origin : State (cpu link)) (offset : ℕ)
+      → Room link origin
+      → Present link offset (unmap_pages_code link.hints.sizes offset)
+      → origin.cpu.registers.pc ≡ base link + offset
+      → Reaches (cpu link) setting (Unmapping origin) origin
+  unfolding unmap_pages_code load_got_at
+  unmaps origin offset has code at_pc =
+      let test = add_sub_imm 1 1 1 0 0 1 31 in
+      let head = push_fp_lr ++ emit test in
+      let here = offset + size_of head + jump_if_size in
+      let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 1 in
+      let call = emit (branch_reg blr 16) in
+      let body = find ++ call in
+      let skip = jump_if eq (size_of body) in
+      let head4 = size_of_join_mod4 push_fp_lr (emit test) (push4 link) (size_of_emit_mod4 test) in
+      let body4 = size_of_join_mod4 find call (find_mod4 link here 1) (size_of_emit_mod4 _) in
+      let (head_at, r1) =
+        split_arm64 head (skip ++ body ++ tail link) head4 (loaded_at link offset _ code) in
+      let (skip_at, r2) = split_arm64 skip (body ++ tail link) (size_of_jump_if_mod4 _ _) r1 in
+      let (body_at, tail_at) = split_arm64 body (tail link) body4 r2 in
+      let (find_at, call_at) = split_arm64 find call (find_mod4 link here 1) body_at in
+      let (push_at, test_at) = split_arm64 push_fp_lr (emit test) (push4 link) head_at in
+      let (_, _, s1, _, _) = jump_if_at eq (size_of body) skip_at in
+      let sum = size_of-join find call in
+      let head_sum = size_of-join push_fp_lr (emit test) in
+      enters link _ origin has push_at at_pc λ _ at1.
+        compares link 0 1 at1 omega omega test_at λ n2 at2 tells.
+          jump_if_runs eq (size_of body) _ n2 (λ never. absurd (cc only never))
+            (λ never. absurd (cc only never)) skip_at (at2.at ∙ omega only head_sum)
+            (λ taken later meta bytes regs.
+              let there = jumped link _ at2 meta bytes regs in
+              arrives (inr (record {
+                is_empty = grind_qf only (tells, taken);
+                meta = there.meta;
+                framed = there.framed;
+                resumes = ends_with_zero link _ (moved_arm64 (omega only (there.at, s1)) tail_at);
+              })))
+            λ on later meta bytes regs.
+              let there = jumped link _ at2 meta bytes regs in
+              let some_bytes : eqb (origin.cpu.registers.x 1) 0 ≡ false = sym tells ∙ on in
+              calls link given_pages (origin.cpu.registers.x 0, origin.cpu.registers.x 1) origin
+                (λ _. 0) here 1 "_munmap" sym_munmap later (omega, refl, refl, refl, refl)
+                there.meta there.framed (moved_arm64 (omega only s1) find_at)
+                (moved_arm64 (omega only s1) call_at) (there.at ∙ omega only)
+                (λ r same.
+                  rw (same 0 omega, same 1 omega, there.holds 0 omega, there.holds 1 omega,
+                      some_bytes)
+                    refl)
+                (ends_with_zero link _ (moved_arm64 (omega only (s1, sum)) tail_at)) λ _ it. inl it

@@ -11,10 +11,10 @@ from RattleArm64.Memory use
     seen_unbuffered
 from RattleArm64.Processor use fetch_same_code
 from RattleArm64.Step use MayRun, Registers, Step as ProcessorStep, fetch_word
-from RattleBehavior.Behavior use Shows, exited, has_returned
+from RattleBehavior.Behavior use Ledger, Shows, exited, has_returned
 from RattleBehavior.Proofs.Behavior use last_step
 from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe, StartsIn
-from RattleDarwinProcess.Dyld use PageProt
+from RattleDarwinProcess.Dyld use PageProt, prot_rw
 from RattleDarwinProcess.Instructions use
     Covers, Protected, RunsInstruction, action, cpu_at, instruction_step, may_write_at
 from RattleDarwinProcess.MachO use darwin_page_size
@@ -23,11 +23,12 @@ from RattleDarwinProcess.Process use
     fetch_exec_word, flush_first, flushing, image_of_process, init_process,
     init_process_preserves_wx, reachable_unkilled_when_alive, ready, set_task, snapshot, stays,
     step_then
-from RattleDenotation.Platform use calls_in
+from RattleDenotation.Platform use Event, calls_in
 from RattleFunction.Cache use no_updates
 from RattleFunction.Frames use call_frame
 from RattleFunction.Function use Implements, IsEntry, IsExit
 from RattleFunction.Processor use Cpu, Rights
+from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Compose use WholeSimulation, functions_compose
 from RattleFunction.Simulation use Executes, IsValid, State, plain_rights
 from RattleIntegers.Integer use pos
@@ -51,7 +52,7 @@ from RattleMiniArm64Proof.Relocations use
 from RattleMiniArm64Proof.Stack use can_enter
 from RattleMiniArm64Proof.Startup use
     Active, StackRoom, advances, continue_from, count_from, fetched_word, starting
-from RattleMiniArm64Proof.StaticBytes use Agreement, MainMemory, image_off_errno
+from RattleMiniArm64Proof.StaticBytes use Agreement, MainMemory
 from RattleMiniArm64Proof.Statics use place
 from RattleThreads.Proofs.Sharing.Start use initially_unowned
 from RattleThreads.Proofs.Steps.Mir use shows_exit_code
@@ -59,7 +60,7 @@ from RattleTrees.Node use ret
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use pure
 from native.Bool use of_all_below
-from std.Bool use Bool, false, ◌&&◌
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map
 from std.Option use none, none-ne-some, some
@@ -82,17 +83,22 @@ mod _ (link : Loaded) where
   abbrev initial : DarwinProcess
   initial = init_process (file link) link.launch
 
+  -- The main thread's `errno`, which a failed call writes.
+  abbrev pub is_errno : ℕ → Bool
+  is_errno = in_range (range link.launch.errno_addr 4)
+
   pub record Executing (p : DarwinProcess) (tid : ThreadId) (current : Cpu Registers) : Type 0 where
     pub active : Active initial p
     pub task : p.tasks tid ≡ ready current.registers
     pub view : current.bytes ≡ seen_by p.mem tid
     pub wx : HasWxFreePerms p
-    pub clean : (x : ℕ) → (p.perms x).writable ≡ false → Unbuffered p.mem x
+    pub clean : (x : ℕ) → (p.perms x).executable ≡ true → Unbuffered p.mem x
     pub bounded : (a : ℕ) → p.mem.ram a < 256
     pub sealed : (a n : ℕ)
         → (image link).bytes a ≡ some n
         → (p.mem.ram a ≡ n) × (p.perms a ≡ initial.perms a) × Unbuffered p.mem a
     pub env : p.envs 0 ≡ initial.envs 0
+    pub errno : (a : ℕ) → is_errno a ≡ true → p.perms a ≡ prot_rw
 
   mod _ {p : DarwinProcess} {tid : ThreadId} {before : Cpu Registers}
       (cur : Executing p tid before) where
@@ -150,8 +156,8 @@ mod _ (link : Loaded) where
         → after.bytes ≡ seen_by mem tid
         → Executing (record p { mem = mem; tasks = tasks }) tid after
     keeps_code mem tasks after kept keep_image task view =
-        let unchanged =
-          λ (x : ℕ) (ro : (p.perms x).writable ≡ false). kept.1 x ro (cur.clean x ro) in
+        let unchanged = λ (x : ℕ) (runs : (p.perms x).executable ≡ true).
+          kept.1 x (grind_qf only (runs, cur.wx x)) (cur.clean x runs) in
         record {
           active = record {
             alive = cur.active.alive;
@@ -164,18 +170,19 @@ mod _ (link : Loaded) where
                     of_all_below 4
                       (λ j. (p.perms (pc + j)).executable && (p.perms (pc + j)).readable)
                       (grind_qf only fetched) i below in
-                  (unchanged (pc + i) (grind_qf only (exec, cur.wx (pc + i)))).0 in
+                  (unchanged (pc + i) (grind_qf only exec)).0 in
                 grind_qf only (fetched, byte 0 omega, byte 1 omega, byte 2 omega, byte 3 omega);
           };
           task = task;
           view = view;
           wx = cur.wx;
-          clean = λ x ro. (unchanged x ro).1;
+          clean = λ x runs. (unchanged x runs).1;
           bounded = kept.0 cur.bounded;
           sealed = λ a n here.
               let (old, perm, clean) = cur.sealed a n here in
               let (ram, still) = keep_image a n here clean in (ram ∙ old, perm, still);
           env = cur.env;
+          errno = cur.errno;
         }
 
     pub after_instruction : {rights : Rights} {q : DarwinProcess}
@@ -213,43 +220,66 @@ mod _ (link : Loaded) where
         (rw next (keeps_code mem p.tasks before kept keep_image cur.task (cur.view ∙ sym same)),
           rw next, rw next, rw next)
 
-  -- The main thread's `errno`, which a failed call writes.
-  abbrev pub is_errno : ℕ → Bool
-  is_errno = in_range (range link.launch.errno_addr 4)
-
-  -- A libSystem call has returned. It may have written `errno`, and nothing else.
-  pub after_call : {p : DarwinProcess} {before : Cpu Registers} (after : Registers) (ram : ℕ → ℕ)
+  -- A libSystem call has returned. The bytes that it changed or mapped are no code, before or after.
+  pub after_call :
+      {p : DarwinProcess} {before : Cpu Registers} (after : Registers) (ram : ℕ → ℕ)
+      (perms : ℕ → PageProt) (trace : List Event) (ledger : Ledger) (changed : ℕ → Bool)
       → Executing p 0 before
       → p.mem.pending_stores 0 ≡ []
-      → ((a : ℕ) → is_errno a ≡ false → ram a ≡ p.mem.ram a)
+      → ((a : ℕ)
+          → changed a ≡ true
+          → ((image link).bytes a ≡ none)
+            × ((p.perms a).executable ≡ false)
+            × ((perms a).executable ≡ false))
+      → ((a : ℕ) → changed a ≡ false → (ram a ≡ p.mem.ram a) × (perms a ≡ p.perms a))
+      → ((a : ℕ) → is_errno a ≡ true → perms a ≡ p.perms a)
       → ((a : ℕ) → ram a < 256)
       → Executing
-          (record p { tasks = set_task 0 (ready after) p.tasks; mem = record p.mem { ram = ram } })
+          (record p {
+            tasks = set_task 0 (ready after) p.tasks;
+            mem = record p.mem { ram = ram };
+            perms = perms;
+            trace = trace;
+            ledger = ledger;
+          })
           0
           (record { registers = after; bytes = ram })
-  after_call {p} after ram cur empty keeps bounded = record {
+  after_call {p} after ram perms _ _ changed cur empty inert keeps cell bounded = record {
     active = record {
       alive = cur.active.alive;
       bindings = cur.active.bindings;
       fetch = λ r w first.
           let fetched = cur.active.fetch r w first in
-          let byte : (i : ℕ) → i < 4 → ram (r.pc + i) ≡ p.mem.ram (r.pc + i) = λ i below.
-            let runs =
-              of_all_below 4
-                (λ j. (initial.perms (r.pc + j)).executable && (initial.perms (r.pc + j)).readable)
-                (grind_qf only first) i below in
-            keeps (r.pc + i) (grind_qf only (runs, link.valid)) in
+          let byte : (i : ℕ)
+              → i < 4
+              → (ram (r.pc + i) ≡ p.mem.ram (r.pc + i)) × (perms (r.pc + i) ≡ p.perms (r.pc + i)) =
+            λ i below.
+              let runs =
+                of_all_below 4
+                  (λ j. (p.perms (r.pc + j)).executable && (p.perms (r.pc + j)).readable)
+                  (grind_qf only fetched) i below in
+              keeps (r.pc + i) (
+                by_test (changed (r.pc + i))
+                  (λ yes. absurd (grind_qf only ((inert (r.pc + i) yes).1, runs))) λ no. no) in
           grind_qf only (fetched, byte 0 omega, byte 1 omega, byte 2 omega, byte 3 omega);
     };
     task = refl;
     view = rw empty refl;
-    wx = cur.wx;
-    clean = cur.clean;
+    wx = λ a.
+        by_test (changed a) (λ yes. grind_qf only (inert a yes).2)
+          λ no. rw (keeps a no).1 (cur.wx a);
+    clean = λ a runs.
+        by_test (changed a) (λ yes. absurd (cc only ((inert a yes).2, runs)))
+          λ no. cur.clean a (rw (keeps a no).1 at runs);
     bounded = bounded;
     sealed = λ a n here.
         let (same, perm, still) = cur.sealed a n here in
-        (keeps a (image_off_errno link a n here) ∙ same, perm, still);
+        let (ram_kept, perm_kept) =
+          keeps a
+            (by_test (changed a) (λ yes. absurd (cc only ((inert a yes).0, here))) λ no. no) in
+        (ram_kept ∙ same, perm_kept ∙ perm, still);
     env = cur.env;
+    errno = λ a within. cell a within ∙ cur.errno a within;
   }
 
   -- Draining in order gives one finite path. The step lemmas above
@@ -374,6 +404,7 @@ mod _ (link : Loaded) where
             bounded = run.valid.0.has_bytes;
             sealed = λ a n present. (run.valid.0.has_image a n present, refl, λ _. refl);
             env = refl;
+            errno = λ a within. grind_qf only (link.valid, within);
           }
 
       pub first_instruction :

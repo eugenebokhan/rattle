@@ -458,86 +458,77 @@ mod _ (link : Loaded) where
       grind_qf only (sp, at_pc, aligned, low, room, after, first, second, one, two,
         read_le_eq_load 8 fp now.cpu.bytes, read_le_eq_load 8 (fp + 8) now.cpu.bytes)
 
-  pub leaves :
+  -- Restores the saved pair and returns what X0 holds.
+  pub restores :
       {Goal : State (cpu link) → Type 0} {origin now : State (cpu link)} (pc : ℕ) (value : Value)
       → Room origin
       → Framed origin now
-      → AtArm64 setting.image (emit (mov_wide true movz 0 0 0) ++ pop_fp_lr_ret) pc
+      → AtArm64 setting.image pop_fp_lr_ret pc
       → now.cpu.registers.pc ≡ pc
       → Holds setting.program.declarations
           (Encodes (Describes (base link) (places link.hints)) origin.memory)
           value
-          (word_bytes 0)
+          (word_bytes (now.cpu.registers.x 0))
       → ((later : State (cpu link))
           → SameMeta now later
           → Finished origin later value
           → Reaches (cpu link) setting Goal later)
       → Reaches (cpu link) setting Goal now
-  leaves {Goal} {origin} {now} pc value has frame placed at_pc zero next =
-      let clear = mov_wide true movz 0 0 0 in
+  restores {Goal} {origin} {now} pc value has frame placed at_pc holds next =
       let pair = load_store_pair false true false 8 pair_offset 0 31 29 30 in
       let raise = add_sub_imm 1 0 0 0 16 31 31 in
       let back = branch_reg ret 30 in
       let fp = now.cpu.registers.sp in
       let old = origin.cpu.registers in
-      let (p1, rest) = split_arm64 (emit clear) _ (size_of_emit_mod4 clear) placed in
-      let (p2, rest') = split_arm64 (emit pair) _ (size_of_emit_mod4 pair) rest in
-      let (p3, p4) = split_arm64 (emit raise) (emit back) (size_of_emit_mod4 raise) rest' in
-      let s1 = size_of_emit_valid clear p1.placed.is_valid in
+      let (p2, rest) = split_arm64 (emit pair) _ (size_of_emit_mod4 pair) placed in
+      let (p3, p4) = split_arm64 (emit raise) (emit back) (size_of_emit_mod4 raise) rest in
       let s2 = size_of_emit_valid pair p2.placed.is_valid in
       let s3 = size_of_emit_valid raise p3.placed.is_valid in
-      let low : pc + 12 < 2 ^ 47 = omega only (ends_low_arm64 p3, s1, s2, s3) in
+      let low : pc + 8 < 2 ^ 47 = omega only (ends_low_arm64 p3, s2, s3) in
       let top = stack_top_is_low in
-      let r1 = record (write_xzr true 0 0 now.cpu.registers) { pc = pc + 4 } in
-      let r2 = record (write_xzr true 30 (old.x 30) (write_xzr true 29 (old.x 29) r1)) {
-        pc = pc + 8;
-      } in
-      let r3 = record r2 { pc = pc + 12; sp = old.sp } in
+      let r2 =
+        record (write_xzr true 30 (old.x 30) (write_xzr true 29 (old.x 29) now.cpu.registers)) {
+          pc = pc + 4;
+        } in
+      let r3 = record r2 { pc = pc + 8; sp = old.sp } in
       let r4 = record r3 { pc = old.x 30 } in
-      let c1 : Cpu Registers = record now.cpu { registers = r1 } in
       let c2 : Cpu Registers = record now.cpu { registers = r2 } in
       let c3 : Cpu Registers = record now.cpu { registers = r3 } in
       let c4 : Cpu Registers = record now.cpu { registers = r4 } in
-      let st1 = after_instruction (cpu link) setting now c1 in
-      let st2 = after_instruction (cpu link) setting st1 c2 in
+      let st2 = after_instruction (cpu link) setting now c2 in
       let st3 = after_instruction (cpu link) setting st2 c3 in
       let may = λ (addr : ℕ) (lo : fp ≤ addr) (hi : addr + 8 ≤ fp + 16).
-        all_read_of_in {abi = abi} {setting = setting} {now = st1} addr 8 λ a before past_end.
+        all_read_of_in {abi = abi} {setting = setting} {now = now} addr 8 λ a before past_end.
           let own =
             has.hidden a (omega only (has.is_above, frame.sp, lo, before))
               (omega only (past_end, hi, frame.sp)) in
           rw (frame.memory, own) refl in
-      step_det clear clear pc now c1 p1 (rt_movz 0 0 0) (λ _ never. never)
-        (grind_qf only (at_pc, low)) at_pc
-        (step_det pair pair (past (emit clear) pc) st1 c2 p2
-          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-          (load_pair fp (pc + 4) (pc + 8) (old.x 29) (old.x 30) st1 refl refl
-            (omega only (has.is_aligned, frame.sp)) (omega only (frame.sp, has.is_below, top))
-            (omega only low) omega frame.saved_fp frame.saved_lr (may fp omega omega)
-            (may (fp + 8) omega omega))
-          (omega only s1)
-          (step_det raise raise (past (emit pair) (past (emit clear) pc)) st2 c3 p3
-            (rt_add_sub_imm 1 0 0 0 16 31 31) (λ _ never. never)
-            (grind_qf only (low, frame.sp, has.is_below, top)) (omega only (s1, s2))
-            (step_det back back _ st3 c4 p4 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-              (λ _ never. never) (grind_qf only has.can_return) (omega only (s1, s2, s3))
-              (next _
-                (same_meta_trans (stepped now c1) (
-                  same_meta_trans (stepped st1 c2)
-                    (same_meta_trans (stepped st2 c3) (stepped st3 c4))))
-                (record {
-                  words =
-                      (λ i lt.
-                          grind_qf only
-                            (frame.words.0 i lt, has.words.0 29 omega, has.words.0 30 omega),
-                        has.words.1);
-                  pc = refl;
-                  sp = refl;
-                  gpr = λ i lo hi. grind_qf only (frame.gpr i lo, lo, hi, has.words.0 29 omega);
-                  simd = frame.simd;
-                  tpidrro = frame.tpidrro;
-                  result = zero;
-                  memory = frame.memory;
-                  tables = frame.tables;
-                  bytes = frame.bytes;
-                })))))
+      step_det pair pair pc now c2 p2 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+        (λ _ never. never)
+        (load_pair fp pc (pc + 4) (old.x 29) (old.x 30) now refl at_pc
+          (omega only (has.is_aligned, frame.sp)) (omega only (frame.sp, has.is_below, top))
+          (omega only low) omega frame.saved_fp frame.saved_lr (may fp omega omega)
+          (may (fp + 8) omega omega))
+        at_pc
+        (step_det raise raise (past (emit pair) pc) st2 c3 p3 (rt_add_sub_imm 1 0 0 0 16 31 31)
+          (λ _ never. never) (grind_qf only (low, frame.sp, has.is_below, top)) (omega only s2)
+          (step_det back back _ st3 c4 p4 (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+            (λ _ never. never) (grind_qf only has.can_return) (omega only (s2, s3))
+            (next _
+              (same_meta_trans (stepped now c2) (same_meta_trans (stepped st2 c3) (stepped st3 c4)))
+              (record {
+                words =
+                    (λ i lt.
+                        grind_qf only
+                          (frame.words.0 i lt, has.words.0 29 omega, has.words.0 30 omega),
+                      has.words.1);
+                pc = refl;
+                sp = refl;
+                gpr = λ i lo hi. grind_qf only (frame.gpr i lo, lo, hi, has.words.0 29 omega);
+                simd = frame.simd;
+                tpidrro = frame.tpidrro;
+                result = holds;
+                memory = frame.memory;
+                tables = frame.tables;
+                bytes = frame.bytes;
+              }))))

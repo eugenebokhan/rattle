@@ -4,11 +4,11 @@
 -- Permissions of live MIR blocks, stack slots and the read-only image.
 -- A stack block in the shadow address space needs no Darwin mapping.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Step use all_read, all_write
 from RattleDarwinProcess.Dyld use PageProt, prot_none
 from RattleDarwinProcess.Instructions use Covers, may_write_at
-from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.MachO use align_up_16k, darwin_page_size
 from RattleDarwinProcess.Process use rights_of_perms
 from RattleFunction.Agreement use
     IsWellFormed, block_is, has_byte, is_outside_mir, is_own, is_real, is_visible, lies_on, shadow
@@ -17,7 +17,7 @@ from RattleFunction.Processor use Processor, Rights, Setting, in_cache
 from RattleFunction.Proofs.Blocks use any_found, by_test, free_kills
 from RattleFunction.Proofs.Moves use mapped_done
 from RattleFunction.Simulation use State, plain_rights
-from RattleLanguage.Bytes use Bytes, in_range, overwrite, range
+from RattleLanguage.Bytes use Bytes, Range, in_range, overwrite, range
 from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, allocate_stack, expose, find_static, free_stack, load, store
 from RattleLanguage.Options use any
@@ -28,8 +28,8 @@ from RattleMachine.History use Access
 from RattleMachine.Proofs.Progress use by_option
 from RattleMachine.World use access_at, plain_access
 from RattleMemory.Memory use
-    Block, Memory, MemoryChoice, block_id, deallocate, has_address, holds_static, is_stack,
-    load_bytes, mark_exposed, new_block, perform_memory, stack, store_bytes
+    Block, Memory, MemoryChoice, block_id, deallocate, has_address, holds_static, is_pages,
+    is_stack, load_bytes, mark_exposed, new_block, perform_memory, stack, store_bytes
 from RattleMemory.Proofs.Memory use Disjoint, stays_disjoint
 from RattleMemory.Result use done
 from RattleThreads.Proofs.Sharing.Births use replaced_each
@@ -39,7 +39,7 @@ from RattleThreads.Proofs.Sharing.Blocks use
 from RattleThreads.Proofs.Sharing.Lookup use access_cases, access_is, spans_has
 from native.Bool use all_below_of_forall, eqb, of_all_below
 from native.List use get_elem?, length, set
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
@@ -88,6 +88,20 @@ covers_with_errno errno perms rights narrow a n =
         let both = (narrow a n).2 ok in
         rw (may_read (grind_qf only both), may_write (grind_qf only both)) refl)
 
+-- The kernel maps and unmaps whole pages, even where MIR's mapping or hole ends inside one.
+abbrev pub whole : Range → Range
+whole part = range part.start (align_up_16k part.size)
+
+abbrev pub on_pages : (address : ℕ) → Block → Bool
+on_pages address block =
+    block.live
+    && is_pages block.kind
+    && in_range (whole block.addresses) address
+    && not (any (λ hole. in_range (whole hole) address) block.holes)
+
+abbrev pub page_of : ℕ → ℕ
+page_of address = address - address % darwin_page_size
+
 mod _ (setting : Setting) (perms : ℕ → PageProt) where
   pub record Pages : Type 0 where
     pub stack : (a : ℕ)
@@ -112,10 +126,28 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
         → has_address b a ≡ true
         → in_range setting.stack a || in_range (shadow setting.stack) a ≡ true
         → is_own setting b ≡ true
+    pub low : (a : ℕ) → has_address b a ≡ true → a < 2 ^ 47 → is_real b ≡ true
+
+  -- No other block, nor the stack or the image, uses any byte of a mapping's pages.
+  pub record Whole (b : Block) : Type 0 where
+    pub covers : (a : ℕ) → has_address b a ≡ true → is_pages b.kind ≡ true → on_pages a b ≡ true
+    pub steady : (a : ℕ) → on_pages a b ≡ on_pages (page_of a) b
+    pub access : (a : ℕ)
+        → on_pages a b ≡ true
+        → InSpace a
+          × ((perms a).readable ≡ true)
+          × ((perms a).writable ≡ true)
+          × (in_range setting.stack a ≡ false)
+          × (is_outside_mir setting a ≡ false)
 
   pub record Mapped (memory : Memory) (touched : List Access) : Type 0 where
     pub pages : Pages
     pub blocks : (id : ℕ) → Placed (block_at memory id)
+    pub mappings : (id : ℕ) → Whole (block_at memory id)
+    pub one_owner : (i j a : ℕ)
+        → on_pages a (block_at memory i) ≡ true
+        → on_pages a (block_at memory j) || has_byte a (block_at memory j) ≡ true
+        → i ≡ j
     pub apart : Disjoint memory
     pub writes : Writes setting perms touched
 
@@ -248,10 +280,33 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
           by_test (is_outside_mir setting a)
             (λ img. absurd (cc only ((mapped.pages.image a img).2, in_stack))) λ not_img. not_img)
 
+    -- A local operation gives a block no pages, and no bytes off the stack.
+    record Shrinks (old new : Block) : Type 0 where
+      pages : (a : ℕ) → on_pages a new ≡ true → on_pages a old ≡ true
+      bytes : (a : ℕ) → has_byte a new ≡ true → has_byte a old || in_range setting.stack a ≡ true
+      covers : (a : ℕ) → has_address new a ≡ true → is_pages new.kind ≡ true → on_pages a new ≡ true
+      steady : (a : ℕ) → on_pages a new ≡ on_pages (page_of a) new
+
     abbrev Updated : Memory → Option Access → Type 0
     Updated after access =
         ((id : ℕ) → Placed (block_at after id))
         × Writes setting perms (touched_after access touched)
+        × ((id : ℕ) → Shrinks (block_at memory id) (block_at after id))
+
+    unchanged : (id : ℕ) → Shrinks (block_at memory id) (block_at memory id)
+    unchanged id = record {
+      pages = λ _ own. own;
+      bytes = λ _ has. rw has refl;
+      covers = (mapped.mappings id).covers;
+      steady = (mapped.mappings id).steady;
+    }
+
+    shrinking : {id : ℕ} {after : Memory} {new : Block}
+        → Replaces memory id new after
+        → Shrinks (block_at memory id) new
+        → (other : ℕ) → Shrinks (block_at memory other) (block_at after other)
+    shrinking change it =
+        replaced_each change (λ other b. Shrinks (block_at memory other) b) it λ i _. unchanged i
 
     replacing : {id : ℕ} {after : Memory} {new : Block}
         → Replaces memory id new after
@@ -261,20 +316,35 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
 
     exposed : (id : Option ℕ)
         → ((i : ℕ) → id ≡ some i → block_is is_real memory i ≡ true)
-        → (other : ℕ) → Placed (block_at (mark_exposed id memory) other)
-    exposed none _ = mapped.blocks
-    exposed (some id) shared = elim (block_cases memory id) [
-      | inr (missing, _, _) ↦ rw missing mapped.blocks
+        → (other : ℕ)
+        → Placed (block_at (mark_exposed id memory) other)
+          × Shrinks (block_at memory other) (block_at (mark_exposed id memory) other)
+    exposed none _ other = (mapped.blocks other, unchanged other)
+    exposed (some id) shared other = elim (block_cases memory id) [
+      | inr (missing, _, _) ↦ rw missing (mapped.blocks other, unchanged other)
       | inl (found, valid) ↦
           let old = mapped.blocks id in
-          rw found (
-            replacing (set_replaces memory id _ valid) (record {
-              access = old.access;
-              not_image = old.not_image;
-              address = old.address;
-              owned = old.owned;
-              exposed_real = λ _. sym (block_is_at is_real memory id refl) ∙ shared id refl;
-            }))
+          let same = unchanged id in
+          let change = set_replaces memory id _ valid in
+          rw found
+            (replacing change
+                (record {
+                  access = old.access;
+                  not_image = old.not_image;
+                  address = old.address;
+                  owned = old.owned;
+                  low = old.low;
+                  exposed_real = λ _. sym (block_is_at is_real memory id refl) ∙ shared id refl;
+                })
+                other,
+              shrinking change
+                (record {
+                  pages = same.pages;
+                  bytes = same.bytes;
+                  covers = same.covers;
+                  steady = same.steady;
+                })
+                other)
     ]
 
     stored : (p : Pointer) (n align : ℕ) (value : Bytes) (after : Memory)
@@ -286,7 +356,8 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
           (λ empty.
             let same : after ≡ memory = grind_qf only (went, empty) in
             (rw same mapped.blocks,
-              remember p n true λ _ _ _ here. absurd (grind_qf only (empty, here))))
+              remember p n true λ _ _ _ here. absurd (grind_qf only (empty, here)),
+              rw same unchanged))
           λ positive. elim (access_cases memory p n) [
             | inr bad ↦ absurd (grind_qf only (bad, went, positive))
             | inl (id, has, spans) ↦
@@ -298,12 +369,15 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
                 let can_write : b.writable ≡ true = grind_qf only (went, found, positive) in
                 let visible =
                   sym (block_is_at (is_visible setting) memory id refl) ∙ follows id has in
+                let change = set_replaces memory id new index in
+                let kept = unchanged id in
                 (rw same (
-                    replacing (set_replaces memory id new index) (record {
+                    replacing change (record {
                       access = old.access;
                       not_image = old.not_image;
                       address = old.address;
                       owned = old.owned;
+                      low = old.low;
                       exposed_real = old.exposed_real;
                     })),
                   remember p n true λ _ a low inside.
@@ -317,7 +391,14 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
                         ((mapped.pages.stack a in_stack).2,
                           by_test (is_outside_mir setting a)
                             (λ img. absurd (cc only ((mapped.pages.image a img).2, in_stack)))
-                            λ not_img. not_img))
+                            λ not_img. not_img),
+                  rw same (
+                    shrinking change (record {
+                      pages = kept.pages;
+                      bytes = kept.bytes;
+                      covers = kept.covers;
+                      steady = kept.steady;
+                    })))
           ]
 
     updated : (o : MemoryOp) (choice : MemoryChoice o) (answer : MemoryAnswer o) (after : Memory)
@@ -328,7 +409,7 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
         let (_, _, same) =
           mapped_done (load_bytes memory p n align) (λ out. (out, memory)) (answer, after) went in
         let eq : after ≡ memory = grind_qf only same in
-        (rw eq mapped.blocks, remember p n false λ never. absurd (cc only never))
+        (rw eq mapped.blocks, remember p n false λ never. absurd (cc only never), rw eq unchanged)
     updated (store p n align value) _ answer after follows went =
         let (out, result, same) =
           mapped_done (store_bytes memory p n align value) (λ m. (tt, m)) (answer, after) went in
@@ -348,29 +429,51 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
                 λ not_img. not_img;
           address = λ _ never. absurd (cc only never);
           owned = λ _ _ _. grind_qf only lies;
+          low = λ a here small.
+              let in_stack : in_range setting.stack addr ≡ true =
+                grind_qf only (lies, here, small) in
+              grind_qf only (mapped.pages.stack addr in_stack).0;
         } in
-        (rw same (replacing (append_replaces memory new) ready),
-          stack_write answer n (grind_qf only (lies, went)))
+        let change = append_replaces memory new in
+        (rw same (replacing change ready), stack_write answer n (grind_qf only (lies, went)),
+          rw same (
+            shrinking change (record {
+              pages = λ _ never. absurd (grind_qf only never);
+              bytes = λ _ here. grind_qf only (lies, here);
+              covers = λ _ _ never. absurd (cc only never);
+              steady = λ _. refl;
+            })))
     updated (free_stack p n) _ answer after (_, lies) went =
         let (out, result, same) =
           mapped_done (deallocate memory p n is_stack) (λ m. (tt, m)) (answer, after) went in
         let (id, b, here, change) = free_kills memory p n out result in
         let index : id < length memory = grind_qf only (block_cases memory id, here.1) in
         let eq : after ≡ set memory id (record b { live = false }) = grind_qf only (same, change) in
+        let change = set_replaces memory id _ index in
         (rw eq (
-            replacing (set_replaces memory id _ index) (record {
+            replacing change (record {
               access = λ _ never. absurd (grind_qf only never);
               not_image = λ _ _ never. absurd (grind_qf only never);
               address = (placed mapped id b here.1).address;
               exposed_real = (placed mapped id b here.1).exposed_real;
               owned = λ _ never. absurd (grind_qf only never);
+              low = λ _ never. absurd (grind_qf only never);
             })),
-          stack_write p n lies)
+          stack_write p n lies,
+          rw eq (
+            shrinking change (record {
+              pages = λ _ never. absurd (grind_qf only never);
+              bytes = λ _ never. absurd (grind_qf only never);
+              covers = λ _ never. absurd (grind_qf only never);
+              steady = λ _. refl;
+            })))
     updated (expose p) _ _ after shared went =
         let same : after ≡ mark_exposed (block_id p) memory = grind_qf only went in
-        (rw same (exposed (block_id p) shared), mapped.writes)
+        (rw same λ id. (exposed (block_id p) shared id).0, mapped.writes,
+          rw same λ id. (exposed (block_id p) shared id).1)
     updated (find_static id) _ _ after _ went =
-        let same : after ≡ memory = grind_qf only went in (rw same mapped.blocks, mapped.writes)
+        let same : after ≡ memory = grind_qf only went in
+        (rw same mapped.blocks, mapped.writes, rw same unchanged)
     updated _ _ _ _ never _ = absurd never
 
     pub after_local :
@@ -379,10 +482,23 @@ mod _ (setting : Setting) (perms : ℕ → PageProt) where
         → perform_memory x86_64 o choice memory ≡ done (answer, after)
         → Mapped after (touched_after (plain_access o answer) touched)
     after_local o choice answer after local went =
-        let (blocks, writes) = updated o choice answer after local went in
+        let (blocks, writes, shrinks) = updated o choice answer after local went in
         record {
           pages = mapped.pages;
           blocks = blocks;
+          mappings = λ id. record {
+            covers = (shrinks id).covers;
+            steady = (shrinks id).steady;
+            access = λ a own. (mapped.mappings id).access a ((shrinks id).pages a own);
+          };
+          one_owner = λ i j a own other.
+              let old = (shrinks i).pages a own in
+              let off = ((mapped.mappings i).access a old).3 in
+              mapped.one_owner i j a old (
+                by_test (on_pages a (block_at after j))
+                  (λ pages. rw ((shrinks j).pages a pages) refl)
+                  λ none_there.
+                    grind_qf only (off, (shrinks j).bytes a (grind_qf only (none_there, other))));
           apart = stays_disjoint x86_64 o choice memory after answer went mapped.apart;
           writes = writes;
         }

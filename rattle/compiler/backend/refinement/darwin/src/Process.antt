@@ -40,8 +40,8 @@ from RattleDarwinProcess.LibSystem use
     AbortCallEffect, ErrorCallEffect, ExitCallEffect, MmapOutcome, MprotectOutcome, MunmapEffect,
     PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
     PthreadQueryEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
-    WaitCall, can_call_libsystem, may_wait, posix_key_of, prepare_call, valid_call_stack, wait_call,
-    wake_call
+    WaitCall, can_call_libsystem, is_anonymous_map, may_wait, posix_key_of, prepare_call,
+    valid_call_stack, wait_call, wake_call
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -596,6 +596,7 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym_mmap
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
+      → is_anonymous_map before ≡ true
       → MmapOutcome before after p.mem.ram next_ram p.perms next_perms
           (p.envs tid).errno_addr
           events
@@ -939,16 +940,17 @@ step_preserves_wx : {a b : DarwinProcess} {lbl : DarwinLabel}
     → HasWxFreePerms a
     → HasWxFreePerms b
 step_preserves_wx
-      (call_mmap _ before _ _ next_perms _ _ _ _ _
+      (call_mmap _ before _ _ next_perms _ _ _ _ _ _
         (MmapOutcome.mmap_ok base aligned_len _ _ _ _ _ valid_prot _ _ _ _ _ in_p out_p _))
       wx =
     λ addr.
       wx_bool_split (in_range (range base aligned_len) addr) (next_perms addr)
         (λ eq. subst (λ pr. is_wx_prot pr ≡ false) (sym (in_p addr eq)) (grind_qf only valid_prot))
         λ eq. subst (λ pr. is_wx_prot pr ≡ false) (sym (out_p addr eq)) (wx addr)
-step_preserves_wx (call_mmap _ _ _ _ _ _ _ _ _ _ (MmapOutcome.mmap_refused _ _ _ keep _)) wx =
+step_preserves_wx (call_mmap _ _ _ _ _ _ _ _ _ _ _ (MmapOutcome.mmap_refused _ _ _ keep _)) wx =
     λ addr. subst (λ fn. is_wx_prot (fn addr) ≡ false) (sym keep) (wx addr)
-step_preserves_wx (call_mmap _ _ _ _ _ _ _ _ _ _ (MmapOutcome.mmap_invalid_wx _ _ _ _ keep _)) wx =
+step_preserves_wx (call_mmap _ _ _ _ _ _ _ _ _ _ _ (MmapOutcome.mmap_invalid_wx _ _ _ _ keep _))
+      wx =
     λ addr. subst (λ fn. is_wx_prot (fn addr) ≡ false) (sym keep) (wx addr)
 step_preserves_wx (call_munmap _ before _ _ next_perms _ _ _ _ eff) wx = λ addr.
     wx_bool_split (in_range (range (before.x 0) (align_up_16k (before.x 1))) addr) (next_perms addr)
@@ -1015,7 +1017,7 @@ step_keeps_unkilled (trap_overflow _ _ _ _ _ _ _ _ _) _ never = absurd (cc only 
 step_keeps_unkilled (trap_fault _ _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (call_error _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_tlv _ _ _ _ e _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_mmap _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_mmap _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_munmap _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_mprotect _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_create_ok _ _ _ _ _ _ _ _ _ e _ _ _ _ _ _ _) ih _ = ih e

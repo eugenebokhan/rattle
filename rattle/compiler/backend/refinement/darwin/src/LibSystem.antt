@@ -43,6 +43,10 @@ from std.Path use ◌≡◌
 abbrev pub map_failed : ℕ
 map_failed = 2 ^ 64 - 1
 
+-- The -1 of a C `int`. A register that holds an `int` leaves its upper half unspecified.
+abbrev pub int_failed : ℕ
+int_failed = 2 ^ 32 - 1
+
 abbrev pub enoent : ℕ
 enoent = 2
 
@@ -171,6 +175,15 @@ pub record ErrorCallEffect (before after : Registers) (errno_addr : ℕ) : Type 
 pub record TlvCallEffect (before after : Registers) (tls_offset : ℕ) : Type 0 where
   pub abi : preserves_tlv_abi before after
   pub returns_addr : after.x 0 ≡ trunc 64 (before.tpidrro + tls_offset)
+
+-- The only mapping that is modeled: private, anonymous and wherever the kernel likes. Its flags and
+-- descriptor are C ints.
+abbrev pub is_anonymous_map : Registers → Bool
+is_anonymous_map r =
+    eqb (r.x 0) 0
+    && eqb (trunc 32 (r.x 3)) (map_private + map_anon)
+    && eqb (trunc 32 (r.x 4)) int_failed
+    && eqb (r.x 5) 0
 
 -- `_mmap(0, len, prot, MAP_PRIVATE|MAP_ANON, -1, 0)` at 16 KiB page granularity with W^X.
 pub data MmapOutcome (before after : Registers) (ram_before ram_after : ℕ → ℕ)
@@ -345,10 +358,6 @@ abbrev pub wait_errors : (slept : Bool) → WaitCall → List ℕ
 wait_errors slept it =
     cond (may_wait it)
       ([ eintr, efault, enomem ] ++ cond (slept && is_some it.timeout) [ etimedout ] []) [ einval ]
-
--- These calls return a C `int`, so the upper half of X0 is unspecified.
-abbrev pub int_failed : ℕ
-int_failed = 2 ^ 32 - 1
 
 -- How a wait returns, either at once or after it has slept. Success counts the remaining waiters.
 pub data UlockWaitOutcome (it : WaitCall) (slept : Bool) (before after : Registers)

@@ -18,11 +18,13 @@ pub mod Relocations
 pub mod LaunchBytes
 pub mod InputBytes
 pub mod MemoryMap
+pub mod Pages
 pub mod Local
 pub mod StaticBytes
 pub mod Main
 pub mod Services
 pub mod Waiting
+pub mod Mapping
 pub mod Execution
 pub mod Decode
 pub mod Step

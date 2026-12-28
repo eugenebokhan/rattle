@@ -486,7 +486,7 @@ mod _ (p : DarwinProcess) where
       ])))
   action (DarwinStep.call_error _ _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_tlv _ _ _ _ live task bound _ _) = (live, at_binding task bound)
-  action (DarwinStep.call_mmap _ _ _ _ _ _ live task bound _ _) = (live, at_binding task bound)
+  action (DarwinStep.call_mmap _ _ _ _ _ _ live task bound _ _ _) = (live, at_binding task bound)
   action (DarwinStep.call_munmap _ _ _ _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_mprotect _ _ _ _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_pthread_create_ok _ _ _ _ _ _ _ _ _ live task bound _ _ _ _ _) =

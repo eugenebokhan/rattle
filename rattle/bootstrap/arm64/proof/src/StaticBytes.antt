@@ -34,7 +34,7 @@ from RattleLemmas.Proofs.Quantifiers use
     All-Contains, All-append, Contains-append_left, Contains-append_right
 from RattleLemmas.Quantifiers use All, AllZip
 from RattleMachine.Statics use initial_memory, value_of_constant
-from RattleMemory.Memory use Block, Memory, has_address
+from RattleMemory.Memory use Block, Memory, has_address, is_pages
 from RattleMemory.Proofs.Memory use found_has
 from RattleMemory.Result use done
 from RattleMini.Item use static_item
@@ -66,7 +66,7 @@ from RattleThreads.Proofs.Sharing.Blocks use block_at, block_cases, block_is_at
 from RattleThreads.Proofs.Sharing.Start use initially_disjoint
 from native.Bool use eqb
 from native.List use get_elem?, get_or, get_or_irrel, length, length-eq-zero_iff
-from std.Bool use Bool, false, true, ◌||◌
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some, some-injective
@@ -568,6 +568,12 @@ mod _ (link : Loaded) where
         let may_write =
           λ (a : ℕ) (off : in_range (range errno 4) a ≡ false) (ok : (p.perms a).writable ≡ true).
             ap (λ it. it.writable) (outside_errno errno p.perms a off) ∙ ok in
+        let no_pages : (i : ℕ)
+            → (block_at memory i).live && is_pages (block_at memory i).kind ≡ false =
+          λ i. elim (block_cases memory i) [
+            | inl (found, _) ↦ rw (located i _ found).1 (grind_qf only tt)
+            | inr (_, missing, _) ↦ rw missing refl
+          ] in
         let mapped : MemoryMap setting usable memory [] = record {
           pages = record {
             stack = λ a within.
@@ -597,6 +603,9 @@ mod _ (link : Loaded) where
                   not_image = (lookup i b found).1;
                   address = static_at link b location;
                   owned = λ a has conflict. absurd (cc only (away i b a found has, conflict));
+                  low = λ _ _ _.
+                      sym (block_is_at is_real memory i refl)
+                      ∙ all_real link memory blocks.locations i index;
                 }
             | inr (_, missing, _) ↦ rw missing (record {
               access = λ _ never. absurd (grind_qf only never);
@@ -604,8 +613,15 @@ mod _ (link : Loaded) where
               not_image = λ _ _ never. absurd (grind_qf only never);
               address = λ _ never. absurd (grind_qf only never);
               owned = λ _ never. absurd (grind_qf only never);
+              low = λ _ never. absurd (grind_qf only never);
             })
           ];
+          mappings = λ i. record {
+            covers = λ _ has paged. absurd (grind_qf only (no_pages i, has, paged));
+            steady = λ _. grind_qf only (no_pages i);
+            access = λ _ own. absurd (grind_qf only (no_pages i, own));
+          };
+          one_owner = λ i _ _ own _. absurd (grind_qf only (no_pages i, own));
           apart = λ i j a one two.
               initially_disjoint (program link) (place link) memory placed i j a
                 (grind_qf only (have i a one, have j a two));

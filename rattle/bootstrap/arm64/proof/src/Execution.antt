@@ -4,48 +4,53 @@
 -- Follow the main thread through the function proof. MIR memory
 -- operations run ahead of the instructions that implement them.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
 from Rattle.assembler.specs.Machine use load
 from Rattle.object.types use symbol-Runtime as Runtime
+from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use
     Represents, holds_of_represents, represents_of_holds
 from RattleArm64.Step use Registers, write_xzr
-from RattleArm64.Words use trunc, write_le_lt_256, write_le_outside
-from RattleBehavior.Behavior use Shows, exited, has_aborted, overflowed, status_for
+from RattleArm64.Words use write_le_lt_256, write_le_outside
+from RattleBehavior.Behavior use Ledger, Shows, exited, has_aborted, overflowed, status_for
 from RattleBehavior.Proofs.Behavior use count_last, last_step, schedule_count
 from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe
-from RattleDarwinProcess.Dyld use LibSysSym, PageProt
+from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_none, prot_rw, sym_mmap
 from RattleDarwinProcess.LibSystem use
-    can_call_libsystem, eintr, einval, enoent, int_failed, may_wait, preserves_aapcs64,
-    ulock_failed, ulock_not_woken, wait_call, wait_errors, wake_call, write_errno
+    can_call_libsystem, eintr, einval, enoent, enomem, map_failed, may_wait, mmap_ok, mmap_refused,
+    preserves_aapcs64, ulock_failed, ulock_not_woken, wait_call, wait_errors, wake_call, write_errno
+from RattleDarwinProcess.MachO use align_up_16k, darwin_page_size
 from RattleDarwinProcess.Process use
     DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process,
     reachable_unkilled_when_alive, set_task, snapshot, stays, step_then
+from RattleDenotation.Intrinsics use null
 use RattleDenotation.Operations
-from RattleDenotation.Operations use Builtin, BuiltinAnswer, abort, on_memory, on_world
-from RattleDenotation.Platform use Event, calls_in, spawn_refused
-from RattleFunction.Agreement use IsPublic, has_byte
+from RattleDenotation.Operations use
+    Builtin, BuiltinAnswer, RequestAnswer, abort, on_memory, on_world
+from RattleDenotation.Platform use Event, calls_in, map_refused, spawn_refused
+from RattleFunction.Agreement use Agree, Encodes, IsPublic, has_byte, own_part
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, IsExit
 from RattleFunction.Operations use
-    Finds, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin, perform_local,
-    remaps, resumed, routine_result, spawns, touched_after, waits, wakes
+    Finds, IsAtomic, IsLocal, IsOverflowing, IsPanicking, IsRoutine, at_builtin, maps, number,
+    perform_local, remaps, resumed, routine_result, spawns, touched_after, unmaps, waits, wakes
 from RattleFunction.Processor use
     Access, Cpu, Routine, Setting, reads, remap_pages, spawn, updates, wait, wake, writes
-from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Proofs.Blocks use any_at, by_test
+from RattleFunction.Proofs.Frame use private_unless_owned
 from RattleFunction.Simulation use
     InSync, IsCall, IsReturn, Reaches, State, Synchronizes, aborts, after_instruction, after_step,
     arrives, assumes, by_atomic, by_cache, by_finding, by_instruction, by_memory, by_routine,
     by_step, faults, is_cache_word, panics, plain_rights, synchronizes, the_cache
 from RattleInstances.Proofs.ToMir use thread_step
-from RattleLanguage.Bytes use read_number
-from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
+from RattleLanguage.Bytes use Range, in_range, range, read_number
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, map_pages, unmap_pages
 from RattleLanguage.Options use any
-from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, user_abort
-from RattleLanguage.Target use Target
+from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, u64, user_abort
+from RattleLanguage.Target use Target, apple_arm64
 from RattleLanguage.Types use scalar
-from RattleLanguage.Value use Pointer, Value, ptr, unit
+from RattleLanguage.Value use Pointer, Provenance, Value, ptr, unit
 use RattleMachine.History
 from RattleMachine.History use after_wake, join
 from RattleMachine.Machine use
@@ -55,8 +60,8 @@ from RattleMachine.Machine use
 from RattleMachine.Proofs.Progress use
     Goes, by_option, latest_goes, load_goes, record_goes, required_goes, skips_none
 from RattleMachine.Thread use Caller, Computation, Thread, new_thread
-from RattleMachine.World use World, access_at, perform, plain_access
-from RattleMemory.Memory use Memory, MemoryChoice
+from RattleMachine.World use RequestChoice, World, access_at, perform, plain_access, refusals
+from RattleMemory.Memory use Memory, MemoryChoice, perform_memory, pointer_into
 from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, spawn_code
@@ -69,34 +74,78 @@ from RattleMiniArm64Proof.Local use
 from RattleMiniArm64Proof.Main use
     Executing, Invocation, RunsMain, after_call, at_call, drain, drain_for_exit, entry_state,
     execute, executing, fetch, is_errno, matches_return, valid
+use RattleMiniArm64Proof.Mapping
+from RattleMiniArm64Proof.Mapping use
+    Unmapping, asked_pages, at_least_one, maps_with, or_null, unmaps_with
 from RattleMiniArm64Proof.MemoryMap use
-    Mapped, covers, covers_with_errno, forbids_image, real_byte, without_errno
+    Mapped, covers, covers_with_errno, forbids_image, outside_errno, real_byte, whole, without_errno
+use RattleMiniArm64Proof.Pages
+from RattleMiniArm64Proof.Pages use
+    Remade, agrees_after_unmapping, agrees_with_mapping, cut_is_writable, mapping_is_real,
+    remade_by_mapping, remade_by_unmapping, with_mapping
 from RattleMiniArm64Proof.RelocationLoop use resume
 from RattleMiniArm64Proof.Relocations use first_world
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Services use
-    Finished, Room, is_callers, refuses, returned as gives_back, room, started
+    Finished, Framed, Room, refuses, returned as gives_back, room, started
 from RattleMiniArm64Proof.Stack use overflow_step, panic_step
 from RattleMiniArm64Proof.Startup use StackRoom, advances, continue_from, count_from
+from RattleMiniArm64Proof.StaticBytes use image_off_errno
 from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
 use RattleMiniArm64Proof.Waiting
-from RattleMiniArm64Proof.Waiting use Calling, Done, waited
+from RattleMiniArm64Proof.Waiting use Calling, Done, Tail, waited
 from RattleMiniProof.Host use Describes
-from RattleThreads.Proofs.Sharing.Blocks use becomes_itself
+from RattleThreads.Proofs.Sharing.Blocks use becomes_itself, block_at, block_cases
+from RattleThreads.Proofs.Sharing.Cutting use cutting_found, cutting_is_possible
 from RattleThreads.Proofs.Steps.Settle use faulted_ending
-from native.Bool use eqb
-from std.Bool use Bool, cond, false, true
+from native.Bool use all_below, eqb, leb, of_all_below
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ∥∥₁_map, ◌⊎◌
-from std.Option use Option, none, some, some-injective
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
--- A refusal at the end of a trace is not one of its calls.
-drops_refusal : (trace : List Event) (stack_size : ℕ)
-    → calls_in (trace ++ [ spawn_refused stack_size ]) ≡ calls_in trace
-drops_refusal [] _ = refl
-drops_refusal (first ∷ rest) size = rw (drops_refusal rest size) refl
+-- Refusals at the end of a trace are not among its calls.
+drops_refusals : (trace refusals : List Event)
+    → calls_in refusals ≡ []
+    → calls_in (trace ++ refusals) ≡ calls_in trace
+drops_refusals [] _ none_there = none_there
+drops_refusals (first ∷ rest) refusals none_there =
+    rw (drops_refusals rest refusals none_there) refl
+
+-- An address below the bound that passes the test, if there is one.
+search : (bound : ℕ) (test : ℕ → Bool) → Option ((n : ℕ) × (test n ≡ true))
+search zero _ = none
+search (suc n) test = by_test (test n) (λ yes. some (n, yes)) λ _. search n test
+
+-- The kernel may put a mapping of `size` bytes at `base`.
+abbrev is_free : (perms : ℕ → PageProt) (size base : ℕ) → Bool
+is_free perms size base =
+    eqb (base % darwin_page_size) 0
+    && leb (2 ^ 32) base
+    && leb (base + align_up_16k size) (2 ^ 47 - darwin_page_size)
+    && all_below (align_up_16k size) λ i.
+      let prot = perms (base + i) in not prot.readable && not prot.writable && not prot.executable
+
+free_range : (perms : ℕ → PageProt) (size base : ℕ)
+    → is_free perms size base ≡ true
+    → (base % darwin_page_size ≡ 0)
+      × (2 ^ 32 ≤ base)
+      × (base + align_up_16k size ≤ 2 ^ 47 - darwin_page_size)
+      × ((a : ℕ) → in_range (whole (range base size)) a ≡ true → perms a ≡ prot_none)
+free_range perms size base free =
+    let end = align_up_16k size in
+    let test = λ (i : ℕ).
+      let prot = perms (base + i) in
+      not prot.readable && not prot.writable && not prot.executable in
+    let every : all_below end test ≡ true = grind_qf only free in
+    (grind_qf only free, grind_qf only free, grind_qf only free,
+      λ a within.
+        let i = a - base in
+        let here : base + i ≡ a = grind_qf only within in
+        let one = of_all_below end test every i (grind_qf only within) in grind_qf only (here, one))
 
 nobody_wakes : (target : Target) (address : ℕ) (count : Option ℕ) (pick : ℕ → ℕ) (w : World)
     → w.sleepers ≡ []
@@ -119,6 +168,33 @@ then_leaves : {A B : Type 0} {P : B → Type 0} (first : Result A) (next : A →
 then_leaves (done a) _ _ rest = rest a refl
 then_leaves undefined _ _ _ = tt
 then_leaves impossible _ stuck _ = absurd stuck.is_possible
+
+goes_unless : {A : Type 0} (result : Result A) → (result ≡ impossible → ⊥) → Goes result
+goes_unless (done _) _ = record { is_possible = tt }
+goes_unless undefined _ = record { is_possible = tt }
+goes_unless impossible never = absurd (never refl)
+
+abbrev Performed :
+    (target : Target) (o : MemoryOp) → MemoryChoice o → World → MemoryAnswer o × World → Type 0
+Performed target o choice w (answer, after) =
+    (perform_memory target o choice w.memory ≡ done (answer, after.memory))
+    × (after.sleepers ≡ w.sleepers)
+    × (after.trace ≡ refusals o answer w.trace)
+
+plain_leaves : (target : Target) (o : MemoryOp) (choice : MemoryChoice o) (w : World)
+    → (perform_memory target o choice w.memory ≡ impossible → ⊥)
+    → Leaves (Performed target o choice w) (perform target 0 (Operations.plain o) choice w)
+plain_leaves target o choice w possible =
+    then_leaves _ _ (goes_unless _ possible)
+      λ result found. then_leaves _ _ (logs (plain_access o result.0)) λ _ _. (found, refl, refl)
+  where
+    logs : (found : Option History.Access)
+        → Goes (elim found as (λ _. Result History.History) [
+          | some new ↦ History.record_access 0 new w.history
+          | none ↦ done w.history
+        ])
+    logs (some new) = record_goes 0 new w.history
+    logs none = record { is_possible = tt }
 
 -- Nobody sleeps, except a main thread that may wake up at once.
 abbrev Rests : World → Type 0
@@ -306,6 +382,8 @@ mod _ (link : Loaded) where
           record {
             pages = mapped.pages;
             blocks = mapped.blocks;
+            mappings = mapped.mappings;
+            one_owner = mapped.one_owner;
             apart = mapped.apart;
             writes = λ _ _ never. absurd (cc only never);
           }
@@ -526,27 +604,32 @@ mod _ (link : Loaded) where
               0
               (routine_result o said.answer)
 
-    -- The kernel fails a call that names `address`, sets `errno` and returns -1.
-    abbrev Fails : (LibSysSym → Registers → Option ℕ) → (address : ℕ) → Type 0
-    Fails ask address =
+    -- The kernel fails a call that asks for `it`, sets `errno` and returns -1.
+    abbrev Fails : (LibSysSym → Registers → Option ℕ) → (it : ℕ) → Type 0
+    Fails ask it =
         (p : DarwinProcess) (symbol : LibSysSym) (before after : Registers)
         → p.ended ≡ none
         → p.tasks 0 ≡ DarwinTask.ready before
         → p.loaded.table.resolve before.pc ≡ some symbol
         → can_call_libsystem before p.mem 0 (p.envs 0).stack ≡ true
-        → ask symbol before ≡ some address
+        → ask symbol before ≡ some it
         → preserves_aapcs64 before after ≡ true
-        → trunc 32 (after.x 0) ≡ int_failed
-        → (error : ℕ) × DarwinStep p (advancing 0) (record p {
-          tasks = set_task 0 (DarwinTask.ready after) p.tasks;
-          mem = record p.mem { ram = write_errno (p.envs 0).errno_addr error p.mem.ram };
-        })
+        → after.x 0 ≡ map_failed
+        → (error : ℕ) × (trace : List Event) × (ledger : Ledger) × DarwinStep p (advancing 0)
+            (record p {
+              tasks = set_task 0 (DarwinTask.ready after) p.tasks;
+              mem = record p.mem { ram = write_errno (p.envs 0).errno_addr error p.mem.ram };
+              trace = trace;
+              ledger = ledger;
+            })
+          × (calls_in trace ≡ calls_in p.trace)
 
     -- Nobody is there to wake.
     wake_fails : (address : ℕ) → Fails wake_call address
-    wake_fails address p symbol before after live task bound can asks keeps failed = (enoent,
+    wake_fails address p symbol before after live task bound can asks keeps failed = (enoent, _, _,
         DarwinStep.call_ulock_wake 0 symbol before after address _ live task bound asks can
-          (ulock_not_woken enoent refl keeps failed refl))
+          (ulock_not_woken enoent refl keeps (rw failed refl) refl),
+        refl)
 
     -- A signal interrupts the wait, unless its timeout is zero, which the kernel refuses.
     wait_fails : (address : ℕ) → address % 4 ≡ 0 → Fails (waited link) address
@@ -557,9 +640,18 @@ mod _ (link : Loaded) where
             let error = cond (may_wait it) eintr einval in
             let allowed : any (eqb error) (wait_errors false it) ≡ true =
               by_test (may_wait it) (λ yes. rw yes refl) λ no. rw no refl in
-            (error,
+            (error, _, _,
               DarwinStep.call_ulock_wait_returns 0 symbol before after it _ live task bound found
-                can (rw same aligned) (ulock_failed error allowed keeps failed refl))
+                can (rw same aligned) (ulock_failed error allowed keeps (rw failed refl) refl),
+              refl)
+
+    -- No address range is free.
+    map_fails : (size : ℕ) → Fails asked_pages size
+    map_fails size p sym_mmap before after live task bound can asks keeps failed = (enomem, _, _,
+        DarwinStep.call_mmap 0 before after _ _ [ map_refused (before.x 1) ] live task bound can
+          (grind_qf only asks) (mmap_refused failed keeps refl refl refl),
+        drops_refusals p.trace [ map_refused (before.x 1) ] refl)
+    map_fails _ _ _ _ _ _ _ _ _ asks _ _ = absurd (none-ne-some _ asks)
 
     -- A routine that makes one libSystem call about the address in X0, and ignores its result.
     record Sync (o : Builtin) (routine : Routine) (args : List Value) : Type 0 where
@@ -569,7 +661,7 @@ mod _ (link : Loaded) where
       walk : (now : State (cpu link))
           → Room link now
           → now.cpu.registers.pc ≡ base link + offset
-          → Reaches (cpu link) setting (Calling link ask (now.cpu.registers.x 0) now unit) now
+          → Reaches (cpu link) setting (Calling link ask (now.cpu.registers.x 0) now λ _. 0) now
       fails : (now : State (cpu link))
           → IsCall (cpu link) setting routine args now
           → (next : BuiltinAnswer o → Computation) (callers : List Caller) (others : List Thread)
@@ -610,11 +702,41 @@ mod _ (link : Loaded) where
                 inr (record w { trace = w.trace ++ [ spawn_refused asked ] },
                   spawn_fails (Operations.call callee [ ptr argument ] (scalar Ty.unit)) next
                     callers,
-                  refl, inl rested, drops_refusal w.trace asked);
+                  refl, inl rested, drops_refusals w.trace [ spawn_refused asked ] refl);
           };
           zero = λ _. refl;
         })
     refusal _ = none
+
+    -- MIR's own step for a request, unless the program is at fault.
+    attempt :
+        (request : Operations.Request) (choice : RequestChoice request)
+        {P : RequestAnswer request × World → Type 0} (next : RequestAnswer request → Computation)
+        (callers : List Caller) (others : List Thread) (w : World)
+        → Leaves P (perform source.program.declarations.target 0 request choice w)
+        → Faults (on_world request) next callers others w
+          ⊎ ((answer : RequestAnswer request) × (after : World) × StepBy source.program
+                (at_builtin (on_world request) next callers ∷ others)
+                w 0
+                (at_builtin (on_world request) next callers)
+                (running (resumed (next answer) callers ∷ others) after)
+              × P (answer, after))
+    attempt request choice {P} next callers others w = by_result _ refl
+      where
+        by_result : (r : Result (RequestAnswer request × World))
+            → perform source.program.declarations.target 0 request choice w ≡ r
+            → Leaves P r
+            → Faults (on_world request) next callers others w
+              ⊎ ((answer : RequestAnswer request) × (after : World) × StepBy source.program
+                    (at_builtin (on_world request) next callers ∷ others)
+                    w 0
+                    (at_builtin (on_world request) next callers)
+                    (running (resumed (next answer) callers ∷ others) after)
+                  × P (answer, after))
+        by_result (done (answer, after)) performed left =
+            inr (answer, after, performs request next callers choice answer after performed, left)
+        by_result undefined fault _ = inl (violates request next callers choice fault)
+        by_result impossible _ never = absurd never
 
     waits_once : (pointer : Pointer) (expected : ℕ) (has_timeout : Bool)
         → let o = on_world (Operations.wait pointer expected has_timeout) in
@@ -622,41 +744,15 @@ mod _ (link : Loaded) where
           (w : World)
           → w.sleepers ≡ []
           → Faults o next callers others w
-            ⊎ ((after : World) × StepBy source.program
+            ⊎ ((answer : Unit {0}) × (after : World) × StepBy source.program
                   (at_builtin o next callers ∷ others)
                   w 0
                   (at_builtin o next callers)
-                  (running (resumed (next tt) callers ∷ others) after)
-                × HasWaited pointer w (tt, after))
+                  (running (resumed (next answer) callers ∷ others) after)
+                × HasWaited pointer w (answer, after))
     waits_once pointer expected has_timeout next callers others w rested =
-        by_result _ refl
+        attempt (Operations.wait pointer expected has_timeout) 0 next callers others w
           (wait_leaves source.program.declarations.target pointer expected has_timeout w rested)
-      where
-        by_result : (r : Result (Unit {0} × World))
-            → perform source.program.declarations.target 0
-                (Operations.wait pointer expected has_timeout)
-                0 w
-              ≡ r
-            → Leaves (HasWaited pointer w) r
-            → Faults (on_world (Operations.wait pointer expected has_timeout)) next callers others w
-              ⊎ ((after : World) × StepBy source.program
-                    (at_builtin
-                        (on_world (Operations.wait pointer expected has_timeout))
-                        next callers
-                      ∷ others)
-                    w 0
-                    (at_builtin
-                      (on_world (Operations.wait pointer expected has_timeout))
-                      next callers)
-                    (running (resumed (next tt) callers ∷ others) after)
-                  × HasWaited pointer w (tt, after))
-        by_result (done (tt, after)) performed left = inr (after,
-            performs (Operations.wait pointer expected has_timeout) next callers 0 tt after
-              performed,
-            left)
-        by_result undefined fault _ =
-            inl (violates (Operations.wait pointer expected has_timeout) next callers 0 fault)
-        by_result impossible _ never = absurd never
 
     sync : {o : Builtin} {routine : Routine} {args : List Value}
         → IsRoutine o routine args
@@ -702,7 +798,7 @@ mod _ (link : Loaded) where
                   (holds_to_x86 link.arm start.has_arguments.0)).1 in
               elim (waits_once pointer expected has_timeout next callers others w rested) [
                 | inl fault ↦ inl fault
-                | inr (_, _, (aligned, _, _, _)) ↦
+                | inr (_, _, _, (aligned, _, _, _)) ↦
                     inr (wait_fails (now.cpu.registers.x 0) (rw same aligned))
               ];
           said = record {
@@ -710,7 +806,7 @@ mod _ (link : Loaded) where
             step = λ next callers others w rested.
                 elim (waits_once pointer expected has_timeout next callers others w rested) [
                   | inl fault ↦ inl fault
-                  | inr (after, step, (_, memory, trace, rests)) ↦
+                  | inr (_, after, step, (_, memory, trace, rests)) ↦
                       inr (after, step, memory, rests, ap calls_in trace)
                 ];
           };
@@ -725,44 +821,113 @@ mod _ (link : Loaded) where
     off_errno pair a present =
         grind_qf only (real_byte setting (usable pair.process) pair.mapped a present)
 
-    callers_off_errno : {origin now : State (cpu link)} (pair : Paired now) (a : ℕ)
-        → now.memory ≡ origin.memory
-        → is_callers link origin a ≡ true
-        → is_errno link a ≡ false
-    callers_off_errno {origin} {now} pair a same mine =
-        by_test (any (has_byte a) now.memory) (λ present. off_errno pair a present)
-          λ absent. grind_qf only (mine, rw same at absent, link.valid)
+    -- What a libSystem call leaves in the registers.
+    abbrev back_with : ℕ → Registers → Registers
+    back_with value r = record (write_xzr true 0 value r) { pc = r.x 30 }
+
+    -- The main thread at the entry of `symbol`, with its stores drained.
+    record Entered (now : State (cpu link)) (pair : Paired now) (symbol : LibSysSym) : Type 0 where
+      process : DarwinProcess
+      run : Reachable pair.process process
+      current : Executing link process 0 now.cpu
+      empty : process.mem.pending_stores 0 ≡ []
+      perms : process.perms ≡ pair.process.perms
+      trace : process.trace ≡ pair.process.trace
+      seen : now.cpu.bytes ≡ process.mem.ram
+      bound : process.loaded.table.resolve now.cpu.registers.pc ≡ some symbol
+      can : can_call_libsystem now.cpu.registers process.mem 0 (process.envs 0).stack ≡ true
+      keeps : (value : ℕ)
+          → preserves_aapcs64 now.cpu.registers (back_with value now.cpu.registers) ≡ true
+
+    enter :
+        {A : Type 0} {ask : LibSysSym → Registers → Option A} {it : A} {gives : ℕ → ℕ}
+        {origin now : State (cpu link)}
+        → Room link origin
+        → (calling : Calling link ask it origin gives now) (pair : Paired now)
+        → Entered now pair calling.symbol
+    enter has calling pair =
+        let (q, steps, _, cur, empty, perms, trace, _) = drain link _ pair.current refl in
+        let framed = calling.framed in
+        record {
+          process = q;
+          run = steps;
+          current = cur;
+          empty = empty;
+          perms = perms;
+          trace = trace;
+          seen = cur.view ∙ rw empty refl;
+          bound =
+              rw (cur.active.bindings, calling.at)
+                (link.launch.table.round_trip calling.symbol calling.is_valid);
+          can =
+              rw (cur.env, empty)
+                (grind_qf only (framed.sp, has.is_aligned, has.is_above, has.is_below, link.valid));
+          keeps = λ _. grind_qf only (framed.words.0 30 omega);
+        }
+
+    -- The routine's frame outlives a call that leaves MIR's bytes and the stack alone.
+    frame_stays : {origin now : State (cpu link)} (value : ℕ) (ram : ℕ → ℕ)
+        → Room link origin
+        → Framed link origin now
+        → value < 2 ^ 64
+        → ((a : ℕ)
+            → any (has_byte a) now.memory || in_range setting.stack a ≡ true
+            → ram a ≡ now.cpu.bytes a)
+        → Framed link origin (record now {
+          cpu = record { registers = back_with value now.cpu.registers; bytes = ram };
+        })
+    frame_stays {origin} {now} value ram has framed fits same =
+        let sp = now.cpu.registers.sp in
+        let on_stack : (addr : ℕ)
+            → sp ≤ addr
+            → addr + 8 ≤ sp + 16
+            → load 8 addr ram ≡ load 8 addr now.cpu.bytes =
+          λ addr lo hi. load_cong 8 addr addr now.cpu.bytes ram λ i inside.
+            let within : in_range setting.stack (addr + i) ≡ true =
+              grind_qf only (lo, hi, inside, framed.sp, has.is_above, has.is_below) in
+            ap (λ n. n % 256) (same (addr + i) (rw within (grind_qf only tt))) in
+        record {
+          words = (λ i lt. grind_qf only (framed.words.0 i lt, fits), framed.words.1);
+          sp = framed.sp;
+          gpr = λ i lo hi. grind_qf only (framed.gpr i lo hi, lo);
+          simd = framed.simd;
+          tpidrro = framed.tpidrro;
+          saved_fp = on_stack sp omega omega ∙ framed.saved_fp;
+          saved_lr = on_stack (sp + 8) omega omega ∙ framed.saved_lr;
+          memory = framed.memory;
+          tables = framed.tables;
+          bytes = λ a mine. same a (rw framed.memory (grind_qf only mine)) ∙ framed.bytes a mine;
+        }
 
     -- The kernel fails the call and returns to the routine.
     call_fails :
-        {ask : LibSysSym → Registers → Option ℕ} {origin now : State (cpu link)} {address : ℕ}
-        {value : Value}
+        {ask : LibSysSym → Registers → Option ℕ} {gives : ℕ → ℕ} {origin now : State (cpu link)}
+        {it : ℕ}
         → Room link origin
-        → Fails ask address
-        → Calling link ask address origin value now
+        → Fails ask it
+        → Calling link ask it origin gives now
         → Paired now
         → (later : State (cpu link)) × Paired later
-          × Reaches (cpu link) setting (Done link origin value) later
+          × SameMeta origin later
+          × Framed link origin later
+          × (later.cpu.registers.pc ≡ now.cpu.registers.x 30)
+          × (later.cpu.registers.x 0 ≡ map_failed)
     call_fails {origin = origin} {now} has fails calling pair =
+        let entered = enter has calling pair in
+        let q = entered.process in
+        let cur = entered.current in
         let r = now.cpu.registers in
-        let framed = calling.framed in
         let errno = link.launch.errno_addr in
-        let (q, steps, silent, cur, empty, perms, trace, _) = drain link _ pair.current refl in
-        let after : Registers = record (write_xzr true 0 int_failed r) { pc = r.x 30 } in
-        let seen : now.cpu.bytes ≡ q.mem.ram = cur.view ∙ rw empty refl in
-        let bound : q.loaded.table.resolve r.pc ≡ some calling.symbol =
-          rw (cur.active.bindings, calling.at)
-            (link.launch.table.round_trip calling.symbol calling.is_valid) in
-        let ready_to_call : can_call_libsystem r q.mem 0 (q.envs 0).stack ≡ true =
-          rw (cur.env, empty)
-            (grind_qf only (framed.sp, has.is_aligned, has.is_above, has.is_below, link.valid)) in
-        let (error, failing) =
-          fails q calling.symbol r after cur.active.alive cur.task bound ready_to_call calling.asks
-            (grind_qf only (framed.words.0 30 omega)) refl in
+        let after = back_with map_failed r in
+        let (error, trace, ledger, failing, silent) =
+          fails q calling.symbol r after cur.active.alive cur.task entered.bound entered.can
+            calling.asks (entered.keeps map_failed) refl in
         let ram = write_errno errno error q.mem.ram in
         let step : DarwinStep q (advancing 0) (record q {
           tasks = set_task 0 (DarwinTask.ready after) q.tasks;
           mem = record q.mem { ram = ram };
+          trace = trace;
+          ledger = ledger;
         }) =
           rw cur.env at failing in
         let keeps : (a : ℕ) → is_errno link a ≡ false → ram a ≡ q.mem.ram a =
@@ -772,17 +937,6 @@ mod _ (link : Loaded) where
         let later : State (cpu link) = record now {
           cpu = record { registers = after; bytes = ram };
         } in
-        let same : (a : ℕ) → is_errno link a ≡ false → ram a ≡ now.cpu.bytes a =
-          λ a off. rw seen (keeps a off) in
-        let on_stack : (addr : ℕ)
-            → r.sp ≤ addr
-            → addr + 8 ≤ r.sp + 16
-            → load 8 addr ram ≡ load 8 addr now.cpu.bytes =
-          λ addr lo hi. load_cong 8 addr addr now.cpu.bytes ram λ i inside.
-            ap (λ n. n % 256)
-              (same (addr + i) (
-                grind_qf only
-                  (lo, hi, inside, framed.sp, has.is_above, has.is_below, link.valid))) in
         let meta : SameMeta now later = record {
           thread = refl;
           memory = refl;
@@ -792,7 +946,7 @@ mod _ (link : Loaded) where
           tables = refl;
           instructions = omega;
         } in
-        let run = continue_from steps (step_then step stays) in
+        let run = continue_from entered.run (step_then step stays) in
         (later,
           record {
             process = _;
@@ -800,30 +954,28 @@ mod _ (link : Loaded) where
             others = pair.others;
             same = pair.same;
             rested = pair.rested;
-            trace = ap calls_in trace ∙ pair.trace;
+            trace = silent ∙ ap calls_in entered.trace ∙ pair.trace;
             mir = pair.mir;
             scheduled = pair.scheduled;
             retired = omega only (pair.retired, count_from pair.reached run);
             reached = continue_from pair.reached run;
-            current = after_call link after ram cur empty keeps bounded;
-            mapped = rw perms pair.mapped;
+            current =
+                after_call link after ram q.perms trace ledger (is_errno link) cur entered.empty
+                  (λ a within.
+                    let runs_not : (q.perms a).executable ≡ false = rw (cur.errno a within) refl in
+                    let no_image : (host link).setting.image.bytes a ≡ none =
+                      by_option ((host link).setting.image.bytes a) (λ no. no)
+                        λ n here. absurd (cc only (image_off_errno link a n here, within)) in
+                    (no_image, runs_not, runs_not))
+                  (λ a off. (keeps a off, refl)) (λ _ _. refl) bounded;
+            mapped = rw entered.perms pair.mapped;
           },
-          calling.resumes later (same_meta_trans calling.meta meta)
-            (record {
-              words = (λ i lt. grind_qf only (framed.words.0 i lt), framed.words.1);
-              sp = framed.sp;
-              gpr = λ i lo hi. grind_qf only (framed.gpr i lo hi, lo);
-              simd = framed.simd;
-              tpidrro = framed.tpidrro;
-              saved_fp = on_stack r.sp omega omega ∙ framed.saved_fp;
-              saved_lr = on_stack (r.sp + 8) omega omega ∙ framed.saved_lr;
-              memory = framed.memory;
-              tables = framed.tables;
-              bytes = λ a mine.
-                  same a (callers_off_errno {origin = origin} pair a framed.memory mine)
-                  ∙ framed.bytes a mine;
-            })
-            refl)
+          same_meta_trans calling.meta meta,
+          frame_stays map_failed ram has calling.framed omega λ a mine. rw entered.seen (
+            keeps a (
+              by_test (any (has_byte a) now.memory) (λ present. off_errno pair a present)
+                λ absent. grind_qf only (rw absent at mine, link.valid))),
+          refl, refl)
 
     mod _ (safe : IsSafe source) (bound : ℕ) where
       mod _ {Goal : State (cpu link) → Type 0}
@@ -957,17 +1109,21 @@ mod _ (link : Loaded) where
       synchronize {now} call pair again it =
           let well_formed = (valid link pair.current now refl pair.mapped).0 in
           let has = room link call.does call.ready well_formed in
-          advance {Goal = Calling link it.ask (now.cpu.registers.x 0) now unit}
+          advance {Goal = Calling link it.ask (now.cpu.registers.x 0) now λ _. 0}
             (λ later calling mine.
               elim (it.fails now call.ready call.next call.callers mine.others mine.world
                 mine.rested) [
                   | inl fault ↦ rejects call calling.meta mine fault
                   | inr fails ↦
-                      let (_, paired, rest) = call_fails has fails calling mine in
+                      let (mid, paired, meta, framed, back, _) =
+                        call_fails has fails calling mine in
                       advance {Goal = Done link now unit}
                         (λ last (meta, finished) its.
                           answers call it.said again last meta (rw it.nothing finished) its)
-                        stop rest paired
+                        stop
+                        (calling.resumes now mid unit has meta framed back
+                          (Waiting.zero_holds link now.memory))
+                        paired
                 ])
             stop (it.walk now has (some-injective _ _ (sym call.ready.is_at ∙ it.entry))) pair
 
@@ -996,14 +1152,619 @@ mod _ (link : Loaded) where
               λ later meta finished. arrives (meta, finished))
             pair
 
+      abbrev Stands : Provenance → Type 0
+      Stands = Describes (base link) (places link.hints)
+
+      abbrev Returns : Memory → Value → (word : ℕ) → Type 0
+      Returns memory value word =
+          Holds setting.program.declarations (Encodes Stands memory) value (word_bytes word)
+
+      returns_scalar : (memory : Memory) (word : ℕ) (value : Value)
+          → Represents (IsPublic Stands memory) word value
+          → Returns memory value word
+      returns_scalar memory word value same = holds_as_x86 link.arm (
+          holds_of_represents (as_x86 source.program.declarations) refl Stands memory word value
+            same)
+
+      -- The kernel and MIR have both mapped or unmapped `part`, and only the routine's tail is left.
+      -- It runs as if its caller had called it with the new memory.
+      crosses :
+          {origin now : State (cpu link)} {part : Range} {gives : ℕ → ℕ} (call : Service origin)
+          (mine : Paired now) (answer : BuiltinAnswer call.request) (w : World)
+          → Room link origin
+          → SameMeta origin now
+          → StepBy source.program
+              (now.thread ∷ mine.others)
+              mine.world 0 now.thread
+              (running (resumed (call.next answer) call.callers ∷ mine.others) w)
+          → w.sleepers ≡ []
+          → calls_in w.trace ≡ calls_in mine.world.trace
+          → (q : DarwinProcess) (run : Reachable mine.process q)
+          → calls_in q.trace ≡ calls_in mine.process.trace
+          → (cpu' : Cpu Registers) → Executing link q 0 cpu'
+          → Remade setting (usable q) part now.memory w.memory
+          → Framed link origin (record now { cpu = cpu' })
+          → (Agree Stands now.memory cpu'.bytes → Agree Stands w.memory cpu'.bytes)
+          → Tail link gives cpu'.registers.pc
+          → Returns w.memory (routine_result call.request answer) (gives (cpu'.registers.x 0))
+          → Resumes call bound
+          → Segment bound
+      crosses {origin} {now} call mine answer w has meta move rested trace q run silent cpu' cur
+            remade framed agrees tail holds again =
+          let thread = resumed (call.next answer) call.callers in
+          let value = routine_result call.request answer in
+          let caller : State (cpu link) =
+            record (after_step (cpu link) setting origin thread w.memory) {
+              cpu = record origin.cpu { bytes = cpu'.bytes };
+              touched = [];
+            } in
+          let mid : State (cpu link) = record (after_step (cpu link) setting now thread w.memory) {
+            cpu = cpu';
+            touched = [];
+          } in
+          let step : Step source.program (running (now.thread ∷ mine.others) mine.world)
+              (running (thread ∷ mine.others) w) =
+            schedules (now.thread ∷ mine.others) mine.world 0 now.thread refl (awake now mine)
+              move in
+          let paired : Paired mid = record {
+            process = q;
+            world = w;
+            others = mine.others;
+            same = refl;
+            rested = rested;
+            trace = silent ∙ mine.trace ∙ sym trace;
+            mir = last_step mine.mir step;
+            scheduled = omega only (mine.scheduled, count_last mine.mir step);
+            retired = omega only (mine.retired, count_from mine.reached run);
+            reached = continue_from mine.reached run;
+            current = cur;
+            mapped = remade.mapped;
+          } in
+          let well_formed = (valid link cur mid refl remade.mapped).0 in
+          let becomes = remade.becomes cpu'.bytes in
+          let room' : Room link caller = record {
+            words = has.words;
+            can_return = has.can_return;
+            is_aligned = has.is_aligned;
+            is_above = has.is_above;
+            is_below = has.is_below;
+            hidden = λ a low high.
+                let on_stack : in_range setting.stack a ≡ true =
+                  grind_qf only (low, high, has.is_below) in
+                private_unless_owned setting w.memory cpu'.bytes a well_formed on_stack
+                  λ id own is_own owns.
+                    let old : own_part setting now.memory id ≡ some own =
+                      sym (becomes.same_stack_blocks id) ∙ is_own in
+                    let there : any (has_byte a) now.memory ≡ true =
+                      elim (block_cases now.memory id) [
+                        | inl (found, _) ↦
+                            any_at (has_byte a) now.memory id (block_at now.memory id) found
+                              (grind_qf only (old, found, owns))
+                        | inr (missing, _, _) ↦ absurd (grind_qf only (old, missing))
+                      ] in
+                    absurd (grind_qf only (has.hidden a low high, rw meta.memory at there));
+          } in
+          let begun : SameMeta caller mid = record {
+            thread = refl;
+            memory = refl;
+            frames = rw (meta.thread, meta.frames) refl;
+            touched = refl;
+            steps = ap suc meta.steps;
+            tables = meta.tables;
+            instructions = meta.instructions;
+          } in
+          let framed' : Framed link caller mid = record {
+            words = framed.words;
+            sp = framed.sp;
+            gpr = framed.gpr;
+            simd = framed.simd;
+            tpidrro = framed.tpidrro;
+            saved_fp = framed.saved_fp;
+            saved_lr = framed.saved_lr;
+            memory = refl;
+            tables = framed.tables;
+            bytes = λ _ _. refl;
+          } in
+          advance {Goal = Done link caller value}
+            (λ last (since, finished) its.
+              let old : Agree Stands now.memory cpu'.bytes = λ id b a found has_it.
+                let mine_too : any (has_byte a) origin.memory ≡ true =
+                  rw meta.memory at (any_at (has_byte a) now.memory id b found has_it) in
+                let was = call.ready.in_sync id b a (rw meta.memory at found) has_it in
+                rw (meta.memory, framed.bytes a (rw mine_too refl)) was in
+              let new = agrees old in
+              let signature = (signature_of_routine setting call.does).0 in
+              let kept = finished.memory in
+              again answer last
+                (record {
+                  in_sync = λ id b a found has_it.
+                      let found' = rw kept at found in
+                      let there = any_at (has_byte a) w.memory id b found' has_it in
+                      rw (kept, finished.bytes a (rw there refl)) (new id b a found' has_it);
+                  returns = rw signature (record {
+                    words = finished.words;
+                    has_result = rw kept finished.result;
+                    is_back = (finished.pc, finished.sp);
+                    keeps_gpr = finished.gpr;
+                    keeps_simd = finished.simd;
+                    keeps_tpidrro = finished.tpidrro;
+                  });
+                  memory = record {
+                    same_addresses = λ id b found visible.
+                        rw kept (becomes.same_addresses id b (rw (← meta.memory) at found) visible);
+                    same_stack_blocks =
+                        λ id. rw (kept, sym meta.memory) (becomes.same_stack_blocks id);
+                    same_private_bytes = λ a stays_put own.
+                        let above : leb origin.cpu.registers.sp a ≡ true =
+                          grind_qf only (rw signature at stays_put) in
+                        finished.bytes a (grind_qf only (above, own))
+                        ∙ framed.bytes a (grind_qf only (above, own));
+                  };
+                  tables = rw finished.tables no_updates;
+                })
+                (relabel last its
+                  (record (after_step (cpu link) setting origin thread last.memory) {
+                    cpu = last.cpu;
+                    tables = last.tables;
+                    touched = [];
+                  })
+                  since.thread refl since.steps since.instructions refl refl))
+            stop (tail caller mid value room' begun framed' refl holds) paired
+        where
+          -- The same run, seen from the caller's step.
+          relabel : (last : State (cpu link)) (its : Paired last) (other : State (cpu link))
+              → last.thread ≡ other.thread
+              → last.memory ≡ other.memory
+              → last.steps ≡ other.steps
+              → other.instructions ≤ last.instructions
+              → last.cpu ≡ other.cpu
+              → other.touched ≡ []
+              → Paired other
+          relabel last its other thread memory steps instructions cpu' touched =
+              let (mir, count) : (mir : Steps source.program
+                    (running [ start.thread ] (first_world start.memory))
+                    (running (other.thread ∷ its.others) its.world))
+                  × (other.steps ≡ 1 + schedule_count mir) =
+                subst
+                  (λ t.
+                    (mir : Steps source.program
+                      (running [ start.thread ] (first_world start.memory))
+                      (running (t ∷ its.others) its.world))
+                    × (other.steps ≡ 1 + schedule_count mir))
+                  thread (its.mir, sym steps ∙ its.scheduled) in
+              record {
+                process = its.process;
+                world = its.world;
+                others = its.others;
+                same = its.same ∙ memory;
+                rested = its.rested;
+                trace = its.trace;
+                mir = mir;
+                reached = its.reached;
+                scheduled = count;
+                retired = omega only (its.retired, instructions);
+                current = rw (← cpu') its.current;
+                mapped = rw (touched, sym memory) (forget last its);
+              }
+
+      -- A size reaches the routine as a word.
+      word_is : (memory : Memory) (word size : ℕ)
+          → word < 2 ^ 64
+          → Returns memory (number u64 size) word
+          → word ≡ size
+      word_is memory word size fits held =
+          let (in_range_too, same, _) =
+            represents_of_holds (as_x86 source.program.declarations) refl Stands memory word
+              (number u64 size) _ refl fits (holds_to_x86 link.arm held) in
+          grind_qf only (in_range_too, same, fits)
+
+      abbrev asks_to_map : (size : ℕ)
+          → (BuiltinAnswer (on_memory (map_pages size)) → Computation)
+          → List Caller
+          → Thread
+      asks_to_map size = at_builtin (on_memory (map_pages size))
+
+      abbrev map_service :
+          {now : State (cpu link)} (size : ℕ)
+          (next : BuiltinAnswer (on_memory (map_pages size)) → Computation) (callers : List Caller)
+          → now.thread ≡ asks_to_map size next callers
+          → IsCall (cpu link) setting Routine.map_pages [ number u64 size ] now
+          → Service now
+      map_service size next callers at ready = record {
+        request = on_memory (map_pages size);
+        next = next;
+        callers = callers;
+        routine = Routine.map_pages;
+        args = [ number u64 size ];
+        at = at;
+        does = maps {size = size};
+        ready = ready;
+      }
+
+      -- The kernel maps the free range at `start`, and MIR takes the same address.
+      map_at :
+          {now mid : State (cpu link)} (size asked start : ℕ)
+          (next : BuiltinAnswer (on_memory (map_pages size)) → Computation) (callers : List Caller)
+          (at : now.thread ≡ asks_to_map size next callers)
+          (ready : IsCall (cpu link) setting Routine.map_pages [ number u64 size ] now)
+          → asked ≡ at_least_one size
+          → Room link now
+          → (calling : Calling link asked_pages asked now or_null mid) (mine : Paired mid)
+            (entered : Entered mid mine calling.symbol)
+          → is_free entered.process.perms asked start ≡ true
+          → Resumes (map_service size next callers at ready) bound
+          → Segment bound
+      map_at {now} {mid} size asked start next callers at ready asks has calling mine entered free
+            again =
+          let call = map_service size next callers at ready in
+          let q = entered.process in
+          let cur = entered.current in
+          let r = mid.cpu.registers in
+          let errno = link.launch.errno_addr in
+          let part = whole (range start asked) in
+          let (aligned, high, fits, unused) = free_range q.perms asked start free in
+          let (is_map, anonymous, prot, length_is) =
+            maps_with calling.symbol r asked calling.asks in
+          let after = back_with start r in
+          let ram : ℕ → ℕ = λ a. cond (in_range part a) 0 (q.mem.ram a) in
+          let perms : ℕ → PageProt = λ a. cond (in_range part a) prot_rw (q.perms a) in
+          let trace = q.trace ++ [] in
+          let step =
+            DarwinStep.call_mmap 0 r after ram perms [] cur.active.alive cur.task
+              (entered.bound ∙ ap some is_map) entered.can anonymous
+              (mmap_ok start (align_up_16k asked) (rw length_is (grind_qf only asks))
+                (ap align_up_16k (sym length_is)) aligned high fits (rw prot refl) unused
+                (grind_qf only fits) (entered.keeps start) (λ _ within. rw within refl)
+                (λ _ off. rw off refl) (λ _ within. rw (within, prot) refl) (λ _ off. rw off refl)
+                refl) in
+          let not_errno : (a : ℕ) → in_range part a ≡ true → is_errno link a ≡ false = λ a within.
+            by_test (is_errno link a)
+              (λ cell. absurd (grind_qf only (cur.errno a cell, unused a within))) λ off. off in
+          let old = usable mine.process in
+          let new = without_errno errno perms in
+          let hidden : (a : ℕ) → in_range part a ≡ true → (old a).readable ≡ false =
+            λ a within. rw (not_errno a within, sym entered.perms, unused a within) refl in
+          let opened : (a : ℕ)
+              → in_range part a ≡ true
+              → ((new a).readable ≡ true) × ((new a).writable ≡ true) =
+            λ a within. rw (not_errno a within, within) (refl, refl) in
+          let kept : (a : ℕ) → in_range part a ≡ false → new a ≡ old a =
+            λ a off. rw (off, entered.perms) refl in
+          let went =
+            Pages.maps {new = new} mine.mapped size asked start asks aligned high fits hidden in
+          let remade : Remade setting new part mid.memory (
+              with_mapping {new = new} mine.mapped size asked start asks aligned high fits hidden) =
+            remade_by_mapping {new = new} mine.mapped size asked start asks aligned high fits hidden
+              opened kept in
+          let performed : perform_memory source.program.declarations.target (map_pages size)
+                (some start) mine.world.memory
+              ≡ done (some (pointer_into (length mid.memory) start),
+                  with_mapping {new = new} mine.mapped size asked start asks aligned high fits
+                    hidden) =
+            rw (link.arm, mine.same) went in
+          elim (attempt (Operations.plain (map_pages size)) (some start) next callers mine.others
+            mine.world
+            (plain_leaves source.program.declarations.target (map_pages size) (some start)
+              mine.world λ never. absurd (grind_qf only (performed, never)))) [
+                | inl fault ↦ rejects call calling.meta mine fault
+                | inr (answer, w, move, (done_at, sleepers, events)) ↦
+                    let both = sym done_at ∙ performed in
+                    let is_new : answer ≡ some (pointer_into (length mid.memory) start) =
+                      grind_qf only both in
+                    let memory : w.memory ≡ with_mapping {new = new} mine.mapped size asked start
+                          asks aligned high fits hidden =
+                      grind_qf only both in
+                    let thread : mid.thread ≡ asks_to_map size next callers =
+                      calling.meta.thread ∙ at in
+                    let used : (a : ℕ)
+                        → any (has_byte a) mid.memory || in_range setting.stack a ≡ true
+                        → in_range part a ≡ false =
+                      λ a mine_is.
+                        by_test (in_range part a)
+                          (λ within.
+                            let off = remade.off_stack a within in
+                            let has_it : any (has_byte a) mid.memory ≡ true =
+                              grind_qf only (off, mine_is) in
+                            absurd (
+                              grind_qf only
+                                (hidden a within, real_byte setting old mine.mapped a has_it)))
+                          λ off. off in
+                    let quiet : w.trace ≡ mine.world.trace = rw is_new at events in
+                    let small : start < 2 ^ 47 = omega only fits in
+                    crosses {part = part} {gives = or_null} call mine answer w has calling.meta
+                      (rw (← thread) at move) (sleepers ∙ mine.rested) (ap calls_in quiet) _
+                      (continue_from entered.run (step_then step stays))
+                      (drops_refusals q.trace [] refl ∙ ap calls_in entered.trace)
+                      (record { registers = after; bytes = ram })
+                      (after_call link after ram perms trace _ (in_range part) cur entered.empty
+                        (λ a within. (grind_qf only (remade.off_image a within),
+                          rw (unused a within) refl, rw within refl))
+                        (λ a off. (rw off refl, rw off refl))
+                        (λ a cell.
+                          let off : in_range part a ≡ false =
+                            by_test (in_range part a)
+                              (λ within. absurd (cc only (not_errno a within, cell))) λ no. no in
+                          rw off refl)
+                        λ a.
+                          by_test (in_range part a) (λ within. rw within omega)
+                            λ off. rw off (cur.bounded a))
+                      (rw memory remade)
+                      (frame_stays start ram has calling.framed (omega only small)
+                        λ a mine_is. rw (used a mine_is, entered.seen) refl)
+                      (λ agree. rw memory (
+                        agrees_with_mapping {new = new} mine.mapped size asked start asks aligned
+                          high fits hidden {Describes = Stands} ram remade.keeps_real
+                          (λ _ within. rw within refl) agree))
+                      calling.resumes
+                      (rw (is_new, memory)
+                        (returns_scalar _ _ (ptr (pointer_into (length mid.memory) start))
+                          (grind_qf only small, grind_qf only (small, high),
+                            mapping_is_real {new = new} mine.mapped size asked start asks aligned
+                              high fits hidden)))
+                      again
+              ]
+
+      -- Runs the map routine. The kernel refuses only when no range is free.
+      map_call :
+          {now : State (cpu link)} (size : ℕ)
+          (next : BuiltinAnswer (on_memory (map_pages size)) → Computation) (callers : List Caller)
+          (at : now.thread ≡ asks_to_map size next callers)
+          (ready : IsCall (cpu link) setting Routine.map_pages [ number u64 size ] now)
+          → Paired now
+          → Resumes (map_service size next callers at ready) bound
+          → Segment bound
+      map_call {now} size next callers at ready pair again =
+          let call = map_service size next callers at ready in
+          let has = room link call.does ready (valid link pair.current now refl pair.mapped).0 in
+          let (offset, found, code) = (core link).maps in
+          let entry = runtime_linked link Routine.map_pages Runtime.MapPages offset refl found in
+          let start = rw (signature_of_routine setting call.does).0 at ready.passes in
+          let x0 = now.cpu.registers.x 0 in
+          let asked = at_least_one x0 in
+          let is_size : x0 ≡ size =
+            word_is now.memory x0 size (start.words.0 0 omega) start.has_arguments.0 in
+          let said : Answer (on_memory (map_pages size)) = record {
+            answer = none;
+            step = λ more its_callers _ w rested.
+                inr (record w { trace = w.trace ++ [ map_refused size ] },
+                  performs (Operations.plain (map_pages size)) more its_callers none none _ refl,
+                  refl, inl rested, drops_refusals w.trace [ map_refused size ] refl);
+          } in
+          advance {Goal = Calling link asked_pages asked now or_null}
+            (λ mid calling mine.
+              let entered = enter has calling mine in
+              elim (search (2 ^ 47) (is_free entered.process.perms asked)) [
+                | none ↦
+                    let (later, paired, meta, framed, back, failed) =
+                      call_fails has (map_fails asked) calling mine in
+                    advance {Goal = Done link now (ptr null)}
+                      (λ last (since, finished) its.
+                        answers call said again last since finished its)
+                      stop
+                      (calling.resumes now later (ptr null) has meta framed back
+                        (rw failed (returns_scalar now.memory 0 (ptr null) (omega, refl, tt))))
+                      paired
+                | some (at_base, free) ↦
+                    map_at size asked at_base next callers at ready (ap at_least_one is_size) has
+                      calling mine entered free again
+              ])
+            stop
+            (Mapping.maps link now offset has code (some-injective _ _ (sym ready.is_at ∙ entry)))
+            pair
+
+      abbrev unmap_service :
+          {now : State (cpu link)} (pointer : Pointer) (size : ℕ) (next : Unit {0} → Computation)
+          (callers : List Caller)
+          → now.thread ≡ at_builtin (on_memory (unmap_pages pointer size)) next callers
+          → IsCall (cpu link) setting Routine.unmap_pages [ ptr pointer, number u64 size ] now
+          → Service now
+      unmap_service pointer size next callers at ready = record {
+        request = on_memory (unmap_pages pointer size);
+        next = next;
+        callers = callers;
+        routine = Routine.unmap_pages;
+        args = [ ptr pointer, number u64 size ];
+        at = at;
+        does = unmaps {pointer = pointer} {size = size};
+        ready = ready;
+      }
+
+      -- Runs the unmap routine. A program that may not unmap the range is at fault.
+      unmap_call :
+          {now : State (cpu link)} (pointer : Pointer) (size : ℕ) (next : Unit {0} → Computation)
+          (callers : List Caller)
+          (at : now.thread ≡ at_builtin (on_memory (unmap_pages pointer size)) next callers)
+          (ready : IsCall
+            (cpu link)
+            setting Routine.unmap_pages
+            [ ptr pointer, number u64 size ]
+            now)
+          → Paired now
+          → Resumes (unmap_service pointer size next callers at ready) bound
+          → Segment bound
+      unmap_call {now} pointer size next callers at ready pair again =
+          let call = unmap_service pointer size next callers at ready in
+          let has = room link call.does ready (valid link pair.current now refl pair.mapped).0 in
+          let (offset, found, code) = (core link).unmaps in
+          let entry =
+            runtime_linked link Routine.unmap_pages Runtime.UnmapPages offset refl found in
+          let start = rw (signature_of_routine setting call.does).0 at ready.passes in
+          let x0 = now.cpu.registers.x 0 in
+          let x1 = now.cpu.registers.x 1 in
+          let is_address : x0 ≡ pointer.address =
+            (represents_of_holds (as_x86 source.program.declarations) refl Stands now.memory x0
+              (ptr pointer) _ refl (start.words.0 0 omega)
+              (holds_to_x86 link.arm start.has_arguments.0)).1 in
+          let is_size : x1 ≡ size =
+            word_is now.memory x1 size (start.words.0 1 omega) start.has_arguments.1.0 in
+          let target = source.program.declarations.target in
+          let part = whole (range pointer.address size) in
+          let errno = link.launch.errno_addr in
+          advance {Goal = Unmapping link now}
+            (λ mid reached mine.
+              let old = usable mine.process in
+              let meta : SameMeta now mid = elim reached [
+                | inl calling ↦ calling.meta
+                | inr skipping ↦ skipping.meta
+              ] in
+              let thread : mid.thread ≡ at_builtin (on_memory (unmap_pages pointer size)) next
+                    callers =
+                meta.thread ∙ at in
+              elim (attempt (Operations.plain (unmap_pages pointer size)) tt next callers
+                mine.others mine.world
+                (plain_leaves target (unmap_pages pointer size) tt mine.world
+                  (cutting_is_possible target mine.world.memory pointer size))) [
+                    | inl fault ↦ rejects call meta mine fault
+                    | inr (answer, w, move, (done_at, sleepers, events)) ↦
+                        let went : perform_memory apple_arm64 (unmap_pages pointer size) tt
+                              mid.memory
+                            ≡ done (tt, w.memory) =
+                          rw (link.arm, mine.same) at done_at in
+                        let cutting =
+                          cutting_found apple_arm64 mid.memory pointer size w.memory went in
+                        let moves = rw (← thread) at move in
+                        let rested = sleepers ∙ mine.rested in
+                        let writable =
+                          cut_is_writable {new = old} mine.mapped pointer size w.memory went
+                            cutting in
+                        let holds = returns_nothing w.memory in
+                        elim reached [
+                          | inr skipping ↦
+                              let empty : size ≡ 0 = sym is_size ∙ skipping.is_empty in
+                              let remade =
+                                remade_by_unmapping {new = old} mine.mapped pointer size w.memory
+                                  went cutting λ _ _. refl in
+                              crosses {part = part} {gives = λ _. 0} call mine tt w has meta moves
+                                rested (ap calls_in events) mine.process stays refl mid.cpu
+                                mine.current remade skipping.framed
+                                (agrees_after_unmapping {new = old} mine.mapped pointer size
+                                  w.memory went cutting {Describes = Stands} mid.cpu.bytes
+                                  remade.keeps_real)
+                                skipping.resumes holds again
+                          | inl calling ↦
+                              let entered = enter has calling mine in
+                              let q = entered.process in
+                              let cur = entered.current in
+                              let r = mid.cpu.registers in
+                              let (is_unmap, some_bytes, address, length_is) =
+                                unmaps_with calling.symbol r x0 x1 calling.asks in
+                              let there : r.x 0 ≡ pointer.address = address ∙ is_address in
+                              let long : r.x 1 ≡ size = length_is ∙ is_size in
+                              let after = back_with 0 r in
+                              let perms : ℕ → PageProt =
+                                λ a. cond (in_range part a) prot_none (q.perms a) in
+                              let step =
+                                DarwinStep.call_munmap 0 r after q.mem.ram perms cur.active.alive
+                                  cur.task (entered.bound ∙ ap some is_unmap) entered.can
+                                  (record {
+                                    abi = entered.keeps 0;
+                                    aligned = rw there cutting.is_aligned;
+                                    positive = some_bytes;
+                                    returns_zero = refl;
+                                    unmapped = λ _ within. rw (rw (there, long) at within) refl;
+                                    kept_perms = λ _ off. rw (rw (there, long) at off) refl;
+                                    kept_ram = refl;
+                                  }) in
+                              let new = without_errno errno perms in
+                              let not_errno : (a : ℕ)
+                                  → in_range part a ≡ true
+                                  → is_errno link a ≡ false =
+                                λ a within.
+                                  by_test (is_errno link a)
+                                    (λ cell. absurd (grind_qf only ((writable a within).0, cell)))
+                                    λ off. off in
+                              let was_data : (a : ℕ)
+                                  → in_range part a ≡ true
+                                  → (q.perms a).executable ≡ false =
+                                λ a within.
+                                  let may : (q.perms a).writable ≡ true =
+                                    rw (entered.perms,
+                                        sym (
+                                          outside_errno errno mine.process.perms a
+                                            (not_errno a within)))
+                                      (writable a within).1 in
+                                  grind_qf only (may, cur.wx a) in
+                              let kept : (a : ℕ) → in_range part a ≡ false → new a ≡ old a =
+                                λ a off. rw (off, entered.perms) refl in
+                              let remade =
+                                remade_by_unmapping {new = new} mine.mapped pointer size w.memory
+                                  went cutting kept in
+                              crosses {part = part} {gives = λ _. 0} call mine tt w has meta moves
+                                rested (ap calls_in events) _
+                                (continue_from entered.run (step_then step stays))
+                                (ap calls_in entered.trace)
+                                (record { registers = after; bytes = q.mem.ram })
+                                (after_call link after q.mem.ram perms q.trace _ (in_range part) cur
+                                  entered.empty
+                                  (λ a within. (grind_qf only (remade.off_image a within),
+                                    was_data a within, rw within refl))
+                                  (λ a off. (refl, rw off refl))
+                                  (λ a cell.
+                                    let off : in_range part a ≡ false =
+                                      by_test (in_range part a)
+                                        (λ within. absurd (cc only (not_errno a within, cell)))
+                                        λ no. no in
+                                    rw off refl)
+                                  cur.bounded)
+                                remade
+                                (frame_stays 0 q.mem.ram has calling.framed omega
+                                  λ _ _. rw entered.seen refl)
+                                (agrees_after_unmapping {new = new} mine.mapped pointer size
+                                  w.memory went cutting {Describes = Stands} q.mem.ram
+                                  remade.keeps_real)
+                                calling.resumes holds again
+                        ]
+                  ])
+            stop
+            (Mapping.unmaps link now offset has code (some-injective _ _ (sym ready.is_at ∙ entry)))
+            pair
+        where
+          returns_nothing : (memory : Memory) → Returns memory unit 0
+          returns_nothing = Waiting.zero_holds link
+
+      -- Every routine that has a proof runs to its end.
+      serve_as :
+          {now : State (cpu link)} {Goal : State (cpu link) → Type 0} {o : Builtin}
+          {routine : Routine} {args : List Value} (does : IsRoutine o routine args)
+          (next : BuiltinAnswer o → Computation) (callers : List Caller)
+          (at : now.thread ≡ at_builtin o next callers)
+          (ready : IsCall (cpu link) setting routine args now)
+          → let call : Service now = record {
+            request = o;
+            next = next;
+            callers = callers;
+            routine = routine;
+            args = args;
+            at = at;
+            does = does;
+            ready = ready;
+          } in
+            Reaches (cpu link) setting Goal now → Paired now → Resumes call bound → Segment bound
+      serve_as (maps {size}) next callers at ready _ pair again =
+          map_call size next callers at ready pair again
+      serve_as (unmaps {pointer} {size}) next callers at ready _ pair again =
+          unmap_call pointer size next callers at ready pair again
+      serve_as {now} {o = o} {routine} {args} does next callers at ready rest pair again =
+          let call : Service now = record {
+            request = o;
+            next = next;
+            callers = callers;
+            routine = routine;
+            args = args;
+            at = at;
+            does = does;
+            ready = ready;
+          } in
+          elim (refusal does) [
+            | some it ↦ refuse call pair again it
+            | none ↦ elim (sync does) [
+              | some it ↦ synchronize call pair again it
+              | none ↦ pending pair (service call) rest
+            ]
+          ]
+
       serve : {Goal : State (cpu link) → Type 0} → Serves Goal bound
-      serve _ call rest pair again = elim (refusal call.does) [
-        | some it ↦ refuse call pair again it
-        | none ↦ elim (sync call.does) [
-          | some it ↦ synchronize call pair again it
-          | none ↦ pending pair (service call) rest
-        ]
-      ]
+      serve _ call = serve_as call.does call.next call.callers call.at call.ready
 
     proceed : (safe : IsSafe source) (bound remaining : ℕ) (origin : State (cpu link))
         → Paired origin

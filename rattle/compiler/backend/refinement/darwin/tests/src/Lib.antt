@@ -38,9 +38,9 @@ from RattleDarwinProcess.Dyld use
 from RattleDarwinProcess.Executable use IsCompiledFrom, LoadedSlicesPreserved, darwin_launched
 from RattleDarwinProcess.Instructions use Action, RunsInstruction, action, cpu_at, instruction_step
 from RattleDarwinProcess.LibSystem use
-    MmapOutcome, PosixCallEffect, accepts_thread, can_call_libsystem, is_valid_darwin_prot,
-    posix_key_of, prepare_call, preserves_aapcs64, prot_of_darwin_flags, reply_memory, result_value,
-    returned_bits, thread_value
+    MmapOutcome, PosixCallEffect, accepts_thread, can_call_libsystem, is_anonymous_map,
+    is_valid_darwin_prot, posix_key_of, prepare_call, preserves_aapcs64, prot_of_darwin_flags,
+    reply_memory, result_value, returned_bits, thread_value
 from RattleDarwinProcess.Library use
     EmbedsExport, IsCompiledLibraryFrom, codesign_preserves_library, library_implements_exports
 from RattleDarwinProcess.MachO use
@@ -388,12 +388,8 @@ mod _ (p : DarwinProcess) (r : Registers) (live : p.ended ≡ none) (task : p.ta
     (callable : can_call_libsystem r p.mem 0 (p.envs 0).stack ≡ true) where
   abbrev service : (s : LibSysSym) → p.loaded.table.resolve r.pc ≡ some s → Option (Reached p)
   service sym_mmap resolved = do
-    _ ← checked (
-        eqb (r.x 0) 0
-        && eqb (r.x 2) 3
-        && eqb (r.x 3) 0x1002
-        && eqb (r.x 4) (2 ^ 64 - 1)
-        && eqb (r.x 5) 0)
+    _ ← checked (eqb (r.x 2) 3)
+    anonymous ← checked (is_anonymous_map r)
     size ← checked (eqb (r.x 1) darwin_page_size)
     valid ← checked (is_valid_darwin_prot (r.x 2))
     free ← checked (all_below darwin_page_size (free_byte p.perms))
@@ -404,7 +400,7 @@ mod _ (p : DarwinProcess) (r : Registers) (live : p.ended ≡ none) (task : p.ta
     abi ← checked (preserves_aapcs64 r after)
     some (_,
         step_then
-          (DarwinStep.call_mmap 0 r after ram perms [] live task resolved callable (
+          (DarwinStep.call_mmap 0 r after ram perms [] live task resolved callable anonymous (
             MmapOutcome.mmap_ok test_page darwin_page_size (grind_qf only size) (grind_qf only size)
               refl omega omega valid (page_free p.perms free) refl abi (λ _ eq. rw eq refl)
               (λ _ eq. rw eq refl) (λ _ eq. rw eq refl) (λ _ eq. rw eq refl) refl))
@@ -1119,7 +1115,7 @@ mod _ (launch : DarwinLaunch)
       absurd (cc only (exit_symbol eq_t rs))
   only_from_exit _ _ (DarwinStep.call_tlv _ _ _ _ _ eq_t rs _ _) =
       absurd (cc only (exit_symbol eq_t rs))
-  only_from_exit _ _ (DarwinStep.call_mmap _ _ _ _ _ _ _ eq_t rs _ _) =
+  only_from_exit _ _ (DarwinStep.call_mmap _ _ _ _ _ _ _ eq_t rs _ _ _) =
       absurd (cc only (exit_symbol eq_t rs))
   only_from_exit _ _ (DarwinStep.call_munmap _ _ _ _ _ _ eq_t rs _ _) =
       absurd (cc only (exit_symbol eq_t rs))

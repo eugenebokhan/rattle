@@ -67,7 +67,7 @@ still_assigned table id other region found = elim (assigned_cases table id none 
   | inr (differs, same) ↦ (differs, sym same ∙ found)
 ]
 
-all_from_each : (test : Block → Bool) (memory : Memory)
+pub all_from_each : (test : Block → Bool) (memory : Memory)
     → ((index : ℕ) (it : Block) → get_elem? memory index ≡ some it → test it ≡ true)
     → all test memory ≡ true
 all_from_each _ [] _ = refl
@@ -87,7 +87,7 @@ stays_on_page start size address neighbor aligned same_page inside =
       omega (aligned, same_page, bounds.1) in
     grind_qf only (low, high)
 
-clear_from_each : (new : Range) (old : Block)
+pub clear_from_each : (new : Range) (old : Block)
     → ((address : ℕ) → in_range new address ≡ true → ¬ (has_address old address ≡ true))
     → is_clear_of new old ≡ true
 clear_from_each new old each =
@@ -395,7 +395,7 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
           })
 
   mod _ (pointer : Pointer) (size : ℕ) (after : Memory)
-      (cutting : Cutting g.memory pointer size after) where
+      (cutting : Cutting x86_64 g.memory pointer size after) where
     abbrev pub hole : Range
     hole = range pointer.address size
 
@@ -699,13 +699,13 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
     unmapping : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
-        → (outcome : PlainOutcome id (unmap_pages pointer size) tt whole.world) × Cutting g.memory
-            pointer size outcome.memory
+        → (outcome : PlainOutcome id (unmap_pages pointer size) tt whole.world) × Cutting x86_64
+            g.memory pointer size outcome.memory
     unmapping pointer size defined =
         let outcome =
           plain_outcome id (unmap_pages pointer size) tt whole.world (defined tt)
-            (cutting_is_possible g.memory pointer size) in
-        (outcome, cutting_found g.memory pointer size outcome.memory outcome.on_memory)
+            (cutting_is_possible x86_64 g.memory pointer size) in
+        (outcome, cutting_found x86_64 g.memory pointer size outcome.memory outcome.on_memory)
 
     pub unmaps_pages : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))

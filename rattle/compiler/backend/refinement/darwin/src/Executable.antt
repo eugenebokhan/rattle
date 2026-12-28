@@ -256,9 +256,9 @@ same_table_step _ _ tb _ (DarwinStep.call_error tid b af e task_r res can eff) =
     DarwinStep.call_error tid b af e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can eff
 same_table_step _ _ tb _ (DarwinStep.call_tlv tid b af off e task_r res can eff) =
     DarwinStep.call_tlv tid b af off e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can eff
-same_table_step _ _ tb _ (DarwinStep.call_mmap tid b af nr np evs e task_r res can out) =
+same_table_step _ _ tb _ (DarwinStep.call_mmap tid b af nr np evs e task_r res can anon out) =
     DarwinStep.call_mmap tid b af nr np evs e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can
-      out
+      anon out
 same_table_step _ _ tb _ (DarwinStep.call_munmap tid b af nr np e task_r res can eff) =
     DarwinStep.call_munmap tid b af nr np e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can eff
 same_table_step _ _ tb _ (DarwinStep.call_mprotect tid b af nr np e task_r res can out) =
@@ -319,7 +319,7 @@ step_keeps_loaded (DarwinStep.trap_overflow _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.trap_fault _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_error _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_tlv _ _ _ _ _ _ _ _ _) = refl
-step_keeps_loaded (DarwinStep.call_mmap _ _ _ _ _ _ _ _ _ _ _) = refl
+step_keeps_loaded (DarwinStep.call_mmap _ _ _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_munmap _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_mprotect _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_pthread_create_ok _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
