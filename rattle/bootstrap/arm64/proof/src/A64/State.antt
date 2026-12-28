@@ -10,6 +10,7 @@ from Rattle.assembler.specs.Machine use load, stored
 from RattleArm64.Processor use Abi, arm64
 from RattleArm64.Step use Registers, all_read, all_write, read_sp
 from RattleArm64.Words use trunc
+from RattleDarwinProcess.LibSystem use holds_words
 from RattleFunction.Operations use is_readable, is_writable
 from RattleFunction.Processor use Cpu, Setting, in_cache
 from RattleFunction.Proofs.Blocks use any_at, any_found, by_test
@@ -26,7 +27,7 @@ from RattleMiniArm64Proof.Step use
 from RattleMiniProof.Machine.Meaning use AllIn, Frame, Rights
 from RattleMiniProof.Machine.Placed use past
 from RattleMiniProof.Machine.Scene use Fits
-from native.Bool use all_below_of_forall, eqb, leb
+from native.Bool use all_below_of_forall, eqb, leb, ltb
 from native.Nat use mod-eq_of_lt
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
@@ -85,6 +86,10 @@ writable_is_readable {now} a can_write =
 
 abbrev pub WordsWellFormed : Registers → Type 0
 WordsWellFormed r = ((i : ℕ) → i < 31 → r.x i < 2 ^ 64) × (r.sp < 2 ^ 64)
+
+pub words_hold : (r : Registers) → WordsWellFormed r → holds_words r ≡ true
+words_hold r words =
+    all_below_of_forall 31 (λ i. ltb (r.x i) (2 ^ 64)) λ i inside. grind_qf only (words.0 i inside)
 
 pub wf_after_set_gpr : {r val : ℕ} {s t : Registers}
     → val < 2 ^ 64

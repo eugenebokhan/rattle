@@ -25,7 +25,7 @@ from RattleMiniArm64.Code use add_imm, emit, mov64, mov_reg, sub_imm
 from RattleMiniArm64.Directory use Sizes, calls_made
 from RattleMiniArm64.MachO use bound_imports, import_names, stack_size
 from RattleMiniArm64.Runtime use call_got_x22, check_limit, reserve, stack_probe
-from RattleMiniArm64Proof.A64.State use WordsWellFormed
+from RattleMiniArm64Proof.A64.State use WordsWellFormed, words_hold
 from RattleMiniArm64Proof.Bindings use aligned, dispatch, via, visible
 from RattleMiniArm64Proof.Decode use rt_add_sub_ext64, rt_add_sub_shift64
 from RattleMiniArm64Proof.Linker use Loaded, base, file
@@ -105,18 +105,19 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
         let s = record (write_xzr true 0 result t) { pc = pc + 28 } in
         let tasks : set_task 0 (ready s) (At t).tasks ≡ (At s).tasks = fun_ext λ tid. grind_qf in
         let low : pc + 28 < 2 ^ 47 = omega only (width, ends_low_arm64 code) in
+        let fitting : WordsWellFormed s =
+          (λ i inside. grind_qf only (words i (wf.0 i inside), small), rw sp wf.1) in
         let done : DarwinStep (At t) (advancing 0) (At s) =
           subst (λ ts. DarwinStep (At t) (advancing 0) (record (At s) { tasks = ts })) tasks
             (DarwinStep.call_pthread_query 0 q t s refl refl
               (rw target (link.launch.table.round_trip (sym_pthread q) refl))
               (grind_qf only (sp, stack, link.valid))
               (record {
-                abi = grind_qf only (ret, low);
+                abi = grind_qf only (ret, low, words_hold s fitting);
                 argument = rw x0 arg;
                 result = omega only small;
               })) in
-        (s, width, refl, sp ∙ stack, omega only small, x22 ∙ image, x23, x24,
-          (λ i inside. grind_qf only (words i (wf.0 i inside)), rw sp wf.1),
+        (s, width, refl, sp ∙ stack, omega only small, x22 ∙ image, x23, x24, fitting,
           continue_from called (step_then done stays))
 
     finish : (pc bottom extent : ℕ) (r v : Registers)

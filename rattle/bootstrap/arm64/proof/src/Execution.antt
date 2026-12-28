@@ -66,6 +66,7 @@ from RattleMemory.Memory use Memory, MemoryChoice, ThreadId, perform_memory, poi
 from RattleMemory.Result use Result, done, impossible, undefined, ◌>>=◌
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, spawn_code
+from RattleMiniArm64Proof.A64.State use WordsWellFormed, words_hold
 from RattleMiniArm64Proof.InitialMemory use launched
 from RattleMiniArm64Proof.Linker use
     Loaded, Present, base, core, cpu, file, host, main_site, runtime_linked
@@ -879,6 +880,7 @@ mod _ (link : Loaded) where
       bound : process.loaded.table.resolve now.cpu.registers.pc ≡ some symbol
       can : can_call_libsystem now.cpu.registers process.mem 0 (process.envs 0).stack ≡ true
       keeps : (value : ℕ)
+          → value < 2 ^ 64
           → preserves_aapcs64 now.cpu.registers (back_with value now.cpu.registers) ≡ true
 
     enter :
@@ -888,7 +890,7 @@ mod _ (link : Loaded) where
         → (calling : Calling link (whole_stack link) (Back link) ask it origin gives now)
           (pair : Paired now)
         → Entered now pair calling.symbol
-    enter has calling pair =
+    enter {now} has calling pair =
         let (q, steps, _, cur, empty, perms, trace, _) = drain link _ pair.current refl in
         let framed = calling.framed in
         record {
@@ -905,7 +907,11 @@ mod _ (link : Loaded) where
           can =
               rw (cur.env, empty)
                 (grind_qf only (framed.sp, has.is_aligned, has.is_above, has.is_below, link.valid));
-          keeps = λ _. grind_qf only (framed.words.0 30 omega);
+          keeps = λ value fits.
+              let words : WordsWellFormed (back_with value now.cpu.registers) =
+                (λ i low. grind_qf only (framed.words.0 i low, fits), framed.words.1) in
+              grind_qf only
+                (framed.words.0 30 omega, words_hold (back_with value now.cpu.registers) words);
         }
 
     -- The routine's frame outlives a call that leaves MIR's bytes and the stack alone.
@@ -965,7 +971,7 @@ mod _ (link : Loaded) where
         let after = back_with value r in
         let (tasks, at, ram, stored, trace, ledger, step, silent) =
           answers q calling.symbol r cur.active.alive cur.task entered.bound entered.can
-            calling.asks (entered.keeps value) in
+            calling.asks (entered.keeps value fits) in
         let keeps : (a : ℕ) → is_errno link a ≡ false → ram a ≡ q.mem.ram a = λ a off. elim stored [
           | inl same ↦ ap (λ f. f a) same
           | inr (error, same) ↦
@@ -1468,9 +1474,9 @@ mod _ (link : Loaded) where
               (entered.bound ∙ ap some is_map) entered.can anonymous
               (mmap_ok start (align_up_16k asked) (rw length_is (grind_qf only asks))
                 (ap align_up_16k (sym length_is)) aligned high fits (rw prot refl) unused
-                (grind_qf only fits) (entered.keeps start) (λ _ within. rw within refl)
-                (λ _ off. rw off refl) (λ _ within. rw (within, prot) refl) (λ _ off. rw off refl)
-                refl) in
+                (grind_qf only fits) (entered.keeps start (grind_qf only fits))
+                (λ _ within. rw within refl) (λ _ off. rw off refl)
+                (λ _ within. rw (within, prot) refl) (λ _ off. rw off refl) refl) in
           let not_errno : (a : ℕ) → in_range part a ≡ true → is_errno link a ≡ false = λ a within.
             by_test (is_errno link a)
               (λ cell. absurd (grind_qf only (cur.errno a cell, unused a within))) λ off. off in
@@ -1720,7 +1726,7 @@ mod _ (link : Loaded) where
                                 DarwinStep.call_munmap 0 r after q.mem.ram perms cur.active.alive
                                   cur.task (entered.bound ∙ ap some is_unmap) entered.can
                                   (record {
-                                    abi = entered.keeps 0;
+                                    abi = entered.keeps 0 omega;
                                     aligned = rw there cutting.is_aligned;
                                     positive = some_bytes;
                                     returns_zero = refl;

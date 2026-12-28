@@ -30,7 +30,7 @@ from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Value use Value, byte, no_provenance, uninit
 from RattleMachine.World use sent_numbers
 from RattleMemory.Memory use ThreadId
-from native.Bool use eqb, leb, ltb
+from native.Bool use all_below, eqb, leb, ltb
 from native.List use get_elem?, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -103,11 +103,16 @@ ulf_wake_all = 0x100
 
 -- ## AAPCS64 callee-saved and Darwin TLV register preservation
 
+-- A register is 64 bits wide.
+abbrev pub holds_words : Registers → Bool
+holds_words r = all_below 31 λ i. ltb (r.x i) (2 ^ 64)
+
 -- Standard AAPCS64 C function call preserves X19..X29, SP, TPIDRRO_EL0, and low 64 bits (D8..D15)
 -- of V8..V15, and returns to `before.x 30`.
 abbrev pub preserves_aapcs64 : Registers → Registers → Bool
 preserves_aapcs64 before after =
     eqb after.pc (trunc 64 (before.x 30))
+    && holds_words after
     && eqb after.sp before.sp
     && eqb after.tpidrro before.tpidrro
     && eqb (after.x 19) (before.x 19)
@@ -139,6 +144,7 @@ preserves_tlv_abi before after =
     × (after.tpidrro ≡ before.tpidrro)
     × ((i : ℕ) → ¬ (i ≡ 0) → ¬ (i ≡ 16) → ¬ (i ≡ 17) → after.x i ≡ before.x i)
     × ((i : ℕ) → after.v i ≡ before.v i)
+    × (holds_words after ≡ true)
 
 -- Set `errno` cell for `tid` in `ram`.
 abbrev pub write_errno : (errno_addr err : ℕ) → (ℕ → ℕ) → ℕ → ℕ
