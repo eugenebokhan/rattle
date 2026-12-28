@@ -24,7 +24,7 @@ from Rattle.x86_processor.specs.Instruction use Registers
 from Rattle.x86_processor.specs.Lemmas.User.Changes use pages_match
 from Rattle.x86_processor.specs.Lemmas.User.Matches use Pages
 from RattleBehavior.Behavior use Ledger
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, pages_4k
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
@@ -417,7 +417,8 @@ gives {setup} _ id registers service is_drained _ result same awake =
 pub page_span : (part : PageRange) (start size address : ℕ)
     → start ≡ part.first * 4096
     → part.count ≡ pagesFor size
-    → in_range (whole_pages (range start size)) address ≡ PageRange.contains part (address / 4096)
+    → in_range (whole_pages pages_4k (range start size)) address
+      ≡ PageRange.contains part (address / 4096)
 unfolding pagesFor PageRange.contains
 page_span _ _ _ _ is_start is_count = grind_qf
 

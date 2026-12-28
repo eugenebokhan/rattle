@@ -6,13 +6,12 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌
 from RattleFunction.Agreement use Encodes, block_is, has_byte, is_own, is_real, is_visible, lies_on
 from RattleFunction.Operations use IsShared, MayFollow, perform_local, touched_after
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, target_of
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Bytes, Range, from_offset, in_range, is_inside, overwrite, range
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, expose, find_static, load, store
 from RattleLanguage.Options use bind
 from RattleLanguage.Syntax use StaticId
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Byte, Pointer, uninit
 from RattleMachine.History use Access, History, record_access
 from RattleMachine.World use World, access_at, perform_plain, plain_access
@@ -191,7 +190,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
   abbrev pub LocalOutcome : (o : MemoryOp) → MemoryChoice o → Type 0
   LocalOutcome o choice =
       (skipped : ℕ) × (answer : MemoryAnswer o) × (world : World) × (memory : Memory)
-      × (perform_plain x86_64 id o choice whole.world ≡ done (answer, world))
+      × (perform_plain (target_of processor.paging) id o choice whole.world ≡ done (answer, world))
       × (perform_local own.memory o choice skipped ≡ done (answer, memory))
       × Shared build (
           with_local build (record whole { world = world }) id
@@ -201,9 +200,10 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
             }))
 
   pub local_outcome : (o : MemoryOp) (choice : MemoryChoice o)
-      → ¬ (perform_plain x86_64 id o choice whole.world ≡ undefined)
+      → ¬ (perform_plain (target_of processor.paging) id o choice whole.world ≡ undefined)
       → (skipped : ℕ) (answer : MemoryAnswer o) (memory picture : Memory)
-      → perform_memory x86_64 o choice whole.world.memory ≡ done (answer, memory)
+      → perform_memory (target_of processor.paging) o choice whole.world.memory
+        ≡ done (answer, memory)
       → perform_local own.memory o choice skipped ≡ done (answer, picture)
       → (made : Option Access) → plain_access o answer ≡ made
       → ((history : History)
@@ -211,7 +211,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
           → SharedAfter memory history picture (touched_after made own.touched))
       → LocalOutcome o choice
   local_outcome o choice defined skipped answer memory picture really pictured _ is_made stays =
-      let noted = plain_is_noted id o choice whole.world defined answer memory really in
+      let noted =
+        plain_is_noted processor.paging id o choice whole.world defined answer memory really in
       let after =
         subst (λ it. SharedAfter memory noted.0 picture (touched_after it own.touched))
           (sym is_made)
@@ -507,11 +508,13 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                 λ _ is_in. absurd (grind_qf only (is_in, is_empty))
 
       pub on_load : (align : ℕ)
-          → ¬ (perform_plain x86_64 id (load pointer size align) tt whole.world ≡ undefined)
+          → ¬ (
+              perform_plain (target_of processor.paging) id (load pointer size align) tt whole.world
+              ≡ undefined)
           → LocalOutcome (load pointer size align) tt
       on_load align defined =
           let o : MemoryOp = load pointer size align in
-          let not_undefined = memory_is_defined id o tt whole.world defined in
+          let not_undefined = memory_is_defined processor.paging id o tt whole.world defined in
           by_test (eqb (pointer.address % align) 0)
             (λ aligned.
               by_test (eqb size 0)
@@ -530,7 +533,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                           λ _. uninit in
                       let loads : (memory : Memory)
                           → Spans memory pointer size block
-                          → perform_memory x86_64 o tt memory ≡ done (loaded memory, memory) =
+                          → perform_memory (target_of processor.paging) o tt memory
+                            ≡ done (loaded memory, memory) =
                         λ memory inside. rw (aligned, not_empty,
                           (access_is memory pointer size block has_block inside).0) in
                       let is_there : (address : ℕ)
@@ -546,7 +550,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                           noted_range block part false history went
                             λ _ never. absurd (false≢true never) in
                       let outcome =
-                        plain_is_noted id o tt whole.world defined _ _ (loads _ spans) in
+                        plain_is_noted processor.paging id o tt whole.world defined _ _
+                          (loads _ spans) in
                       let has_seen =
                         (noting outcome.0 (
                           subst (λ it. Notes id it whole.world.history outcome.0)
@@ -583,11 +588,17 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
             λ misaligned. absurd (not_undefined (rw misaligned))
 
       pub on_store : (align : ℕ) (bytes : Bytes)
-          → ¬ (perform_plain x86_64 id (store pointer size align bytes) tt whole.world ≡ undefined)
+          → ¬ (
+              perform_plain
+                (target_of processor.paging)
+                id
+                (store pointer size align bytes)
+                tt whole.world
+              ≡ undefined)
           → LocalOutcome (store pointer size align bytes) tt
       on_store align bytes defined =
           let o : MemoryOp = store pointer size align bytes in
-          let not_undefined = memory_is_defined id o tt whole.world defined in
+          let not_undefined = memory_is_defined processor.paging id o tt whole.world defined in
           by_test (eqb (pointer.address % align) 0)
             (λ aligned.
               by_test (eqb size 0)
@@ -609,12 +620,13 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                           let stores : (memory : Memory)
                               → Spans memory pointer size block
                               → (block_at memory block).writable ≡ true
-                              → perform_memory x86_64 o tt memory ≡ done (tt, stored memory) =
+                              → perform_memory (target_of processor.paging) o tt memory
+                                ≡ done (tt, stored memory) =
                             λ memory inside can_write.
-                              let checked : perform_memory x86_64 o tt memory ≡ (
-                                  require (block_at memory block).writable
-                                  >>= (λ _. done (stored memory))
-                                  >>= λ after. done (tt, after)) =
+                              let checked : perform_memory (target_of processor.paging) o tt memory
+                                  ≡ (require (block_at memory block).writable
+                                      >>= (λ _. done (stored memory))
+                                      >>= λ after. done (tt, after)) =
                                 rw (aligned, not_empty,
                                   (access_is memory pointer size block has_block inside).0) in
                               checked ∙ λ i.
@@ -683,13 +695,16 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
               in_picture.0 in_picture.1
 
     pub on_find_static : (item : StaticId)
-        → ¬ (perform_plain x86_64 id (find_static item) tt whole.world ≡ undefined)
+        → ¬ (
+            perform_plain (target_of processor.paging) id (find_static item) tt whole.world
+            ≡ undefined)
         → LocalOutcome (find_static item) tt
     on_find_static item defined =
         let present = shared.present id own is_own_local in
         elim (find_cases (holds_static item) refl whole.world.memory 0) [
-          | inr (missing, _) ↦
-              absurd (memory_is_defined id (find_static item) tt whole.world defined (rw missing))
+          | inr (missing, _) ↦ absurd (
+              memory_is_defined processor.paging id (find_static item) tt whole.world defined
+                (rw missing))
           | inl (block, found, holds, is_first) ↦
               elim (find_cases (holds_static item) refl own.memory 0) [
                 | inr (_, none_holds) ↦ absurd (false≢true
@@ -715,7 +730,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                         (becomes_place (setting_of build own.region) present.becomes other
                           (or_first _ _ real)).1
                       ∙ λ i. (block_at whole.world.memory (same i)).addresses in
-                    let in_picture : perform_memory x86_64 (find_static item) tt own.memory
+                    let in_picture : perform_memory (target_of processor.paging) (find_static item)
+                          tt own.memory
                         ≡ done
                             (pointer_into (0 + other) (block_at own.memory other).addresses.start,
                               own.memory) =

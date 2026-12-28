@@ -125,7 +125,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
       → spare ≡ reserved part
       → ((address : ℕ)
           → in_range word address ≡ true
-          → in_range (whole_pages part.pages) address ≡ true)
+          → in_range (whole_pages processor.paging part.pages) address ≡ true)
       → Executes processor (setting_of given.build region) (atomic (writes word)) now (λ cpu.
         ((address : ℕ) → in_range word address ≡ true → cpu.bytes address ≡ 0)
         × (sequel_of given id region code mir).AfterCode

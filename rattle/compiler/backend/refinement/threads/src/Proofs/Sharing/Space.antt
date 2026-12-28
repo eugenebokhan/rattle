@@ -6,7 +6,7 @@
 from Prim.Native.Nat use max, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Coroutine use inside
 from RattleFunction.Agreement use IsWellFormed, has_byte, is_own, is_real, lies_on, shadow
-from RattleFunction.Processor use Processor, in_cache
+from RattleFunction.Processor use Paging, Processor, in_cache, page_bytes, pages_16k, pages_4k
 from RattleFunction.Proofs.Blocks use any_found, by_test
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use any, is_some
@@ -19,7 +19,7 @@ from RattleThreads.Buffers use Holds
 from RattleThreads.Build use
     ArePages, Build, IsRegion, Region, aligned_up, in_region, in_slots, locals_in, pages_under,
     region_in, setting_of
-from RattleThreads.Kernel use whole_pages
+from RattleThreads.Kernel use IsPageMultiple, whole_pages
 from RattleThreads.Loaded use IsLaidOut, local_place
 from RattleThreads.Proofs.Protocol use Reserve
 from RattleThreads.Proofs.Sharing.Blocks use
@@ -58,19 +58,48 @@ pub record Map : Type 0 where
   pub spares : ThreadId → Option Reserve
   pub kept : (index : ℕ) → Option ThreadId  -- the thread that left its region there, as its spare
 
-pub in_whole_pages : (part : Range) (address : ℕ)
-    → in_range part address ≡ true
-    → in_range (whole_pages part) address ≡ true
-in_whole_pages part _ inside =
-    let enough : part.size ≤ (part.size + 4095) / 4096 * 4096 = omega in
-    grind_qf only (inside, enough)
+-- What rounding up to whole pages gives, for either page size.
+pub whole_size : (paging : Paging) (size : ℕ)
+    → let whole = (whole_pages paging (range 0 size)).size in
+      size ≤ whole × IsPageMultiple paging whole × (IsPageMultiple paging size → whole ≡ size)
+whole_size pages_4k size = (omega, omega, λ is_whole. omega is_whole)
+whole_size pages_16k size = (omega, omega, λ is_whole. omega is_whole)
 
-pub in_whole_region : (region : Range) (address : ℕ)
-    → region.size % 4096 ≡ 0
-    → in_range (whole_pages region) address ≡ true
+-- The page that has an address starts in the range, if the range starts on a page.
+pub page_starts_in : (paging : Paging) (start size address : ℕ)
+    → IsPageMultiple paging start
+    → 0 < size
+    → in_range (whole_pages paging (range start size)) address ≡ true
+    → let first = address / page_bytes paging * page_bytes paging in
+      start ≤ first × first < start + size × address / page_bytes paging ≡ first / page_bytes paging
+page_starts_in pages_4k start size address aligned positive inside =
+    let bounds : start ≤ address × address < start + (size + 4095) / 4096 * 4096 =
+      grind_qf only inside in
+    (omega only (aligned, bounds), omega only (aligned, bounds, positive), omega only tt)
+page_starts_in pages_16k start size address aligned positive inside =
+    let bounds : start ≤ address × address < start + (size + 16383) / 16384 * 16384 =
+      grind_qf only inside in
+    (omega only (aligned, bounds), omega only (aligned, bounds, positive), omega only tt)
+
+pub on_first_page : (paging : Paging) (start address : ℕ)
+    → IsPageMultiple paging start
+    → in_range (whole_pages paging (range start 1)) address ≡ true
+    → address / page_bytes paging ≡ start / page_bytes paging
+on_first_page paging start address aligned inside =
+    let found = page_starts_in paging start 1 address aligned omega inside in
+    found.2 ∙ ap (λ it. it / page_bytes paging) (omega only (found.0, found.1))
+
+pub in_whole_pages : (paging : Paging) (part : Range) (address : ℕ)
+    → in_range part address ≡ true
+    → in_range (whole_pages paging part) address ≡ true
+in_whole_pages paging part _ inside = grind_qf only (inside, whole_size paging part.size)
+
+pub in_whole_region : (paging : Paging) (region : Range) (address : ℕ)
+    → IsPageMultiple paging region.size
+    → in_range (whole_pages paging region) address ≡ true
     → in_range region address ≡ true
-in_whole_region region address is_whole inside =
-    let same : (region.size + 4095) / 4096 * 4096 ≡ region.size = omega is_whole in
+in_whole_region paging region address is_whole inside =
+    let same = (whole_size paging region.size).2 is_whole in
     (λ i. in_range (range region.start (sym same i)) address) ∙ inside
 
 stacks_meet : (one other : Range) (address : ℕ)
@@ -81,19 +110,22 @@ stacks_meet : (one other : Range) (address : ℕ)
     → one.start < end_of other × other.start < end_of one
 stacks_meet _ _ _ low also_low in_one in_other = grind_qf only (low, also_low, in_one, in_other)
 
-is_aligned_up : (address align : ℕ)
-    → address % 4096 ≡ 0
-    → 0 < align × (align % 4096 ≡ 0)
+is_aligned_up : (paging : Paging) (address align : ℕ)
+    → IsPageMultiple paging address
+    → 0 < align × (IsPageMultiple paging align)
     → let it = aligned_up address align in
-      (it % align ≡ 0) × address ≤ it × it + 4096 ≤ address + align
+      (it % align ≡ 0) × address ≤ it × it + page_bytes paging ≤ address + align
 unfolding aligned_up
-is_aligned_up address align on_page (positive, is_pages) =
+is_aligned_up paging address align on_page (positive, is_pages) =
     let last = address + (align - 1) in
     let whole : last - last % align ≡ align * (last / align) =
       omega only (div-add-mod last align) in
-    let in_page = mod-mod_of_dvd 4096 {b = align} last (dvd_of_mod-eq-zero 4096 is_pages) in
+    let in_page =
+      mod-mod_of_dvd (page_bytes paging) {b = align} last
+        (dvd_of_mod-eq-zero (page_bytes paging) is_pages) in
     (ap (λ n. n % align) whole ∙ mul-mod_right align (last / align),
-      omega only (mod-lt last positive), omega only (on_page, positive, is_pages, in_page))
+      omega only (mod-lt last positive),
+      grind only (on_page, positive, is_pages, in_page, mod-lt last positive))
 
 mod _ {processor : Processor} (build : Build processor) where
   abbrev pub is_outside : (address : ℕ) → Bool
@@ -124,7 +156,7 @@ mod _ {processor : Processor} (build : Build processor) where
       (address neighbor : ℕ)
       → in_range addresses address ≡ true
       → in_holes holes address ≡ false
-      → neighbor / 4096 ≡ address / 4096
+      → neighbor / page_bytes processor.paging ≡ address / page_bytes processor.paging
       → chart.owner neighbor ≡ pages_of id
   LiesAs chart _ addresses _ _ stack =
       (thread : ThreadId) × (region : Region) × (chart.regions thread ≡ some region)
@@ -139,7 +171,7 @@ mod _ {processor : Processor} (build : Build processor) where
   KeepsPage chart id block =
       (neighbor : ℕ)
       → is_empty_mapping block ≡ true
-      → neighbor / 4096 ≡ block.addresses.start / 4096
+      → neighbor / page_bytes processor.paging ≡ block.addresses.start / page_bytes processor.paging
       → chart.owner neighbor ≡ pages_of id
 
   -- What holds of a block even after it is freed.
@@ -157,7 +189,8 @@ mod _ {processor : Processor} (build : Build processor) where
   IsRegionOf id region =
       IsRegion build region
       × (¬ (id ≡ 0)
-          → (region.locals ≡ end_of region.stack) × ((pages_under build region).size % 4096 ≡ 0))
+          → (region.locals ≡ end_of region.stack)
+            × IsPageMultiple processor.paging (pages_under build region).size)
 
   pub pages_hold_region : (part : Range)
       → IsLaidOut build
@@ -165,20 +198,22 @@ mod _ {processor : Processor} (build : Build processor) where
       → ((id : ThreadId) → IsRegionOf id (region_in build part))
         × ((address : ℕ)
             → in_region build (region_in build part) address ≡ true
-            → in_range (whole_pages part) address ≡ true)
+            → in_range (whole_pages processor.paging part) address ≡ true)
   pages_hold_region part laid_out it =
       let sizes = laid_out.has_locals in
       (λ _.
           (record {
             has_stack = omega only (it, sizes);
             has_room = omega only (it, sizes);
-            has_locals = omega only (it, sizes);
+            has_locals = grind only (it, sizes);
             has_first_local =
-                is_aligned_up _ build.locals_align (omega only (it, sizes)) laid_out.has_align;
+                is_aligned_up processor.paging _ build.locals_align (grind only (it, sizes))
+                  laid_out.has_align;
             are_apart = inl omega;
           },
-            λ _. (refl, omega only (it, sizes))),
-        λ address inside. in_whole_pages part address (grind_qf only (inside, it.3.1, sizes)))
+            λ _. (refl, grind only (it, sizes))),
+        λ address inside.
+          in_whole_pages processor.paging part address (grind_qf only (inside, it.3.1, sizes)))
 
   pub record Regions (chart : Map) (mapped : ℕ → Bool) (count : ℕ) : Type 0 where
     pub has_region : (id : ThreadId) (region : Region)
@@ -192,7 +227,7 @@ mod _ {processor : Processor} (build : Build processor) where
         → chart.spares id ≡ some it
         → ArePages build it.pages
           × ((address : ℕ)
-              → in_range (whole_pages it.pages) address ≡ true
+              → in_range (whole_pages processor.paging it.pages) address ≡ true
               → chart.owner address ≡ spare_of id)
     pub backed : (address : ℕ) → is_backed mapped address (chart.owner address) ≡ true
     pub in_user_space :
@@ -254,13 +289,13 @@ mod _ {processor : Processor} {build : Build processor} {memory : Memory} {chart
   pub pages_owner : (id : ThreadId) (region : Region) (address : ℕ)
       → ¬ (id ≡ 0)
       → chart.regions id ≡ some region
-      → in_range (whole_pages (pages_under build region)) address ≡ true
+      → in_range (whole_pages processor.paging (pages_under build region)) address ≡ true
       → chart.owner address ≡ region_of id
   pages_owner id region address is_spawned has_region inside =
       let packed = (space.regions.has_region id region has_region).0.1 is_spawned in
       region_owner id region address has_region (
-        grind_qf only
-          (packed.0, in_whole_region (pages_under build region) address packed.1 inside))
+        grind_qf only (packed.0,
+          in_whole_region processor.paging (pages_under build region) address packed.1 inside))
 
   pub stacks_apart : (id other : ThreadId) (region other_region : Region)
       → chart.regions id ≡ some region

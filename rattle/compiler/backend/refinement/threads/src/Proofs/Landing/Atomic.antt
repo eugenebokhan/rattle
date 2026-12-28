@@ -6,12 +6,12 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use AtomicAnswer, AtomicOp, atomic, atomic_load, atomic_store, wait
 from RattleFunction.Operations use atomic_access
-from RattleFunction.Processor use Setting, atomic, reads, updates
+from RattleFunction.Processor use Paging, Setting, atomic, reads, target_of, updates
 from RattleLanguage.Bytes use
     Bytes, Range, byte_number, from_offset, in_order, in_range, overwrite, range, read_digits
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use Ordering, acquire_release
-from RattleLanguage.Target use little_endian, x86_64
+from RattleLanguage.Target use little_endian
 from RattleLanguage.Value use BlockId, Byte, Pointer, Provenance, byte, uninit
 from RattleMachine.History use Location, Message, View, collide, same_location
 from RattleMachine.World use World, atomic_answer, latest_writes, perform, written
@@ -398,29 +398,33 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
             after.history performed.0 message new has (λ _ seen. seen) is_drained it
             (subst⁻¹ (IsAmong it) is_all among))
 
-  abbrev Finishes : Ordering → (o : AtomicOp) → Action → Tags → Type 0
-  Finishes order o action new_tags =
+  abbrev Finishes : (paging : Paging) → Ordering → (o : AtomicOp) → Action → Tags → Type 0
+  Finishes paging order o action new_tags =
       let wrote = written little_endian o size reading.found.bytes in
-      (after : World) × CanPerform tags id world (atomic order o pointer size)
+      (after : World) × CanPerform paging tags id world (atomic order o pointer size)
         (atomic_answer o reading.found.bytes) after
       × Appends id (atomic_at location (is_some wrote)) ledger.history after.history
       × Outcome wrote action new_tags after
 
-  has_stored : (bytes : Bytes) (patch : Patch) (due : ℕ)
+  has_stored : (paging : Paging) (bytes : Bytes) (patch : Patch) (due : ℕ)
       → ((age : ℕ)
           → ¬ (
-              perform x86_64 id (atomic acquire_release (atomic_store bytes) pointer size) age world
+              perform
+                (target_of paging)
+                id
+                (atomic acquire_release (atomic_store bytes) pointer size)
+                age world
               ≡ undefined))
       → MeansAt ledger part current ledger.flat
       → Covers patch part
       → MayAppend tags id due
       → MeansAt ledger part bytes (patched patch ledger.flat)
-      → Finishes acquire_release
+      → Finishes paging acquire_release
           (atomic_store bytes)
           (stores (record { patch = patch; is_unordered = false }))
           (assigned tags id
             (tags id ++ [ record { due = due; stamp = length ledger.history.accesses } ]))
-  has_stored bytes patch due defined agrees covering is_last means =
+  has_stored paging bytes patch due defined agrees covering is_last means =
       let tag : Tag = record { due = due; stamp = length ledger.history.accesses } in
       let new : Store = record { patch = patch; is_unordered = false } in
       let cut = cut_at (λ (it : Release). ltb it.due due) (holds.ghost.mail.pending location) in
@@ -447,7 +451,7 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
           (AtomicOutcome world pointer block size pick placed.has_block holds.fenced is_loaded
             (atomic_store bytes) blind acquire_release)
           (atomic_succeeds world pointer block size pick placed.has_block holds.fenced is_loaded
-            (atomic_store bytes) blind acquire_release)
+            (atomic_store bytes) blind paging acquire_release)
           (defined (length pick.newer)) in
       let after = run.0.1 in
       let performed = run.2.1 in
@@ -497,18 +501,21 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
       all_earlier (first ∷ _) passes sorted it (inr later) =
           omega ((ltb-eq-true_iff first.due due).0 passes, sorted.0 it later)
 
-  pub does_atomic : (setting : Setting) (order : Ordering) (o : AtomicOp) (is_locked : Bool)
+  pub does_atomic :
+      (paging : Paging) (setting : Setting) (order : Ordering) (o : AtomicOp) (is_locked : Bool)
       → ((age : ℕ)
           → ¬ (
-              perform x86_64 id
+              perform
+                (target_of paging)
+                id
                 (atomic order o pointer size)
                 age
                 (record rest { history = ledger.history })
               ≡ undefined))
-      → MatchesAtomic real tags ledger id
+      → MatchesAtomic paging real tags ledger id
           (record rest { history = ledger.history })
           pointer block setting order o size is_locked current
-  does_atomic setting order o is_locked defined =
+  does_atomic paging setting order o is_locked defined =
       let run = first_run order o defined in
       (reading.found.bytes, is_known.0,
         (length reading.newer, run.0.1, run.1 ∙ ap (λ answer. done (answer, run.0.1)) run.2.0),
@@ -520,8 +527,12 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
     where
       first_run : (ordering : Ordering) (op : AtomicOp)
           → ((age : ℕ)
-              → ¬ (perform x86_64 id (atomic ordering op pointer size) age world ≡ undefined))
-          → (result : AtomicAnswer op × World) × (perform x86_64 id
+              → ¬ (
+                  perform (target_of paging) id (atomic ordering op pointer size) age world
+                  ≡ undefined))
+          → (result : AtomicAnswer op × World) × (perform
+                (target_of paging)
+                id
                 (atomic ordering op pointer size)
                 (length reading.newer)
                 world
@@ -535,14 +546,16 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
             (AtomicOutcome world pointer block size reading placed.has_block holds.fenced is_loaded
               op (λ _. is_known.1) ordering)
             (atomic_succeeds world pointer block size reading placed.has_block holds.fenced
-              is_loaded op (λ _. is_known.1) ordering)
+              is_loaded op (λ _. is_known.1) paging ordering)
             (is_defined (length reading.newer))
 
       by_action : (new_tags : Tags)
           → MeansAt ledger part current ledger.flat
           → (ordering : Ordering) (op : AtomicOp) (action : Action) → Suits part ordering op action
           → ((age : ℕ)
-              → ¬ (perform x86_64 id (atomic ordering op pointer size) age world ≡ undefined))
+              → ¬ (
+                  perform (target_of paging) id (atomic ordering op pointer size) age world
+                  ≡ undefined))
           → CanAct real id action
           → Retags tags id
               (length ledger.history.accesses)
@@ -554,10 +567,10 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
           → ((bytes : Bytes)
               → written little_endian op size reading.found.bytes ≡ some bytes
               → MeansAt ledger part bytes (patched (written_by action) ledger.flat))
-          → Finishes ordering op action new_tags
+          → Finishes paging ordering op action new_tags
       by_action _ _ ordering _ _ (by_load {old}) is_defined _ retags _ _ =
           let run = first_run ordering atomic_load is_defined in
-          subst (Finishes ordering atomic_load (loads old)) (same_tags retags refl) (run.0.1,
+          subst (Finishes paging ordering atomic_load (loads old)) (same_tags retags refl) (run.0.1,
             (length reading.newer, run.1 ∙ ap (λ answer. done (answer, run.0.1)) run.2.0,
               passes_recent own_cut.front own_cut.back own_cut.splits are_foreign),
             record { accesses = run.2.1.0.appends; other_views = run.2.1.0.others },
@@ -571,18 +584,19 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
           let tag = one_more_tag retags (length_after_store real id it) in
           subst⁻¹
             (λ b.
-              Finishes acquire_release (atomic_store new) (stores (record it { is_unordered = b }))
-                new_tags)
+              Finishes paging acquire_release (atomic_store new)
+                (stores (record it { is_unordered = b })) new_tags)
             is_firm
             (subst
-              (Finishes acquire_release (atomic_store new)
+              (Finishes paging acquire_release (atomic_store new)
                 (stores (record it { is_unordered = false })))
               tag.2
-              (has_stored new it.patch tag.0 is_defined agrees covering tag.1 (means new refl)))
+              (has_stored paging new it.patch tag.0 is_defined agrees covering tag.1
+                (means new refl)))
       by_action _ agrees ordering op _ (by_lock {old} {new} covering) is_defined can retags
             unchanged means =
           let run = first_run ordering op is_defined in
-          subst (Finishes ordering op (locks old new)) (same_tags retags refl) (run.0.1,
+          subst (Finishes paging ordering op (locks old new)) (same_tags retags refl) (run.0.1,
             (length reading.newer, run.1 ∙ ap (λ answer. done (answer, run.0.1)) run.2.0,
               passes_recent own_cut.front own_cut.back own_cut.splits are_foreign),
             record { accesses = run.2.1.0.appends; other_views = run.2.1.0.others },
@@ -594,7 +608,7 @@ mod _ {real : Buffered} {tags : Tags} {ledger : Ledger} (holds : Lands real tags
               ])
               unchanged means)
 
-pub does_wait : {real : Buffered} {tags : Tags} {ledger : Ledger}
+pub does_wait : (paging : Paging) {real : Buffered} {tags : Tags} {ledger : Ledger}
     → Lands real tags ledger
     → (id : ThreadId) → HoldsNothing ledger id
     → (rest : World) (pointer : Pointer) (block : BlockId) (expected : ℕ) (has_timeout : Bool)
@@ -604,16 +618,18 @@ pub does_wait : {real : Buffered} {tags : Tags} {ledger : Ledger}
     → load_bytes rest.memory pointer 4 4 ≡ done current
     → ((age : ℕ)
         → ¬ (
-            perform x86_64 id
+            perform
+              (target_of paging)
+              id
               (wait pointer expected has_timeout)
               age
               (record rest { history = ledger.history })
             ≡ undefined))
-    → MatchesWait real tags ledger id
+    → MatchesWait paging real tags ledger id
         (record rest { history = ledger.history })
         pointer block expected has_timeout current
-does_wait {real} {ledger} holds id let_go rest pointer block expected has_timeout current placed
-      is_low is_loaded defined =
+does_wait paging {real} {ledger} holds id let_go rest pointer block expected has_timeout current
+      placed is_low is_loaded defined =
     let now : World = record rest { history = ledger.history } in
     let pick = reading holds id let_go rest pointer block 4 current placed is_loaded in
     let cut = own_cut holds id let_go rest pointer block 4 current placed is_loaded in
@@ -624,8 +640,8 @@ does_wait {real} {ledger} holds id let_go rest pointer block expected has_timeou
       ]) in
     let run =
       succeeded _ (WaitOutcome now pointer block pick expected has_timeout)
-        (wait_succeeds now pointer block pick expected has_timeout placed.has_block holds.fenced
-          (λ number. holds.woken pointer.address number is_aligned is_low) is_loaded)
+        (wait_succeeds now pointer block pick expected has_timeout paging placed.has_block
+          holds.fenced (λ number. holds.woken pointer.address number is_aligned is_low) is_loaded)
         (defined (length pick.newer)) in
     let performed = run.2.0 in
     (run.0.1, (length pick.newer, run.1,

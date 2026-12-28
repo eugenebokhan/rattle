@@ -10,7 +10,8 @@ from RattleDenotation.Operations use
 from RattleFunction.Agreement use Encodes, has_byte, is_real
 use RattleFunction.Operations
 from RattleFunction.Operations use at_builtin, atomic_access, resumed
-from RattleFunction.Processor use Access, Rights, Setting, atomic, reads, updates, writes
+from RattleFunction.Processor use
+    Access, Paging, Rights, Setting, atomic, reads, target_of, updates, writes
 from RattleFunction.Proofs.Blocks use by_test, load_reads, when_done
 from RattleLanguage.Bytes use
     Bytes, Range, byte_number, from_offset, in_range, is_inside, overlap, overwrite, range,
@@ -18,7 +19,7 @@ from RattleLanguage.Bytes use
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Proofs.Bytes use overwrite_inside, overwrite_outside
 from RattleLanguage.Syntax use Ordering, acquire_release, seq_cst
-from RattleLanguage.Target use little_endian, x86_64
+from RattleLanguage.Target use little_endian
 from RattleLanguage.Value use BlockId, Byte, Pointer, Provenance, byte, uninit
 from RattleMachine.History use message_at_age, messages_at
 from RattleMachine.Thread use Caller, Computation, Thread
@@ -347,12 +348,14 @@ abbrev pub CanStore : Memory → Pointer → (size : ℕ) → Type 0
 CanStore memory pointer size =
     (bytes : Bytes) × (after : Memory) × (store_bytes memory pointer size size bytes ≡ done after)
 
-core_stores : (id : ThreadId) (o : AtomicOp) (pointer : Pointer) (size age : ℕ) (world : World)
+core_stores :
+    (paging : Paging) (id : ThreadId) (o : AtomicOp) (pointer : Pointer) (size age : ℕ)
+    (world : World)
     → may_write o ≡ true
     → IfDone
-        (perform_atomic x86_64 id o pointer size age world)
+        (perform_atomic (target_of paging) id o pointer size age world)
         λ _. CanStore world.memory pointer size
-core_stores id o pointer size age world is_write =
+core_stores paging id o pointer size age world is_write =
     if_done-bind _ (load_bytes world.memory pointer size size) _ λ current _.
       if_done-bind _ (required (access_at pointer size false true)) _ λ as_read _.
         if_done-bind _
@@ -392,9 +395,12 @@ abbrev pub IsFitFor : AtomicOp → (size : ℕ) (old : Bytes) → Type 0
 IsFitFor o size old = not (needs_a_number o) || is_some (read_number little_endian size old) ≡ true
 
 core_finds_number :
-    (id : ThreadId) (o : AtomicOp) (pointer : Pointer) (size age : ℕ) (world : World)
-    → IfDone (perform_atomic x86_64 id o pointer size age world) λ result. IsFitFor o size result.0
-core_finds_number id o pointer size age world =
+    (paging : Paging) (id : ThreadId) (o : AtomicOp) (pointer : Pointer) (size age : ℕ)
+    (world : World)
+    → IfDone
+        (perform_atomic (target_of paging) id o pointer size age world)
+        λ result. IsFitFor o size result.0
+core_finds_number paging id o pointer size age world =
     if_done-bind _ (load_bytes world.memory pointer size size) _ λ current _.
       if_done-bind _ (required (access_at pointer size false true)) _ λ as_read _.
         if_done-bind _
@@ -417,30 +423,34 @@ core_finds_number id o pointer size age world =
                   ]
 
 answers_number :
-    (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size age : ℕ)
-    (world : World)
+    (paging : Paging) (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer)
+    (size age : ℕ) (world : World)
     → IfDone
-        (perform x86_64 id (atomic order o pointer size) age world)
+        (perform (target_of paging) id (atomic order o pointer size) age world)
         λ result. (found : Bytes) × (atomic_answer o found ≡ result.0) × IsFitFor o size found
-answers_number id acquire_release o pointer size age world =
-    if_done-bind _ (perform_atomic x86_64 id o pointer size age world) _ λ result went.
-      (result.0, refl, when_done _ _ went (core_finds_number id o pointer size age world))
-answers_number id seq_cst o pointer size age world =
+answers_number paging id acquire_release o pointer size age world =
+    if_done-bind _ (perform_atomic (target_of paging) id o pointer size age world) _ λ result went.
+      (result.0, refl, when_done _ _ went (core_finds_number paging id o pointer size age world))
+answers_number paging id seq_cst o pointer size age world =
     if_done-bind _ (assume (skips_nothing_fenced world pointer size age)) _ λ _ _.
       if_done-bind _
-        (perform_atomic x86_64 id o pointer size age (before_seq_cst x86_64 id o world)) _
+        (perform_atomic (target_of paging) id o pointer size age
+          (before_seq_cst (target_of paging) id o world))
+        _
         λ result went. (result.0, refl,
-          when_done _ _ went
-            (core_finds_number id o pointer size age (before_seq_cst x86_64 id o world)))
+          when_done _ _ went (
+            core_finds_number paging id o pointer size age
+              (before_seq_cst (target_of paging) id o world)))
 
 -- A compare-exchange or an addition is undefined unless it finds a number.
 pub finds_number :
-    (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size age : ℕ)
-    (old : Bytes) (world after : World)
-    → perform x86_64 id (atomic order o pointer size) age world ≡ done (atomic_answer o old, after)
+    (paging : Paging) (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer)
+    (size age : ℕ) (old : Bytes) (world after : World)
+    → perform (target_of paging) id (atomic order o pointer size) age world
+      ≡ done (atomic_answer o old, after)
     → IsFitFor o size old
-finds_number id order o pointer size age old world _ went =
-    let it = when_done _ _ went (answers_number id order o pointer size age world) in
+finds_number paging id order o pointer size age old world _ went =
+    let it = when_done _ _ went (answers_number paging id order o pointer size age world) in
     same_answer o it.0 it.1 it.2
   where
     same_answer : (it : AtomicOp) (found : Bytes)
@@ -455,36 +465,40 @@ finds_number id order o pointer size age old world _ went =
     same_answer _ _ _ _ = refl
 
 pub wait_loads :
-    (id : ThreadId) (pointer : Pointer) (expected : ℕ) (has_timeout : Bool) (world : World)
+    (paging : Paging) (id : ThreadId) (pointer : Pointer) (expected : ℕ) (has_timeout : Bool)
+    (world : World)
     → load_bytes world.memory pointer 4 4 ≡ undefined
-    → perform x86_64 id (wait pointer expected has_timeout) 0 world ≡ undefined
-wait_loads _ pointer _ _ world never = rw (latest_skips_nothing world pointer 4, never)
+    → perform (target_of paging) id (wait pointer expected has_timeout) 0 world ≡ undefined
+wait_loads paging _ pointer _ _ world never = rw (latest_skips_nothing world pointer 4, never)
 
 pub atomic_loads :
-    (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size : ℕ) (world : World)
+    (paging : Paging) (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer)
+    (size : ℕ) (world : World)
     → load_bytes world.memory pointer size size ≡ undefined
-    → perform x86_64 id (atomic order o pointer size) 0 world ≡ undefined
-atomic_loads _ acquire_release _ _ _ _ never = rw never
-atomic_loads _ seq_cst _ pointer size world never =
+    → perform (target_of paging) id (atomic order o pointer size) 0 world ≡ undefined
+atomic_loads paging _ acquire_release _ _ _ _ never = rw never
+atomic_loads paging _ seq_cst _ pointer size world never =
     rw (latest_skips_nothing world pointer size, never)
 
 pub atomic_stores :
-    (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer) (size age : ℕ)
-    (world : World)
+    (paging : Paging) (id : ThreadId) (order : Ordering) (o : AtomicOp) (pointer : Pointer)
+    (size age : ℕ) (world : World)
     → may_write o ≡ true
     → IfDone
-        (perform x86_64 id (atomic order o pointer size) age world)
+        (perform (target_of paging) id (atomic order o pointer size) age world)
         λ _. CanStore world.memory pointer size
-atomic_stores id acquire_release o pointer size age world is_write =
-    if_done-bind _ (perform_atomic x86_64 id o pointer size age world) _
-      λ _ went. when_done _ _ went (core_stores id o pointer size age world is_write)
-atomic_stores id seq_cst o pointer size age world is_write =
+atomic_stores paging id acquire_release o pointer size age world is_write =
+    if_done-bind _ (perform_atomic (target_of paging) id o pointer size age world) _
+      λ _ went. when_done _ _ went (core_stores paging id o pointer size age world is_write)
+atomic_stores paging id seq_cst o pointer size age world is_write =
     if_done-bind _ (assume (skips_nothing_fenced world pointer size age)) _ λ _ _.
       if_done-bind _
-        (perform_atomic x86_64 id o pointer size age (before_seq_cst x86_64 id o world)) _
-        λ _ went.
-          when_done _ _ went
-            (core_stores id o pointer size age (before_seq_cst x86_64 id o world) is_write)
+        (perform_atomic (target_of paging) id o pointer size age
+          (before_seq_cst (target_of paging) id o world))
+        _
+        λ _ went. when_done _ _ went (
+          core_stores paging id o pointer size age (before_seq_cst (target_of paging) id o world)
+            is_write)
 
 pub divisor_is_positive : (size : ℕ) → 8 % size ≡ 0 → eqb size 0 ≡ false
 divisor_is_positive zero never = absurd (omega never)

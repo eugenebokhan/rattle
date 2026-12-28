@@ -3,11 +3,11 @@
 
 -- A thread uses no page that only another thread knows of.
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use max, ℕ, ◌*◌, ◌/◌
 from RattleDenotation.Operations use Request, RequestAnswer, on_world, wait
 from RattleFunction.Agreement use has_byte, is_visible
 from RattleFunction.Operations use IsAtomic, IsShared, at_builtin, is_atomic, is_fence
-from RattleFunction.Processor use Access, Processor, atomic, in_cache, updates
+from RattleFunction.Processor use Access, Processor, atomic, in_cache, page_bytes, updates
 from RattleFunction.Proofs.Blocks use any_at, any_found, by_equality, by_test
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use any, is_some
@@ -28,7 +28,7 @@ from RattleThreads.Proofs.Sharing.Rights use
     really_private, store_is_alone
 from RattleThreads.Proofs.Sharing.Space use
     Owner, byte_is_not_aside, byte_of, is_aside, lies_as, of_local, of_pages, of_stack, of_static,
-    pages_of, spare_of, stack_owner
+    on_first_page, page_starts_in, pages_of, spare_of, stack_owner
 from RattleThreads.Proofs.Sharing.Words use
     access_fits, aimed_has, atomic_loads, divisor_is_positive, load_aims, wait_loads
 from RattleThreads.Proofs.SharingLaws use
@@ -93,30 +93,32 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
     -- A page of the mapping starts with one of its bytes, unless it has none.
     owns_page : (address : ℕ)
-        → in_range (pages_for part) address ≡ true
+        → in_range (pages_for processor.paging part) address ≡ true
         → g.chart.owner address ≡ pages_of block
     owns_page address inside =
         by_equality part.size 0
           (λ is_zero.
-            let bounds : part.start ≤ address × address < part.start + 4096 =
-              grind_qf only (inside, is_zero) in
-            let on_page : address / 4096 ≡ part.start / 4096 = omega (bounds, holds.is_aligned) in
             shared.core.space.keeps_page block address
               (grind_qf only (same_place.0, same_place.1, holds.is_low, is_zero))
-              (on_page ∙ ap (λ (it : Range). it.start / 4096) (sym same_place.1)))
+              (on_first_page processor.paging part.start address holds.is_aligned (
+                  subst
+                    (λ size.
+                      in_range (whole_pages processor.paging (range part.start (max 1 size)))
+                        address
+                      ≡ true)
+                    is_zero inside)
+                ∙ ap (λ (it : Range). it.start / page_bytes processor.paging) (sym same_place.1)))
           λ has_bytes.
-            let first = address / 4096 * 4096 in
-            let bounds : part.start ≤ address
-                × address < part.start + (part.size + 4095) / 4096 * 4096 =
-              grind_qf only (inside, has_bytes) in
-            let low : part.start ≤ first = omega (bounds.0, holds.is_aligned) in
-            let high : first < part.start + part.size = omega (bounds.1, holds.is_aligned) in
-            let within : in_range part first ≡ true = grind_qf only (low, high) in
+            let first = address / page_bytes processor.paging * page_bytes processor.paging in
+            let found =
+              page_starts_in processor.paging part.start (max 1 part.size) address holds.is_aligned
+                omega inside in
+            let within : in_range part first ≡ true = grind_qf only (found.0, found.1, has_bytes) in
             let has =
               (present.claimed block first (is_pictured first within)
                 (in_some_access theirs.touched block first (holds.has_written first within)).0).0 in
             lies_as shared.core.space block same_place.0 (grind_qf only has) first address
-              (grind_qf only has) (grind_qf only has) omega
+              (grind_qf only has) (grind_qf only has) found.2
 
     may_use_byte : (address : ℕ)
         → has_byte address (block_at g.memory block) ≡ true
@@ -225,7 +227,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
     pub spare_is_delivered : (part : Reserve) (address : ℕ)
         → own.spare ≡ some part
-        → in_range (whole_pages part.pages) address ≡ true
+        → in_range (whole_pages processor.paging part.pages) address ≡ true
         → NoOtherGot build whole id address
     spare_is_delivered part address is_spare inside other theirs is_theirs got =
         let mine =
@@ -244,9 +246,9 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
           → (address : ℕ) → in_range (range pointer.address 4) address ≡ true
           → NoOtherGot build whole id address
       wait_is_delivered pointer expected has_timeout is_shared defined address inside =
-          let (block, aims) =
-            load_aims g.memory pointer 4 refl
-              λ never. defined 0 (wait_loads id pointer expected has_timeout whole.world never) in
+          let (block, aims) = load_aims g.memory pointer 4 refl λ never.
+            defined 0
+              (wait_loads processor.paging id pointer expected has_timeout whole.world never) in
           let alone =
             (shared_on_wait build whole id own shared found agrees pointer expected has_timeout
                 is_shared defined).2.0
@@ -304,7 +306,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
               λ is_defined place may.
                 let (block, aims) =
                   load_aims g.memory pointer size (divisor_is_positive size divides) λ never.
-                    is_defined 0 (atomic_loads id order o pointer size whole.world never) in
+                    is_defined 0
+                      (atomic_loads processor.paging id order o pointer size whole.world never) in
                 let fits =
                   access_fits (setting_of build own.region) order o is_locked
                     (range pointer.address size) in

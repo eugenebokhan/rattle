@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌
 from Rattle.linux.specs.Lemmas.Follows.Space use Layout, Loading, frame_for, is_read_only
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, pages_4k
 from RattleLanguage.Bytes use in_range
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use claims_stack, discards, maps, remaps, whole_pages
@@ -19,7 +19,7 @@ from std.Path use subst, sym, ◌≡◌
 
 -- Where the task's call may have opened a page.
 abbrev pub in_window : {processor : Processor} → Task processor → (address : ℕ) → Bool
-in_window (in_kernel _ (discards part) working) = in_range (whole_pages part)
+in_window (in_kernel _ (discards part) working) = in_range (whole_pages pages_4k part)
 in_window (in_kernel _ (claims_stack _) _) = λ _. true
 in_window {processor} (in_kernel registers (maps size) phase) =
     is_new {processor = processor} (in_kernel registers (maps size) phase)

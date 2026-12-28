@@ -16,14 +16,13 @@ from RattleFunction.Operations use
     IsAtomic, IsLocal, IsShared, at_builtin, is_readable, is_writable, perform_atomic,
     perform_local, resumed, touched_after
 from RattleFunction.Processor use
-    Access, Processor, Rights, atomic, in_cache, plain, reads, updates, writes
+    Access, Paging, Processor, Rights, atomic, in_cache, plain, reads, target_of, updates, writes
 from RattleFunction.Simulation use HoldsTables, TablesGrow, is_cache_word
 from RattleLanguage.Bytes use Bytes, Range, end_of, in_range, range
 from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, find_exposed, free_thread_local, load, map_pages, unmap_pages
 from RattleLanguage.Options use any, bind, is_some
 from RattleLanguage.Syntax use StaticId
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Byte, Pointer
 from RattleMachine.Fairness use passed_over
 use RattleMachine.History
@@ -40,7 +39,8 @@ from RattleThreads.Buffers use
 from RattleThreads.Build use
     ArePages, Build, IsSlotValue, Region, in_slots, kept_at, pages_under, region_in, setting_of,
     slot_at, slot_value
-from RattleThreads.Kernel use bytes_in, filled_with, fits_buffers, in_ranges, whole_pages
+from RattleThreads.Kernel use
+    IsPageMultiple, bytes_in, filled_with, fits_buffers, in_ranges, whole_pages
 from RattleThreads.Machine use word_at
 from RattleThreads.Proofs.Foresight use IsFirstDue, Retags, Tag, Tags
 from RattleThreads.Proofs.Forward use IsRecent
@@ -74,10 +74,11 @@ pub record Whole (processor : Processor) : Type 0 where
   pub tables : processor.Tables
   pub kept : (index : ℕ) → Bool  -- whether a region waits in that slot
 
-abbrev pub without_pages : (removes : Bool) → Range → (mapped : ℕ → Bool) (address : ℕ) → Bool
-without_pages true part mapped =
-    λ address. not (in_range (whole_pages part) address) && mapped address
-without_pages false _ mapped = mapped
+abbrev pub without_pages :
+    (paging : Paging) (removes : Bool) → Range → (mapped : ℕ → Bool) (address : ℕ) → Bool
+without_pages paging true part mapped =
+    λ address. not (in_range (whole_pages paging part) address) && mapped address
+without_pages paging false _ mapped = mapped
 
 -- The thread has accessed this byte of its picture since it last synchronized.
 abbrev pub HasTouched : Memory → (touched : List History.Access) (address : ℕ) → Type 0
@@ -94,7 +95,7 @@ pub record HoldsMapping {processor : Processor} (own : Local processor) (block :
       get_elem? own.memory block
       ≡ some (record (new_block pages part contents) { exposed = is_exposed })
   pub is_low : 0 < part.start × part.start < 2 ^ 63
-  pub is_aligned : part.start % 4096 ≡ 0
+  pub is_aligned : IsPageMultiple processor.paging part.start
   pub has_written : (address : ℕ)
       → in_range part address ≡ true
       → any
@@ -103,43 +104,47 @@ pub record HoldsMapping {processor : Processor} (own : Local processor) (block :
           own.touched
         ≡ true
 
-abbrev pub pages_for : Range → Range
-pages_for part = whole_pages (range part.start (max 1 part.size))
+abbrev pub pages_for : (paging : Paging) → Range → Range
+pages_for paging part = whole_pages paging (range part.start (max 1 part.size))
 
 -- The address is on a page that only this thread knows of.
 pub data HasGot {processor : Processor} (own : Local processor) (address : ℕ) : Type 0 where
   as_spare : (it : Reserve)
       → own.spare ≡ some it
-      → in_range (whole_pages it.pages) address ≡ true
+      → in_range (whole_pages processor.paging it.pages) address ≡ true
       → HasGot own address
   as_mapping : (block : BlockId) (part : Range)
       → HoldsMapping own block part
-      → in_range (pages_for part) address ≡ true
+      → in_range (pages_for processor.paging part) address ≡ true
       → HasGot own address
 
 -- A thread that has returned frees its thread locals.
-pub data Cleanups (me : ThreadId) (first : World) : World → Type 0 where
-  no_cleanups : Cleanups me first first
+pub data Cleanups (paging : Paging) (me : ThreadId) (first : World) : World → Type 0 where
+  no_cleanups : Cleanups paging me first first
   then_cleanup : {before after : World}
-      → Cleanups me first before
+      → Cleanups paging me first before
       → (block : BlockId) (pointer : Pointer) (size : ℕ)
       → bind (get_elem? before.memory block) (cleanup me block)
         ≡ some (free_thread_local pointer size)
-      → perform_plain x86_64 me (free_thread_local pointer size) tt before ≡ done (tt, after)
-      → Cleanups me first after
+      → perform_plain (target_of paging) me (free_thread_local pointer size) tt before
+        ≡ done (tt, after)
+      → Cleanups paging me first after
 
-abbrev pub CleansUp : ThreadId → World → Type 0
-CleansUp id first =
+abbrev pub CleansUp : (paging : Paging) → ThreadId → World → Type 0
+CleansUp paging id first =
     (world : World) (block : BlockId) (pointer : Pointer) (size : ℕ)
-    → Cleanups id first world
+    → Cleanups paging id first world
     → bind (get_elem? world.memory block) (cleanup id block) ≡ some (free_thread_local pointer size)
-    → ¬ (perform_plain x86_64 id (free_thread_local pointer size) tt world ≡ undefined)
+    → ¬ (perform_plain (target_of paging) id (free_thread_local pointer size) tt world ≡ undefined)
 
 -- A load that doesn't race finds what the thread's own picture has.
-abbrev pub LoadsAs :
-    ThreadId → (picture : Memory) → World → Buffer → (Then : World → Type 0) → Type 0
-LoadsAs id picture world it Then =
-    let loading = perform_plain x86_64 id (load it.start it.size 1) tt world in
+abbrev pub LoadsAs : (paging : Paging)
+    → ThreadId
+    → (picture : Memory) → World
+    → Buffer
+    → (Then : World → Type 0) → Type 0
+LoadsAs paging id picture world it Then =
+    let loading = perform_plain (target_of paging) id (load it.start it.size 1) tt world in
     IsShared picture it.start
     → ¬ (loading ≡ undefined)
     → (bytes : Bytes) × (after : World) × (loading ≡ done (bytes, after))
@@ -166,24 +171,29 @@ mod _ {processor : Processor} (build : Build processor) where
 
   abbrev pub with_pages : Whole processor → Range → Whole processor
   with_pages whole part = record whole {
-    mapped = λ address. in_range (whole_pages part) address || whole.mapped address;
-    real.ram = λ address. cond (in_range (whole_pages part) address) 0 (whole.real.ram address);
+    mapped =
+        λ address. in_range (whole_pages processor.paging part) address || whole.mapped address;
+    real.ram = λ address.
+        cond (in_range (whole_pages processor.paging part) address) 0 (whole.real.ram address);
   }
 
   abbrev pub with_moved_pages : Whole processor → (old new : Range) → Whole processor
   with_moved_pages whole old new = record whole {
     mapped = λ address.
-        in_range (whole_pages new) address || without_pages true old whole.mapped address;
-    real = moved_memory (whole_pages old) (whole_pages new) whole.real;
+        in_range (whole_pages processor.paging new) address
+        || without_pages processor.paging true old whole.mapped address;
+    real =
+        moved_memory (whole_pages processor.paging old) (whole_pages processor.paging new)
+          whole.real;
   }
 
   abbrev pub AreFreePages : Whole processor → Range → Type 0
   AreFreePages whole part =
-      (part.start % 4096 ≡ 0)
+      (IsPageMultiple processor.paging part.start)
       × 4096 ≤ part.start
-      × end_of (whole_pages part) + 4096 ≤ 2 ^ 47
+      × end_of (whole_pages processor.paging part) + 4096 ≤ 2 ^ 47
       × ((address : ℕ)
-          → in_range (whole_pages part) address ≡ true
+          → in_range (whole_pages processor.paging part) address ≡ true
           → build.host.is_loaded address || whole.mapped address ≡ false)
 
   -- Only locked or atomic instructions of the runtime reach it.
@@ -239,7 +249,7 @@ mod _ {processor : Processor} (build : Build processor) where
     abbrev pub IsDefined : Request → Type 0
     IsDefined request =
         (choice : RequestChoice request)
-        → ¬ (perform x86_64 id request choice whole.world ≡ undefined)
+        → ¬ (perform (target_of processor.paging) id request choice whole.world ≡ undefined)
 
     abbrev pub RetagsFor : Action → Tags → Type 0
     RetagsFor action =
@@ -249,7 +259,8 @@ mod _ {processor : Processor} (build : Build processor) where
     -- MIR can do this, and passes over only stores that are still buffered.
     abbrev pub Performs : (request : Request) → RequestAnswer request → World → Type 0
     Performs request answer after =
-        (choice : RequestChoice request) × (perform x86_64 id request choice whole.world
+        (choice : RequestChoice request) × (perform (target_of processor.paging) id request choice
+            whole.world
           ≡ done (answer, after))
         × ((i : ℕ) (write : Message)
             → get_elem? (passed_over whole.world request choice) i ≡ some write
@@ -304,7 +315,7 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → NoOtherGot build whole id address
     pub spare_is_delivered : (part : Reserve) (address : ℕ)
         → own.spare ≡ some part
-        → in_range (whole_pages part.pages) address ≡ true
+        → in_range (whole_pages processor.paging part.pages) address ≡ true
         → NoOtherGot build whole id address
     pub sees : (address : ℕ)
         → lets_read (rights_of build id own) address ≡ true
@@ -323,7 +334,8 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → ((skipped : ℕ) → ¬ (perform_local own.memory o choice skipped ≡ impossible))
         → IsDefined build whole id (plain o)
         → (skipped : ℕ) × (answer : MemoryAnswer o) × (world : World) × (memory : Memory)
-          × (perform_plain x86_64 id o choice whole.world ≡ done (answer, world))
+          × (perform_plain (target_of processor.paging) id o choice whole.world
+              ≡ done (answer, world))
           × (perform_local own.memory o choice skipped ≡ done (answer, memory))
           × Shared (
               with_local build
@@ -360,7 +372,7 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
     pub has_regions : (part : Range) (address : ℕ)
         → ((it : Reserve) × (own.spare ≡ some it) × (it.pages ≡ part))
           ⊎ ((part ≡ pages_under build own.region) × ¬ (id ≡ 0))
-        → in_range (whole_pages part) address ≡ true
+        → in_range (whole_pages processor.paging part) address ≡ true
         → whole.mapped address ≡ true
     pub on_reserve : (part : Range)
         → own.spare ≡ none
@@ -376,7 +388,9 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → whole.real.buffers id ≡ []
         → Shared (
             with_local build
-              (record whole { mapped = without_pages removes part.pages whole.mapped })
+              (record whole {
+                mapped = without_pages processor.paging removes part.pages whole.mapped;
+              })
               id
               (record own { spare = none }))
     pub sees_bytes : (address : ℕ) → seen_by whole.real id address < 256
@@ -409,13 +423,13 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → Shared (record whole { real = after_action whole.real id action })
     pub spare_is_aside : (part : Reserve) (address : ℕ)
         → own.spare ≡ some part
-        → in_range (whole_pages part.pages) address ≡ true
+        → in_range (whole_pages processor.paging part.pages) address ≡ true
         → IsAside build whole address
     pub on_clear : (part : Reserve) (word : Range) (action : Action) (tags : Tags)
         → own.spare ≡ some part
         → ((address : ℕ)
             → in_range word address ≡ true
-            → in_range (whole_pages part.pages) address ≡ true)
+            → in_range (whole_pages processor.paging part.pages) address ≡ true)
         → Permits (atomic (writes word)) action
         → CanAct whole.real id action
         → RetagsFor build whole id action tags
@@ -558,11 +572,11 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
               (range start size)
     pub unmaps_pages : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
-        → pointer.address % 4096 ≡ 0
+        → IsPageMultiple processor.paging pointer.address
     pub on_unmap : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
         → ((address : ℕ)
-            → in_range (whole_pages (range pointer.address size)) address ≡ true
+            → in_range (whole_pages processor.paging (range pointer.address size)) address ≡ true
             → whole.mapped address ≡ true)
           × ((removes : Bool)
               → (0 < size → whole.real.buffers id ≡ [])
@@ -572,14 +586,17 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
                 × OnceRenewed
                     (record whole {
                       world = world;
-                      mapped = without_pages removes (range pointer.address size) whole.mapped;
+                      mapped =
+                          without_pages processor.paging removes
+                            (range pointer.address size)
+                            whole.mapped;
                     })
                     id own
                     λ _. Unit)
     pub remaps_pages : (pointer : Pointer) (size new_size : ℕ)
         → 0 < size
         → IsDefined build whole id (remap_pages pointer size new_size)
-        → let old = whole_pages (range pointer.address size) in
+        → let old = whole_pages processor.paging (range pointer.address size) in
           ((address : ℕ)
             → in_range old address ≡ true
             → (whole.mapped address ≡ true) × WritesAlone build whole id address)
@@ -589,7 +606,10 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
     pub on_remap : (pointer : Pointer) (size new_size start : ℕ)
         → 0 < size × size ≤ new_size
         → AreFreePages build
-            (record whole { mapped = without_pages true (range pointer.address size) whole.mapped })
+            (record whole {
+              mapped =
+                  without_pages processor.paging true (range pointer.address size) whole.mapped;
+            })
             (range start new_size)
         → IsDefined build whole id (remap_pages pointer size new_size)
         → (block : BlockId) × (world : World) × Performs build whole id
@@ -623,12 +643,14 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
             id own
             λ _. Unit
     pub on_list : (header : Buffer)
-        → LoadsAs id own.memory whole.world header
-            λ middle. (list : Buffer) → LoadsAs id own.memory middle list λ _. Unit {0}
+        → LoadsAs processor.paging id own.memory whole.world header λ middle.
+          (list : Buffer) → LoadsAs processor.paging id own.memory middle list λ _. Unit {0}
     pub on_send : (buffers : List Buffer)
         → AreShared own.memory buffers
-        → ¬ (send_buffers x86_64 id own.bytes buffers whole.world ≡ undefined)
-        → (world : World) × (send_buffers x86_64 id own.bytes buffers whole.world
+        → ¬ (send_buffers (target_of processor.paging) id own.bytes buffers whole.world ≡ undefined)
+        → (world : World) × (send_buffers
+              (target_of processor.paging)
+              id own.bytes buffers whole.world
             ≡ done
                 (map
                     (λ (part : Range). bytes_in own.bytes part.start part.size)
@@ -638,8 +660,11 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
     pub on_fill : (buffers : List Buffer) (received : List (List ℕ))
         → AreShared own.memory buffers
         → fits_buffers (ranges_of buffers) received ≡ true
-        → ¬ (fill_buffers x86_64 id buffers received whole.world ≡ undefined)
-        → (world : World) × (fill_buffers x86_64 id buffers received whole.world ≡ done world)
+        → ¬ (fill_buffers (target_of processor.paging) id buffers received whole.world ≡ undefined)
+        → (world : World) × (fill_buffers
+              (target_of processor.paging)
+              id buffers received whole.world
+            ≡ done world)
           × HoldsBuffers whole id own world []
               (ranges_of buffers)
               (filled_with (ranges_of buffers) received own.bytes)
@@ -679,25 +704,26 @@ mod _ {processor : Processor} (build : Build processor) (Shared : Whole processo
         → own.spare ≡ none
         → whole.real.buffers id ≡ []
         → ((block : BlockId) → own_part (setting_of build own.region) own.memory block ≡ none)
-        → CleansUp id whole.world
-        → (world : World) × Cleanups id whole.world world
+        → CleansUp processor.paging id whole.world
+        → (world : World) × Cleanups processor.paging id whole.world world
           × Shared (record whole {
             world = world;
             locals = assigned whole.locals id none;
-            mapped = without_pages removes (pages_under build own.region) whole.mapped;
+            mapped =
+                without_pages processor.paging removes (pages_under build own.region) whole.mapped;
           })
     pub on_offer : (index : ℕ) (action : Action)
         → index < 2
         → ¬ (id ≡ 0)
         → own.spare ≡ none
         → ((block : BlockId) → own_part (setting_of build own.region) own.memory block ≡ none)
-        → CleansUp id whole.world
+        → CleansUp processor.paging id whole.world
         → pages_under build own.region ≡ kept_at build own.region.stack.start
         → Permits (atomic (updates (slot_at build index))) action
         → CanAct whole.real id action
         → found_in build whole id index ≡ 0
         → left_in build whole id index action ≡ own.region.stack.start
-        → (world : World) × Cleanups id whole.world world
+        → (world : World) × Cleanups processor.paging id whole.world world
           × Shared (record whole {
             world = world;
             locals = assigned whole.locals id none;

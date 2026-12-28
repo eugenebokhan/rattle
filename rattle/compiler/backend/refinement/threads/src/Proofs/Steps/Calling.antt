@@ -12,7 +12,7 @@ from RattleDenotation.Sha256 use next
 from RattleFunction.Agreement use IsWellFormed, MayBecome, is_private, is_visible
 from RattleFunction.Frames use frames_after
 from RattleFunction.Operations use IsShared, at_builtin, is_readable, is_writable, resumed
-from RattleFunction.Processor use Processor, Setting
+from RattleFunction.Processor use Paging, Processor, Setting, target_of
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use State, Synchronizes, after_step, synchronizes, the_cache
 from RattleIntegers.Integer use negsuc, pos, ℤ
@@ -20,7 +20,6 @@ from RattleLanguage.Bytes use Bytes, Range, in_range, range
 from RattleLanguage.MemoryOp use load
 from RattleLanguage.Options use any
 from RattleLanguage.Syntax use i32, i64
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Pointer, Value, fits
 from RattleMachine.History use Access
 from RattleMachine.Thread use Thread
@@ -225,23 +224,26 @@ mod _ (numbers : List ℕ) where
       λ i. done (drop 1 (done_injective same i).0, (done_injective same i).1)
   rest_sent _ _ _ never = cc only never
 
-abbrev Loaded : ThreadId → Buffer → (before : World) → Bytes → (after : World) → Type 0
-Loaded id it before bytes after =
-    perform_plain x86_64 id (load it.start it.size 1) tt before ≡ done (bytes, after)
+abbrev Loaded :
+    (paging : Paging) → ThreadId → Buffer → (before : World) → Bytes → (after : World) → Type 0
+Loaded paging id it before bytes after =
+    perform_plain (target_of paging) id (load it.start it.size 1) tt before ≡ done (bytes, after)
 
-mod _ (id : ThreadId) (world : World) {early middle : World} (row : SystemCall) (name : String)
-    (operands : List Value) (header listed : Bytes) (footprint : Footprint) (bytes : ℕ → ℕ)
-    (first : Loaded id (row.header operands) world header early)
-    (second : Loaded id (row.list header operands) early listed middle)
+mod _ (paging : Paging) (id : ThreadId) (world : World) {early middle : World} (row : SystemCall)
+    (name : String) (operands : List Value) (header listed : Bytes) (footprint : Footprint)
+    (bytes : ℕ → ℕ) (first : Loaded paging id (row.header operands) world header early)
+    (second : Loaded paging id (row.list header operands) early listed middle)
     (has_footprint : row.footprint header listed operands ≡ some footprint)
-    (defined : ¬ (start_call x86_64 id (some row) name operands bytes world ≡ undefined)) where
+    (defined : ¬ (
+      start_call (target_of paging) id (some row) name operands bytes world ≡ undefined)) where
   abbrev sending : Result (List (List ℕ) × World)
   sending =
-      send_buffers x86_64 id bytes (row.header operands ∷ row.list header operands ∷ footprint.sent)
-        world
+      send_buffers (target_of paging) id bytes
+        (row.header operands ∷ row.list header operands ∷ footprint.sent) world
 
   abbrev after_header : Result (List (List ℕ) × World)
-  after_header = send_buffers x86_64 id bytes (row.list header operands ∷ footprint.sent) early
+  after_header =
+      send_buffers (target_of paging) id bytes (row.list header operands ∷ footprint.sent) early
 
   abbrev numbers_in : Buffer → Bytes → List ℕ
   numbers_in it contents = sent_numbers it.size contents λ i. bytes (it.start.address + i)
@@ -253,12 +255,12 @@ mod _ (id : ThreadId) (world : World) {early middle : World} (row : SystemCall) 
       defined (
         rw (first, second, has_footprint,
           rest_undefined (numbers_in (row.list header operands) listed)
-            (send_buffers x86_64 id bytes footprint.sent middle) (rw second at later)))
+            (send_buffers (target_of paging) id bytes footprint.sent middle) (rw second at later)))
 
   mod _ (a b : List ℕ) (after : World)
       (went : sending ≡ done (a ∷ b ∷ sent_from bytes (transfer_of name footprint), after)) where
     were_sent :
-        send_buffers x86_64 id bytes footprint.sent middle
+        send_buffers (target_of paging) id bytes footprint.sent middle
         ≡ done (sent_from bytes (transfer_of name footprint), after)
     were_sent =
         let sent = sent_from bytes (transfer_of name footprint) in
@@ -278,7 +280,7 @@ mod _ (id : ThreadId) (world : World) {early middle : World} (row : SystemCall) 
           let it =
             open_call name row built loads footprint
               (sent_from bytes (with_built built loads (transfer_of name footprint))) in
-          start_call x86_64 id (some row) name operands bytes world
+          start_call (target_of paging) id (some row) name operands bytes world
           ≡ done (it, record after { trace = world.trace ++ [ requested id it.request ] })
     once_sent built =
         rw (drops_loads (loads_of row operands header) (transfer_of name footprint) built bytes,
@@ -301,7 +303,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
       → Does
           (source_in given.build)
           (IsRecent scene.tags)
-          id ghost.world before next.thread
+          processor.paging id ghost.world before next.thread
           (record world { trace = ghost.world.trace ++ [ event ] })
       → next.frames ≡ frames_after now.thread now.frames
       → WereBuilt given next.tables
@@ -367,27 +369,33 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
       let transfer = transfer_with built loads lent name footprint in
       let it = open_call name row built loads footprint (sent_from now.cpu.bytes transfer) in
       let by_row =
-        ap (λ found. start_call x86_64 id found name operands now.cpu.bytes ghost.world) is_row in
+        ap
+          (λ found.
+            start_call (target_of processor.paging) id found name operands now.cpu.bytes
+              ghost.world)
+          is_row in
       let defined : ¬ (
-          start_call x86_64 id (some row) name operands now.cpu.bytes ghost.world ≡ undefined) =
+          start_call (target_of processor.paging) id (some row) name operands now.cpu.bytes
+            ghost.world
+          ≡ undefined) =
         λ bad.
-          call_is_defined (source_in given.build) given.is_x86 ghost.threads ghost.world id
+          call_is_defined (source_in given.build) given.fits_processor ghost.threads ghost.world id
             (is_awake id ghost.world awake) inside.books.is_safe name operands next callers
             (inside.is_in.thread ∙ ap some is_at) now.cpu.bytes (by_row ∙ bad) in
       let (_, early, got_header, is_header, later) =
         (sync_of given id inside in_sync).on_list loads.0 header_shared
           λ never. defined (rw never) in
-      let first : Loaded id loads.0 ghost.world header early =
+      let first : Loaded processor.paging id loads.0 ghost.world header early =
         got_header ∙ λ i. done (done_injective (sym is_header ∙ has_header) i, early) in
       let (_, middle, got_list, is_listed, _) =
         later loads.1 list_shared λ never. defined (rw (first, never)) in
-      let second : Loaded id loads.1 early listed middle =
+      let second : Loaded processor.paging id loads.1 early listed middle =
         got_list ∙ λ i. done (done_injective (sym is_listed ∙ has_list) i, middle) in
       let (world, went, held) =
         (sync_of given id inside in_sync).on_send (loads.0 ∷ loads.1 ∷ footprint.sent)
           (header_shared, (list_shared, sent_shared))
-          (sending_is_defined id ghost.world row name operands header listed footprint now.cpu.bytes
-            first second has_footprint defined) in
+          (sending_is_defined processor.paging id ghost.world row name operands header listed
+            footprint now.cpu.bytes first second has_footprint defined) in
       let state =
         record (after_step processor setting now
           (at_builtin (on_world (await_reply it)) next callers) held.memory) {
@@ -397,8 +405,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
         logs (requested id it.request) state world refl is_at
           (does_call name operands next callers now.cpu.bytes it _
             (by_row
-              ∙ once_sent id ghost.world row name operands header listed footprint now.cpu.bytes
-                  first second has_footprint defined _ _ world went built)
+              ∙ once_sent processor.paging id ghost.world row name operands header listed footprint
+                  now.cpu.bytes first second has_footprint defined _ _ world went built)
             goes_on)
           refl (own_built given id inside) held.same_sleepers held.shared in
       let laws = plain_of given id logged.is_inside in
@@ -463,8 +471,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
             let is_same : other ≡ find = cc only (found, is_asked) in
             (λ i. is_same i bytes)
             ∙ finds
-                (was_accepted id ghost.world row name operands header listed footprint now.cpu.bytes
-                  first second has_footprint defined _ _ world went)
+                (was_accepted processor.paging id ghost.world row name operands header listed
+                  footprint now.cpu.bytes first second has_footprint defined _ _ world went)
                 bytes λ address is_sent. same address is_sent ∙ was_seen address is_sent;
       }
 
@@ -514,8 +522,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {scen
         done (result, record last { trace = ghost.world.trace ++ [ replied id it ] }) in
       let (world, went, held) =
         (sync_of given id inside in_sync).on_fill footprint.filled received are_shared fit λ bad.
-          request_is_defined (source_in given.build) given.is_x86 ghost.threads ghost.world id
-            (is_awake id ghost.world awake) inside.books.is_safe request next callers
+          request_is_defined (source_in given.build) given.fits_processor ghost.threads ghost.world
+            id (is_awake id ghost.world awake) inside.books.is_safe request next callers
             (inside.is_in.thread ∙ ap some is_at) (received, result) (ap₂ finish bad is_fine) in
       let moved = record now { thread = resumed (next result) callers } in
       let state = record moved { memory = held.memory; touched = held.touched } in

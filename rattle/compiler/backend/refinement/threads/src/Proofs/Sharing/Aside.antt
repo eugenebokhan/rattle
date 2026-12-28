@@ -41,7 +41,7 @@ mod _ {processor : Processor} (build : Build processor) where
     pub record Aside : Type 0 where
       pub zeros : (id : ThreadId) (it : Reserve) (address : ℕ)
           → chart.spares id ≡ some it
-          → in_range (whole_pages it.pages) address ≡ true
+          → in_range (whole_pages processor.paging it.pages) address ≡ true
           → it.is_dirty address ≡ false
           → flat address ≡ 0
       pub empty : (index : ℕ)

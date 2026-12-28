@@ -3,9 +3,9 @@
 
 -- Pages change hands, while MIR's memory stays as it is.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleFunction.Agreement use Encodes, has_byte, lies_on
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Paging, Processor, page_bytes
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Range, end_of, in_range
 from RattleLanguage.Options use any, is_some
@@ -14,7 +14,7 @@ from RattleMemory.Memory use
     Block, BlockKind, Memory, ThreadId, has_address, pages, stack, static, thread_local
 from RattleThreads.Buffers use Store
 from RattleThreads.Build use ArePages, Build, Region, in_region, setting_of
-from RattleThreads.Kernel use whole_pages
+from RattleThreads.Kernel use IsPageMultiple, whole_pages
 from RattleThreads.Proofs.Landing.Laws use lands_zeroed
 from RattleThreads.Proofs.Protocol use Reserve
 from RattleThreads.Proofs.Sharing.Aside use Aside, aside_along
@@ -39,12 +39,12 @@ abbrev pub zeroed : (area : ℕ → Bool) → (ℕ → ℕ) → (address : ℕ) 
 zeroed area bytes address = cond (area address) 0 (bytes address)
 
 -- None of the block's bytes shares a page with the area, nor does its start if it never had any.
-abbrev pub HasLeft : (area : ℕ → Bool) → Block → Type 0
-HasLeft area block =
+abbrev pub HasLeft : Paging → (area : ℕ → Bool) → Block → Type 0
+HasLeft paging area block =
     (address neighbor : ℕ)
     → (has_address block address ≡ true)
       ⊎ ((is_empty_mapping block ≡ true) × (block.addresses.start ≡ address))
-    → neighbor / 4096 ≡ address / 4096
+    → neighbor / page_bytes paging ≡ address / page_bytes paging
     → ¬ (area neighbor ≡ true)
 
 mod _ {processor : Processor} (build : Build processor) where
@@ -231,8 +231,9 @@ mod _ {processor : Processor} (build : Build processor) where
       (count : ℕ) : Type 0 where
     pub was_owned : (address : ℕ) → area address ≡ true → g.chart.owner address ≡ giver
     pub not_fixed : ¬ (giver ≡ executable) × ¬ (giver ≡ slots)
-    pub is_vacant :
-        (block : BlockId) → giver ≡ pages_of block → HasLeft area (block_at g.memory block)
+    pub is_vacant : (block : BlockId)
+        → giver ≡ pages_of block
+        → HasLeft processor.paging area (block_at g.memory block)
     pub more_threads : g.count ≤ count
     pub mapped_outside : (address : ℕ) → area address ≡ false → mapped address ≡ g.mapped address
     pub mapped_inside : (address : ℕ)
@@ -257,7 +258,7 @@ mod _ {processor : Processor} (build : Build processor) where
         → ((g.chart.spares id ≡ some spare) × ¬ (giver ≡ spare_of id))
           ⊎ (ArePages build spare.pages
               × (heir ≡ spare_of id)
-              × (area ≡ in_range (whole_pages spare.pages)))
+              × (area ≡ in_range (whole_pages processor.paging spare.pages)))
     -- A thread loses its region only once it has nothing left there.
     pub keeps_region : (id : ThreadId) (region : Region)
         → g.chart.regions id ≡ some region
@@ -291,8 +292,8 @@ mod _ {processor : Processor} (build : Build processor) where
           λ outside. rw outside owned
 
     gets_owner : (region : Range) (address : ℕ)
-        → area ≡ in_range (whole_pages region)
-        → in_range (whole_pages region) address ≡ true
+        → area ≡ in_range (whole_pages processor.paging region)
+        → in_range (whole_pages processor.paging region) address ≡ true
         → new_chart.owner address ≡ heir
     gets_owner _ address is_area inside =
         ap (λ test. cond test heir (g.chart.owner address)) ((λ i. is_area i address) ∙ inside)
@@ -464,25 +465,25 @@ mod _ {processor : Processor} (build : Build processor) where
 
   abbrev pub AreFree : (mapped : ℕ → Bool) → Range → Type 0
   AreFree mapped part =
-      (part.start % 4096 ≡ 0)
+      (IsPageMultiple processor.paging part.start)
       × 4096 ≤ part.start
-      × end_of (whole_pages part) + 4096 ≤ 2 ^ 47
+      × end_of (whole_pages processor.paging part) + 4096 ≤ 2 ^ 47
       × ((address : ℕ)
-          → in_range (whole_pages part) address ≡ true
+          → in_range (whole_pages processor.paging part) address ≡ true
           → build.host.is_loaded address || mapped address ≡ false)
 
   abbrev pub granted :
       Global processor → Range → Owner → (spares : ThreadId → Option Reserve) → Global processor
   granted g part heir spares = record g {
-    real.ram = zeroed (in_range (whole_pages part)) g.real.ram;
-    flat = zeroed (in_range (whole_pages part)) g.flat;
+    real.ram = zeroed (in_range (whole_pages processor.paging part)) g.real.ram;
+    flat = zeroed (in_range (whole_pages processor.paging part)) g.flat;
     chart = record {
-      owner = handed_to heir (in_range (whole_pages part)) g.chart.owner;
+      owner = handed_to heir (in_range (whole_pages processor.paging part)) g.chart.owner;
       regions = g.chart.regions;
       spares = spares;
       kept = g.chart.kept;
     };
-    mapped = λ address. in_range (whole_pages part) address || g.mapped address;
+    mapped = λ address. in_range (whole_pages processor.paging part) address || g.mapped address;
   }
 
   abbrev pub revoked :
@@ -492,18 +493,18 @@ mod _ {processor : Processor} (build : Build processor) where
       → Global processor
   revoked g part removes regions spares = record g {
     chart = record {
-      owner = handed_to nobody (in_range (whole_pages part)) g.chart.owner;
+      owner = handed_to nobody (in_range (whole_pages processor.paging part)) g.chart.owner;
       regions = regions;
       spares = spares;
       kept = g.chart.kept;
     };
-    mapped = without_pages removes part g.mapped;
+    mapped = without_pages processor.paging removes part g.mapped;
   }
 
   mod _ (g : Global processor) (core : Core build g) (part : Range) where
     pub free_is_nobodys :
         AreFree g.mapped part
-        → (address : ℕ) → in_range (whole_pages part) address ≡ true
+        → (address : ℕ) → in_range (whole_pages processor.paging part) address ≡ true
         → g.chart.owner address ≡ nobody
     free_is_nobodys free address inside = grind_qf only (free.3 address inside,
         core.space.regions.backed address, core.space.laid_out.writable_is_loaded address)
@@ -511,10 +512,10 @@ mod _ {processor : Processor} (build : Build processor) where
     pub grant_spares :
         AreFree g.mapped part
         → (address : ℕ) → is_unseen (g.chart.owner address) ≡ false
-        → zeroed (in_range (whole_pages part)) g.flat address ≡ g.flat address
+        → zeroed (in_range (whole_pages processor.paging part)) g.flat address ≡ g.flat address
     grant_spares free address seen =
-        zeroing_spares g core (in_range (whole_pages part)) (free_is_nobodys free) address
-          λ is_free. false≢true (sym seen ∙ ap is_unseen is_free)
+        zeroing_spares g core (in_range (whole_pages processor.paging part)) (free_is_nobodys free)
+          address λ is_free. false≢true (sym seen ∙ ap is_unseen is_free)
 
     pub core_granted : (heir : Owner) (spares : ThreadId → Option Reserve)
         → AreFree g.mapped part
@@ -526,7 +527,7 @@ mod _ {processor : Processor} (build : Build processor) where
         → LeavesKept g g.chart.regions spares
         → Core build (granted g part heir spares)
     core_granted heir spares free is_dynamic each_spare keeps_kept =
-        let area = in_range (whole_pages part) in
+        let area = in_range (whole_pages processor.paging part) in
         core_handed_over (record g { real.ram = zeroed area g.real.ram; flat = zeroed area g.flat })
           (core_zeroed g core area (free_is_nobodys free)) area nobody heir g.chart.regions spares
           (λ address. area address || g.mapped address) g.count
@@ -545,7 +546,7 @@ mod _ {processor : Processor} (build : Build processor) where
             each_spare = λ id region found. elim (each_spare id region found) [
               | inl had ↦ inl (had, λ never. grind_qf only never)
               | inr (is_region, is_heir, is_part) ↦
-                  inr (is_region, is_heir, λ i. in_range (whole_pages (is_part i)))
+                  inr (is_region, is_heir, λ i. in_range (whole_pages processor.paging (is_part i)))
             ];
             keeps_region = λ _ _ had. inl had;
             spare_is_drained = λ _ _ _ never. absurd (grind_qf only never);
@@ -556,12 +557,14 @@ mod _ {processor : Processor} (build : Build processor) where
         (removes : Bool) (giver : Owner) (regions : ThreadId → Option Region)
         (spares : ThreadId → Option Reserve)
         → ((address : ℕ)
-            → in_range (whole_pages part) address ≡ true
+            → in_range (whole_pages processor.paging part) address ≡ true
             → g.chart.owner address ≡ giver)
         → ¬ (giver ≡ executable) × ¬ (giver ≡ slots)
         → ((block : BlockId)
             → giver ≡ pages_of block
-            → HasLeft (in_range (whole_pages part)) (block_at g.memory block))
+            → HasLeft processor.paging
+                (in_range (whole_pages processor.paging part))
+                (block_at g.memory block))
         → ((id : ThreadId) (region : Region)
             → regions id ≡ some region
             → (g.chart.regions id ≡ some region) × ¬ (giver ≡ region_of id))
@@ -582,8 +585,8 @@ mod _ {processor : Processor} (build : Build processor) where
         → Core build (revoked g part removes regions spares)
     core_revoked removes giver regions spares was_owned not_fixed is_vacant each_region each_spare
           keeps_region spare_is_drained keeps_kept =
-        core_handed_over g core (in_range (whole_pages part)) giver nobody regions spares
-          (without_pages removes part g.mapped) g.count
+        core_handed_over g core (in_range (whole_pages processor.paging part)) giver nobody regions
+          spares (without_pages processor.paging removes part g.mapped) g.count
           (record {
             was_owned = was_owned;
             not_fixed = not_fixed;
@@ -602,9 +605,11 @@ mod _ {processor : Processor} (build : Build processor) where
           })
       where
         shrinks : (does : Bool) (address : ℕ)
-            → (in_range (whole_pages part) address ≡ false
-                → without_pages does part g.mapped address ≡ g.mapped address)
-              × (without_pages does part g.mapped address ≡ true → g.mapped address ≡ true)
+            → (in_range (whole_pages processor.paging part) address ≡ false
+                → without_pages processor.paging does part g.mapped address ≡ g.mapped address)
+              × (without_pages processor.paging does part g.mapped address ≡ true
+                  → g.mapped address ≡ true)
         shrinks true address = (ap λ test. not test && g.mapped address,
-            λ both. (both_true (not (in_range (whole_pages part) address)) _ both).1)
+            λ both.
+              (both_true (not (in_range (whole_pages processor.paging part) address)) _ both).1)
         shrinks false _ = (λ _. refl, λ is_mapped. is_mapped)

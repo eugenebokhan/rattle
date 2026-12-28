@@ -36,6 +36,7 @@ from Rattle.linux.specs.Observe use is_plain_allocation
 from Rattle.x86_processor.specs.Instruction use Registers
 from Rattle.x86_processor.specs.Lemmas.User.Moving use is_still_seen, move_matches, moves_along
 from RattleBehavior.Budget use bytes_for
+from RattleFunction.Processor use pages_4k
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
@@ -338,7 +339,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
   RemapsAfter (AllocResult.refused _ code) = Remaps (fail (error_given code))
 
   mod _ (is_aligned : toNat start % 4096 ≡ 0) where
-    is_source : whole_pages region ≡ bytes_of source
+    is_source : whole_pages pages_4k region ≡ bytes_of source
     is_source = ap₂ range (omega only (is_aligned, in_pages.0)) (omega only in_pages.2)
 
     mod _ {now : Scene setup} (sees : Sees slot (at_phase entered).local now) where
@@ -477,7 +478,8 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
             reserved = with_moved now.reserved mm.nextFrame source target;
           }
 
-          is_target : whole_pages (range (target.first * 4096) (toNat new_size)) ≡ bytes_of target
+          is_target :
+              whole_pages pages_4k (range (target.first * 4096) (toNat new_size)) ≡ bytes_of target
           is_target = ap (range (target.first * 4096)) (omega only (same_count, in_pages.3))
 
           steps : ProcessSteps (host_of setup) now.process [ other_step ] later.process

@@ -33,9 +33,9 @@ from RattleThreads.Build use
     ArePages, Build, IsRegion, IsSlotValue, Region, kept_at, pages_under, region_in, setting_of,
     slot_at, slot_value, source_in
 from RattleThreads.Kernel use
-    IsEnough, LentStack, Service, Transfer, advises, discards, ends_process, ends_thread,
-    finds_transfer, in_lent, in_ranges, kernel_reads, maps, remaps, sent_from, starts_thread,
-    unmaps, waits, wakes, yields
+    IsEnough, IsPageMultiple, LentStack, Service, Transfer, advises, discards, ends_process,
+    ends_thread, finds_transfer, in_lent, in_ranges, kernel_reads, maps, remaps, sent_from,
+    starts_thread, unmaps, waits, wakes, yields
 from RattleThreads.Machine use HasReturn
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
@@ -328,7 +328,7 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
   AdvisesOnPages size cpu =
       ((error : ℕ) → OnResult build scratch_of (negsuc error) (MakesRoom (ptr null)) cpu)
       × ((address : ℕ) (block : BlockId)
-          → address % 4096 ≡ 0
+          → IsPageMultiple processor.paging address
           → 4096 ≤ address
           → address < 2 ^ 47
           → OnResult build scratch_of (pos address)
@@ -361,7 +361,8 @@ mod _ {processor : Processor} (build : Build processor) (region : Region) (known
   abbrev pub DoesUnmap : Pointer → (size : ℕ) → Type 0
   DoesUnmap _ zero = JustReturns unit
   DoesUnmap pointer size =
-      pointer.address % 4096 ≡ 0 → DiscardsAndUnmaps (range pointer.address size)
+      IsPageMultiple processor.paging pointer.address
+      → DiscardsAndUnmaps (range pointer.address size)
 
   -- It asks Linux only to grow pages, and only where they can't grow past 2^47.
   abbrev pub DoesRemap : Pointer → (size new_size : ℕ) → Type 0

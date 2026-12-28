@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ
 from Rattle.x86_processor.specs.Instruction use Host, MayRun, Registers, Step
 from RattleDenotation.Program use Program
 from RattleFunction.Cache use Cache
-from RattleFunction.Processor use Cpu, Encoding, Image, Processor, Routine, Setting
+from RattleFunction.Processor use Cpu, Encoding, Image, Processor, Routine, Setting, pages_4k
 from RattleLanguage.Value use Value
 from X86.Base.Bits use toNat
 use X86.Base.Table
@@ -36,6 +36,7 @@ abbrev pub x86 : Host → Abi → Processor
 x86 host abi = record {
   Registers = Registers;
   program_counter = λ registers. toNat registers.rip;
+  paging = pages_4k;
   MayRun = MayRun host;
   Step = Step host;
   Passes = abi.Passes;

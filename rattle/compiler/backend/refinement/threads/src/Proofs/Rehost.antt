@@ -262,9 +262,10 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
 
     abbrev without : Range → Process (with_cache processor cache)
     without part = record seen {
-      mapped = λ address. not (in_range (whole_pages part) address) && seen.mapped address;
-      stable =
-          λ other address. not (in_range (whole_pages part) address) && seen.stable other address;
+      mapped = λ address.
+          not (in_range (whole_pages processor.paging part) address) && seen.mapped address;
+      stable = λ other address.
+          not (in_range (whole_pages processor.paging part) address) && seen.stable other address;
     }
 
     kernel_step :
@@ -279,12 +280,12 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
           × ((part : Range) (size address : ℕ)
               → service ≡ remaps part size
               → phase ≡ entered
-              → in_range (whole_pages part) address ≡ true
+              → in_range (whole_pages processor.paging part) address ≡ true
               → in_range pages address ≡ false)
           × ((part : Range) (address : ℕ)
               → service ≡ discards part
               → phase ≡ entered
-              → in_range (whole_pages part) address ≡ true
+              → in_range (whole_pages processor.paging part) address ≡ true
               → in_range pages address ≡ false)
         → (later : ViewOf cache pages after) × KernelStep wider seen id registers service phase next
             (viewed cache pages after later)
@@ -292,7 +293,8 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
         (record {
           own_tasks = view.own_tasks;
           own_mapped = λ address.
-              in_range (whole_pages (range start size)) address || view.own_mapped address;
+              in_range (whole_pages processor.paging (range start size)) address
+              || view.own_mapped address;
           own_stable = view.own_stable;
           same_tasks = view.same_tasks;
           has_pages = λ address. grind_qf only (view.has_pages address);
@@ -305,10 +307,11 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
     kernel_step {registers} (removes_pages {part} result drained) spares =
         (record {
           own_tasks = view.own_tasks;
-          own_mapped =
-              λ address. not (in_range (whole_pages part) address) && view.own_mapped address;
+          own_mapped = λ address.
+              not (in_range (whole_pages processor.paging part) address) && view.own_mapped address;
           own_stable = λ other address.
-              not (in_range (whole_pages part) address) && view.own_stable other address;
+              not (in_range (whole_pages processor.paging part) address)
+              && view.own_stable other address;
           same_tasks = view.same_tasks;
           has_pages = λ address. grind_qf only (spares.0 address, view.has_pages address);
           are_apart = λ address is_mapped. view.are_apart address (grind_qf only is_mapped);
@@ -327,10 +330,11 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
         let apart = λ (address : ℕ). spares.3 part address refl refl in
         (record {
           own_tasks = view.own_tasks;
-          own_mapped =
-              λ address. not (in_range (whole_pages part) address) && view.own_mapped address;
+          own_mapped = λ address.
+              not (in_range (whole_pages processor.paging part) address) && view.own_mapped address;
           own_stable = λ other address.
-              not (in_range (whole_pages part) address) && view.own_stable other address;
+              not (in_range (whole_pages processor.paging part) address)
+              && view.own_stable other address;
           same_tasks = view.same_tasks;
           has_pages = λ address. grind_qf only (apart address, view.has_pages address);
           are_apart = λ address is_mapped. view.are_apart address (grind_qf only is_mapped);
@@ -344,8 +348,8 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
             (fun_ext λ address. grind_qf only (apart address)) (starts_discard drained))
     kernel_step (has_discarded result) _ = (view, has_discarded result)
     kernel_step (moves_pages {part} {size} start aligned low high free) spares =
-        let old = in_range (whole_pages part) in
-        let new = in_range (whole_pages (range start size)) in
+        let old = in_range (whole_pages processor.paging part) in
+        let new = in_range (whole_pages processor.paging (range start size)) in
         let apart = λ (address : ℕ). spares.2 part size address refl refl in
         (record {
           own_tasks = view.own_tasks;

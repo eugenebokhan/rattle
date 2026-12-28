@@ -8,7 +8,7 @@ from RattleDenotation.Operations use Request, RequestAnswer, on_world
 from RattleDenotation.Platform use Event, calls_in, replied, requested
 from RattleFunction.Agreement use IsWellFormed, MayBecome, block_is, has_byte, is_private, is_real
 from RattleFunction.Operations use at_builtin, resumed
-from RattleFunction.Processor use Processor, Setting
+from RattleFunction.Processor use Paging, Processor, Setting
 from RattleFunction.Proofs.Blocks use any_at
 from RattleFunction.Proofs.Frame use own_found, private_unless_owned, same_place
 from RattleFunction.Simulation use State, Synchronizes, after_step, synchronizes
@@ -83,14 +83,14 @@ no_new_calls old new has_none =
     ∙ ap (λ more. calls_in old ++ more) has_none
     ∙ std.List.append-nil (calls_in old)
 
-pub gives_no_pages : (service : Service) (result : ℤ)
+pub gives_no_pages : (paging : Paging) (service : Service) (result : ℤ)
     → is_plain_answer service result ≡ true
-    → ((address : ℕ) → ¬ (pages_from service result address ≡ true))
+    → ((address : ℕ) → ¬ (pages_from paging service result address ≡ true))
       × ((probe : ℕ) → ¬ (service ≡ claims_stack probe))
-gives_no_pages (maps _) (pos _) never = absurd (false≢true never)
-gives_no_pages (remaps _ _) (pos _) never = absurd (false≢true never)
-gives_no_pages (claims_stack _) _ never = absurd (false≢true never)
-gives_no_pages _ _ _ = (λ _. false≢true, λ _ never. cc only never)
+gives_no_pages paging (maps _) (pos _) never = absurd (false≢true never)
+gives_no_pages paging (remaps _ _) (pos _) never = absurd (false≢true never)
+gives_no_pages paging (claims_stack _) _ never = absurd (false≢true never)
+gives_no_pages paging _ _ _ = (λ _. false≢true, λ _ never. cc only never)
 
 pub plainly_answered :
     {processor : Processor} (given : Premises processor) (id : ThreadId)
@@ -99,7 +99,7 @@ pub plainly_answered :
     → is_plain_answer service result ≡ true
     → IsServed given id delay slice registers (λ it. it ≡ result)
     → HasAnswer given id delay slice registers service result
-plainly_answered _ _ service result is_plain it = record {
+plainly_answered {processor} _ _ service result is_plain it = record {
   region = it.region;
   spare = it.spare;
   now = it.now;
@@ -108,8 +108,9 @@ plainly_answered _ _ service result is_plain it = record {
   awake = it.awake;
   goes_on = it.goes_on result refl;
   lets_go = inl refl;
-  has_got = λ address never. absurd ((gives_no_pages service result is_plain).0 address never);
-  is_no_claim = (gives_no_pages service result is_plain).1;
+  has_got = λ address never.
+      absurd ((gives_no_pages processor.paging service result is_plain).0 address never);
+  is_no_claim = (gives_no_pages processor.paging service result is_plain).1;
 }
 
 abbrev pub IsAnswered : Service → Type 0
@@ -188,14 +189,15 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       → Does
           (source_in given.build)
           (IsRecent tags)
-          id ghost.world
+          processor.paging id ghost.world
           (at_builtin (on_world request) next callers)
           (resumed (next answer) callers)
           world
         × (world.trace ≡ trace_after request answer ghost.world.trace)
         × SleepersAfter id request ghost.world.sleepers world.sleepers
   performing request no_reply next callers answer world how =
-      let rest = keeps_the_rest id request no_reply how.0 ghost.world world answer how.1 in
+      let rest =
+        keeps_the_rest processor.paging id request no_reply how.0 ghost.world world answer how.1 in
       (does_perform request next callers how.0 answer world how.1 how.2, rest.0, rest.1)
 
   mod _ {registers : processor.Registers}
@@ -253,7 +255,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         (after : Process processor) (service : Service) (result : ℤ) (new_spare : Spare)
         (IsNext : Memory → Thread → Type 0) {before thread : Thread} {world : World}
         → it.now.thread ≡ before
-        → Does (source_in given.build) (IsRecent tags) id ghost.world before thread world
+        → Does
+            (source_in given.build)
+            (IsRecent tags)
+            processor.paging id ghost.world before thread world
         → (after.tasks ≡ now.tasks)
           × (after.stable ≡ now.stable)
           × (now.task_count ≡ after.task_count)
@@ -293,7 +298,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         (after : Process processor) (service : Service) (new_spare : Spare) (block : BlockId)
         (part : Range) {before thread : Thread} {world : World}
         → it.now.thread ≡ before
-        → Does (source_in given.build) (IsRecent tags) id ghost.world before thread world
+        → Does
+            (source_in given.build)
+            (IsRecent tags)
+            processor.paging id ghost.world before thread world
         → (after.tasks ≡ now.tasks)
           × (after.stable ≡ now.stable)
           × (now.task_count ≡ after.task_count)
@@ -312,7 +320,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
             (pos part.start)
             new_spare
             (λ memory next. (block_is is_real memory block ≡ true) × (next ≡ thread))
-        → (pages_from service (pos part.start) ≡ in_range (pages_for part))
+        → (pages_from processor.paging service (pos part.start)
+            ≡ in_range (pages_for processor.paging part))
           × ((probe : ℕ) → ¬ (service ≡ claims_stack probe))
         → Answers after service (pos part.start)
     answers_with_mapping after service new_spare block part {thread} {world} is_at does same owed

@@ -5,9 +5,8 @@
 
 from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌
 from RattleDenotation.Operations use Request, RequestAnswer
-from RattleFunction.Processor use Encoding
+from RattleFunction.Processor use Encoding, Paging, target_of
 from RattleLanguage.Bytes use Bytes, Range, in_range, range
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Byte, Pointer
 from RattleMachine.Fairness use passed_over
 from RattleMachine.History use Access, History, Location, Message
@@ -102,10 +101,15 @@ MeansAt ledger part bytes actual =
     → ledger.Means (bytes (address - part.start)) (actual address)
 
 -- MIR can do this, and passes over only stores that are still buffered.
-abbrev pub CanPerform :
-    Tags → ThreadId → World → (request : Request) → RequestAnswer request → World → Type 0
-CanPerform tags id world request answer after =
-    (choice : RequestChoice request) × (perform x86_64 id request choice world
+abbrev pub CanPerform : (paging : Paging)
+    → Tags
+    → ThreadId
+    → World
+    → (request : Request) → RequestAnswer request
+    → World
+    → Type 0
+CanPerform paging tags id world request answer after =
+    (choice : RequestChoice request) × (perform (target_of paging) id request choice world
       ≡ done (answer, after))
     × ((i : ℕ) (write : Message)
         → get_elem? (passed_over world request choice) i ≡ some write

@@ -10,11 +10,10 @@ from RattleDenotation.Operations use on_memory, plain
 from RattleDenotation.Platform use Event
 from RattleFunction.Frames use Frame
 from RattleFunction.Operations use at_builtin, resumed
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, target_of
 from RattleInstances.Machine use cleans_up, schedules
 from RattleLanguage.MemoryOp use free_thread_local
 from RattleLanguage.Options use bind
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Pointer, Value
 from RattleMachine.Thread use Thread, at_node
 from RattleMachine.World use World, perform_plain
@@ -133,7 +132,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) (tags
 
     has_freed : {world : World} (later : World) (pointer : Pointer) (size : ℕ)
         → HasCleaned world (freeing pointer size)
-        → perform_plain x86_64 id (free_thread_local pointer size) tt world ≡ done (tt, later)
+        → perform_plain (target_of processor.paging) id (free_thread_local pointer size) tt world
+          ≡ done (tt, later)
         → HasCleaned later (resumed (pure value) [])
     has_freed {world} later pointer size it went =
         let before = record ghost {
@@ -148,9 +148,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) (tags
             spares = assigned it.spares id (some no_spare);
           } in
         let rest =
-          keeps_the_rest id (plain (free_thread_local pointer size)) tt tt world later tt went in
-        let does : Does (source_in given.build) (IsRecent tags) id world (freeing pointer size)
-            (resumed (pure value) []) later =
+          keeps_the_rest processor.paging id (plain (free_thread_local pointer size)) tt tt world
+            later tt went in
+        let does : Does (source_in given.build) (IsRecent tags) processor.paging id world
+            (freeing pointer size) (resumed (pure value) []) later =
           does_perform (plain (free_thread_local pointer size)) (λ _. pure value) [] tt tt later
             went λ _ write never. absurd (none-ne-some write never) in
         let taken =
@@ -181,7 +182,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) (tags
 
     cleans_all :
         HasCleaned ghost.world (at_node (ret value) [])
-        → {world : World} → Cleanups id ghost.world world
+        → {world : World} → Cleanups processor.paging id ghost.world world
         → HasCleaned world (at_node (ret value) [])
     cleans_all first no_cleanups = first
     cleans_all first {world} (then_cleanup earlier block pointer size is_copy went) =
@@ -194,7 +195,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) (tags
         (has_none : ghost.spares id ≡ some no_spare)
         (awake : naps_of id ghost.world.sleepers ≡ no_naps) where
       pub cleaned : {world : World}
-          → Cleanups id ghost.world world
+          → Cleanups processor.paging id ghost.world world
           → HasCleaned world (at_node (ret value) [])
       cleaned = cleans_all (record {
         threads = ghost.threads;
@@ -209,9 +210,9 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) (tags
         awake = awake;
       })
 
-      pub cleans_up_safely : CleansUp id ghost.world
+      pub cleans_up_safely : CleansUp processor.paging id ghost.world
       cleans_up_safely world block pointer size earlier is_copy =
           let there = starts_freeing (cleaned earlier) block pointer size is_copy in
-          request_is_defined (source_in given.build) given.is_x86 there.threads world id
+          request_is_defined (source_in given.build) given.fits_processor there.threads world id
             (is_awake id world there.awake) there.books.is_safe
             (plain (free_thread_local pointer size)) (λ _. pure value) [] there.found tt

@@ -13,7 +13,7 @@ from RattleFunction.Agreement use IsPublic, block_is, is_real
 from RattleFunction.Cache use Cache, Updates, no_updates, then_update
 from RattleFunction.Operations use
     at_builtin, maps, remaps, resumed, routine_result, unmaps, waits, wakes
-from RattleFunction.Processor use Cpu, Processor, Routine
+from RattleFunction.Processor use Cpu, Processor, Routine, page_bytes
 from RattleFunction.Proofs.Blocks use by_equality
 from RattleFunction.Simulation use IsCall, IsReturn, State, Synchronizes, after_step, synchronizes
 from RattleIntegers.Integer use negsuc, pos
@@ -219,7 +219,7 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
           λ _ _ inside _. unmaps_nothing pointer next callers is_at inside.agree
     unmap_plan pointer (suc last) next (is_at, does, goes_on) _ =
         let part = range pointer.address (suc last) in
-        by_equality (pointer.address % 4096) 0
+        by_equality (pointer.address % page_bytes processor.paging) 0
           (λ aligned. elim (does aligned) [
             | inl asks ↦
                 until_request (unmaps part) _ start.cpu m n at_the_call asks
@@ -423,7 +423,8 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                   StartsThread build region (known_in build start) routine arguments start.cpu
                     invocation spare.pages))
                 (λ address inside.
-                  in_whole_pages spare.pages address (grind_qf only (inside, bounds)))
+                  in_whole_pages processor.paging spare.pages address
+                    (grind_qf only (inside, bounds)))
                 stores
                 λ registers.
                   clearing count (from + 8) (cleared (range from 8) spare) is_region (omega bounds)

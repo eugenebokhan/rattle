@@ -5,12 +5,11 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from RattleDenotation.Operations use AtomicOp, atomic, wait
-from RattleFunction.Processor use Setting, atomic
+from RattleFunction.Processor use Paging, Setting, atomic, target_of
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Proofs.Options use index_in_bounds
 from RattleLanguage.Syntax use Ordering
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Pointer
 from RattleMachine.History use
     Access, History, View, after_fence, after_wake, collide, empty_history, learn, record_access,
@@ -469,8 +468,8 @@ mod _ (real : Buffered) (tags : Tags) (ledger : Ledger) (holds : Lands real tags
           (remembered child (ledger.history.views id) ledger.history)
           (λ number it. inr (holds.fenced number it)) λ _ _ it. inl it
 
-    mod _ (world : World) (same_history : world.history ≡ ledger.history) (pointer : Pointer)
-        (block : BlockId) where
+    mod _ (paging : Paging) (world : World) (same_history : world.history ≡ ledger.history)
+        (pointer : Pointer) (block : BlockId) where
       same_world : record world { history = ledger.history } ≡ world
       same_world = ap (λ (history : History). record world { history = history }) (sym same_history)
 
@@ -479,32 +478,42 @@ mod _ (real : Buffered) (tags : Tags) (ledger : Ledger) (holds : Lands real tags
           → pointer.address + 4096 < 2 ^ 47
           → load_bytes world.memory pointer 4 4 ≡ done current
           → ((age : ℕ)
-              → ¬ (perform x86_64 id (wait pointer expected has_timeout) age world ≡ undefined))
-          → MatchesWait real tags ledger id world pointer block expected has_timeout current
+              → ¬ (
+                  perform (target_of paging) id (wait pointer expected has_timeout) age world
+                  ≡ undefined))
+          → MatchesWait paging real tags ledger id world pointer block expected has_timeout current
       lands_waited expected has_timeout current placed is_low is_loaded =
           subst
             (λ (it : World).
               ((age : ℕ)
-                → ¬ (perform x86_64 id (wait pointer expected has_timeout) age it ≡ undefined))
-              → MatchesWait real tags ledger id it pointer block expected has_timeout current)
+                → ¬ (
+                    perform (target_of paging) id (wait pointer expected has_timeout) age it
+                    ≡ undefined))
+              → MatchesWait paging real tags ledger id it pointer block expected has_timeout
+                  current)
             same_world
-            (does_wait holds id let_go world pointer block expected has_timeout current placed
-              is_low is_loaded)
+            (does_wait paging holds id let_go world pointer block expected has_timeout current
+              placed is_low is_loaded)
 
       pub lands_atomically :
           (setting : Setting) (order : Ordering) (o : AtomicOp) (size : ℕ) (is_locked : Bool)
           (current : Bytes)
           → IsPlaced ledger pointer size block
           → load_bytes world.memory pointer size size ≡ done current
-          → ((age : ℕ) → ¬ (perform x86_64 id (atomic order o pointer size) age world ≡ undefined))
-          → MatchesAtomic real tags ledger id world pointer block setting order o size is_locked
-              current
+          → ((age : ℕ)
+              → ¬ (
+                  perform (target_of paging) id (atomic order o pointer size) age world
+                  ≡ undefined))
+          → MatchesAtomic paging real tags ledger id world pointer block setting order o size
+              is_locked current
       lands_atomically setting order o size is_locked current placed is_loaded =
           subst
             (λ (it : World).
-              ((age : ℕ) → ¬ (perform x86_64 id (atomic order o pointer size) age it ≡ undefined))
-              → MatchesAtomic real tags ledger id it pointer block setting order o size is_locked
-                  current)
+              ((age : ℕ)
+                → ¬ (
+                    perform (target_of paging) id (atomic order o pointer size) age it ≡ undefined))
+              → MatchesAtomic paging real tags ledger id it pointer block setting order o size
+                  is_locked current)
             same_world
-            (does_atomic holds id let_go world pointer block size current placed is_loaded setting
-              order o is_locked)
+            (does_atomic holds id let_go world pointer block size current placed is_loaded paging
+              setting order o is_locked)

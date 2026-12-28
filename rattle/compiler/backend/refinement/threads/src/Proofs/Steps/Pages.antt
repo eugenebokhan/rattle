@@ -63,13 +63,16 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
     (it : IsPoised given id (delays id) (slice_of ghost id) registers) where
   abbrev pub granted : Range → Process processor
   granted part = record now {
-    mapped = λ address. in_range (whole_pages part) address || now.mapped address;
-    memory.ram = λ address. cond (in_range (whole_pages part) address) 0 (now.memory.ram address);
+    mapped = λ address. in_range (whole_pages processor.paging part) address || now.mapped address;
+    memory.ram = λ address.
+        cond (in_range (whole_pages processor.paging part) address) 0 (now.memory.ram address);
   }
 
   abbrev AreInUse : Range → Type 0
   AreInUse part =
-      (address : ℕ) → in_range (whole_pages part) address ≡ true → now.leaving address ≡ false
+      (address : ℕ)
+      → in_range (whole_pages processor.paging part) address ≡ true
+      → now.leaving address ≡ false
 
   grant_spares : (part : Range)
       → AreInUse part
@@ -79,7 +82,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
   owes_as_before : (mapped idle : ℕ → Bool) (new_spare : Spare)
       → owed_by (some new_spare) ≡ none
       → StaysAway now.mapped now.leaving mapped idle
-      → Owes mapped idle (assigned ghost.spares id (some new_spare))
+      → Owes processor.paging mapped idle (assigned ghost.spares id (some new_spare))
   owes_as_before mapped idle new_spare owes_none =
       still_owes given id core mapped idle (assigned ghost.spares id (some new_spare))
         (assigned_elsewhere ghost.spares id (some new_spare))
@@ -96,7 +99,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         × (after.stable ≡ now.stable)
         × (now.task_count ≡ after.task_count)
         × (now.trace ≡ after.trace)
-      → Owes after.mapped after.leaving (assigned ghost.spares id (some new_spare))
+      → Owes processor.paging after.mapped after.leaving (assigned ghost.spares id (some new_spare))
       → Excuses given.build.source.config after.ledger ghost.world.trace
       → ((resource : Resource)
           → after.ledger.asked resource
@@ -114,7 +117,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           (in_service it.code)
           it.now.cpu.registers result it.now
       → ((address : ℕ)
-          → pages_from service result address ≡ true
+          → pages_from processor.paging service result address ≡ true
           → HasGot (local_of it.region new_spare it.now) address)
         × ((probe : ℕ) → ¬ (service ≡ claims_stack probe))
       → Answers given id core it after service result
@@ -227,7 +230,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
   follows_grant (for_map size will_advise next callers is_at in_sync _ _ continues) has_asked start
         free in_use =
       let reached =
-        gets_to (source_in given.build) given.is_x86 ghost.threads ghost.world id
+        gets_to (source_in given.build) given.fits_processor ghost.threads ghost.world id
           (is_awake id ghost.world it.awake) core.books.is_safe (it.is_in.thread ∙ ap some is_at)
           refl in
       let inside =
@@ -457,19 +460,21 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
   abbrev pub unmapped : (removes : Bool) → Range → Process processor
   unmapped removes part = record now {
     ledger = charged now.ledger (unmaps part);
-    mapped = without_pages removes part now.mapped;
-    leaving = without_pages removes part now.leaving;
+    mapped = without_pages processor.paging removes part now.mapped;
+    leaving = without_pages processor.paging removes part now.leaving;
   }
 
   others_stay : (removes : Bool) (part : Range) (address : ℕ)
-      → in_range (whole_pages part) address ≡ false
+      → in_range (whole_pages processor.paging part) address ≡ false
       → IsAway now.mapped now.leaving address
       → IsAway (unmapped removes part).mapped (unmapped removes part).leaving address
   others_stay true _ _ outside away = (grind_qf only (outside, away), grind_qf only away)
   others_stay false _ _ _ away = away
 
   mapped_spares : (removes : Bool) (part : Range)
-      → ((address : ℕ) → in_range (whole_pages part) address ≡ true → now.mapped address ≡ true)
+      → ((address : ℕ)
+          → in_range (whole_pages processor.paging part) address ≡ true
+          → now.mapped address ≡ true)
       → StaysAway now.mapped now.leaving
           (unmapped removes part).mapped
           (unmapped removes part).leaving
@@ -477,8 +482,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       others_stay removes part address (grind_qf only (away, are_mapped address)) away
 
   still_mapped : (removes : Bool) (part : Range)
-      → ((address : ℕ) → in_range (whole_pages part) address ≡ true → now.mapped address ≡ false)
-      → now.mapped ≡ without_pages removes part now.mapped
+      → ((address : ℕ)
+          → in_range (whole_pages processor.paging part) address ≡ true
+          → now.mapped address ≡ false)
+      → now.mapped ≡ without_pages processor.paging removes part now.mapped
   still_mapped true _ are_gone = fun_ext λ address. grind_qf only (are_gone address)
   still_mapped false _ _ = refl
 
@@ -585,8 +592,9 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
 
   abbrev pub set_aside : Range → Process processor
   set_aside part = record now {
-    mapped = without_pages true part now.mapped;
-    leaving = λ address. in_range (whole_pages part) address || now.leaving address;
+    mapped = without_pages processor.paging true part now.mapped;
+    leaving =
+        λ address. in_range (whole_pages processor.paging part) address || now.leaving address;
   }
 
   -- MIR unmaps the pages here.
@@ -601,7 +609,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       let part = range pointer.address size in
       let after = set_aside part in
       let reached =
-        gets_to (source_in given.build) given.is_x86 ghost.threads ghost.world id
+        gets_to (source_in given.build) given.fits_processor ghost.threads ghost.world id
           (is_awake id ghost.world it.awake) core.books.is_safe (it.is_in.thread ∙ ap some is_at)
           refl in
       let laws = (sync_of given id inside in_sync).on_unmap pointer size (

@@ -3,7 +3,7 @@
 
 -- Synchronizing: a thread lets go of what it has touched, and later takes a new picture.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌
 from RattleFunction.Agreement use Agree, Encodes, has_byte, is_real, is_visible
 from RattleFunction.Cache use Purpose, Updates, no_updates, then_update
 from RattleFunction.Processor use Processor, Setting
@@ -15,6 +15,7 @@ from RattleMachine.History use Access
 from RattleMemory.Memory use Block, Memory, ThreadId, holds_static, new_block, pages
 from RattleThreads.Buffers use assigned
 from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Kernel use IsPageMultiple
 from RattleThreads.Proofs.Landing.Laws use lands_reshaped
 from RattleThreads.Proofs.Landing.Ledger use Misses
 from RattleThreads.Proofs.Protocol use Reserve
@@ -472,7 +473,7 @@ mod _ {processor : Processor} (build : Build processor) where
     pub contents : ℕ → Byte
     pub is_new : block_at g.memory block ≡ new_block pages part contents
     pub is_low : 0 < part.start × part.start < 2 ^ 63
-    pub is_aligned : part.start % 4096 ≡ 0
+    pub is_aligned : IsPageMultiple processor.paging part.start
     pub holds : g.held id ≡ [ whole_write block part ]
 
   mod _ {g : Global processor} {locals : ThreadId → Option (Local processor)} {id : ThreadId}

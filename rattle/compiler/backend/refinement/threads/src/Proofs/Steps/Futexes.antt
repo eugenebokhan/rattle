@@ -10,12 +10,11 @@ from RattleDenotation.Operations use Request, wait, wake
 from RattleDenotation.Sha256 use next
 from RattleFunction.Agreement use is_private
 from RattleFunction.Operations use resumed
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Paging, Processor, target_of
 from RattleFunction.Proofs.Blocks use by_equality, by_test
 from RattleIntegers.Integer use pos, ℤ
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use any, is_some, without
-from RattleLanguage.Target use x86_64
 from RattleMachine.History use after_wake
 from RattleMachine.World use Sleeper, World, left_asleep, perform
 from RattleMemory.Memory use ThreadId
@@ -109,15 +108,16 @@ mod _ (address : ℕ) where
       left_by count pick (waiting_here sleepers)
       ++ without (λ (it : Sleeper). eqb it.address address) sleepers
 
-  performs_wake : (id : ThreadId) (count : Option ℕ) (pick : ℕ → ℕ) (world : World)
-      → perform x86_64 id (wake address count) pick world
+  performs_wake :
+      (paging : Paging) (id : ThreadId) (count : Option ℕ) (pick : ℕ → ℕ) (world : World)
+      → perform (target_of paging) id (wake address count) pick world
         ≡ done (tt,
             record world {
               history = after_wake id address world.history;
               sleepers = still_waiting count pick world.sleepers;
             })
-  performs_wake _ (some _) _ _ = refl
-  performs_wake _ none _ _ = refl
+  performs_wake _ _ (some _) _ _ = refl
+  performs_wake _ _ none _ _ = refl
 
   naps_here : (id : ThreadId) (test : Sleeper → Bool) (sleepers : List Sleeper)
       → naps_of id (waiting_here sleepers) test
@@ -517,7 +517,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           sleepers = still_waiting address count picked.0 ghost.world.sleepers;
         } in
         let does = performing given id core (wake address count) tt next callers tt world (picked.0,
-          performs_wake address id count picked.0 ghost.world,
+          performs_wake address processor.paging id count picked.0 ghost.world,
           λ _ write never. absurd (none-ne-some write never)) in
         let once = (sync_of given id inside in_sync).on_wake address drained in
         let shared =

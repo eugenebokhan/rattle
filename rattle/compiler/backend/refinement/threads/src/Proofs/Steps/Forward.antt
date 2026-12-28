@@ -339,7 +339,8 @@ mod _ {processor : Processor} (given : Premises processor) where
                 subst (λ count. given.Shared (record whole { count = count })) (sym it.has_count)
                   it.shared;
             owes =
-                let owes_none : (id : ThreadId) (address : ℕ) → ¬ (IsOwed ghost.spares id address) =
+                let owes_none : (id : ThreadId) (address : ℕ)
+                    → ¬ (IsOwed processor.paging ghost.spares id address) =
                   λ id _ owed.
                     elim (eqb id 0)
                         as (λ test. ¬ (owed_by (cond test (some no_spare) none) ≡ some owed.0)) [

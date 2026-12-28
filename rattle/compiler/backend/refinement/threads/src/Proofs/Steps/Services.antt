@@ -146,7 +146,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         moved = removed.moved;
         leads = removed.leads;
         core =
-            restrict_stable given removed.core (in_range (whole_pages part))
+            restrict_stable given removed.core (in_range (whole_pages processor.paging part))
               λ address gone. ap (λ is_gone. not is_gone && now.mapped address) gone;
         gets_on = removed.gets_on;
       })
@@ -156,8 +156,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         (follows_unmap given id core (poise given id core it) it.serves false result drained)
   by_service (moves_pages {part} {size} start aligned low high unused) is_task _ =
       let it = has_entered given id core is_task tt in
-      let old = whole_pages part in
-      let new = whole_pages (range start size) in
+      let old = whole_pages processor.paging part in
+      let new = whole_pages processor.paging (range start size) in
       let remapped =
         follows_remap given id core (poise given id core it) it.serves start
           (aligned, low, high, λ address inside. grind_qf only (unused address inside))
@@ -185,7 +185,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         moved = removed.moved;
         leads = removed.leads;
         core =
-            restrict_stable given removed.core (in_range (whole_pages part))
+            restrict_stable given removed.core (in_range (whole_pages processor.paging part))
               λ address gone. ap (λ is_gone. not is_gone && now.mapped address) gone;
         gets_on = removed.gets_on;
       })
@@ -345,7 +345,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           trace = ghost.world.trace ++ [ requested id call.request ];
         } in
         (stopped, world.trace, usage_after given.build.source.config (some (id, thread)) ghost.used,
-          requests (source_in given.build) given.is_x86 ghost.threads ghost.world id
+          requests (source_in given.build) given.fits_processor ghost.threads ghost.world id
             (is_awake id ghost.world it.awake) (IsRecent tags) ghost.used name operands next callers
             (λ _. 0) call world (it.is_in.thread ∙ ap some is_at) (starts ghost.world) true stops,
           shows_trace it.awake (has_exited ghost.world.trace id call.request has_code),

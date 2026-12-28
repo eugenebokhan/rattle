@@ -457,17 +457,18 @@ mod _ {processor : Processor} (build : Build processor) where
                   ∷ whole.world.sleepers)
           × OnceRenewed build (Shared build) (record whole { world = world }) id own λ _. Unit
     shared_on_wait pointer expected has_timeout is_shared defined =
-        let (block, aims) =
-          load_aims g.memory pointer 4 refl
-            λ never. defined 0 (wait_loads id pointer expected has_timeout whole.world never) in
+        let (block, aims) = load_aims g.memory pointer 4 refl λ never.
+          defined 0
+            (wait_loads processor.paging id pointer expected has_timeout whole.world never) in
         let real = aimed_is_real is_shared aims in
         let first =
           byte_is_mapped away.core.space block pointer.address
             (aimed_has aims real pointer.address (grind_qf only tt)) in
         let (world, performs, same_memory, appends, holds, clear, sleeps) =
-          lands_waited g.real g.tags (ledger_of build g) away.core.landing id has_let_go whole.world
-            refl pointer block expected has_timeout _ (is_placed aims real)
-            (mapped_bounds away.core.space pointer.address first.0).1 (load_aimed aims) defined in
+          lands_waited g.real g.tags (ledger_of build g) away.core.landing id has_let_go
+            processor.paging whole.world refl pointer block expected has_timeout _
+            (is_placed aims real) (mapped_bounds away.core.space pointer.address first.0).1
+            (load_aimed aims) defined in
         (world, performs,
           (word_is_read_alone aims real false clear, λ _ never. absurd (false≢true never)),
           sleeps (word_is_encoded aims real false clear) λ _ _ _ means. means.0,

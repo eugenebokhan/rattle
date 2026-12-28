@@ -7,7 +7,8 @@ from Prim.Native.Nat use ℕ, ◌+◌
 from RattleArm64.Step use MayRun, Registers, Step, fetch_word
 from RattleDenotation.Program use Program
 from RattleFunction.Cache use Cache
-from RattleFunction.Processor use Cpu, Encoding, Image, Processor, Rights, Routine, Setting
+from RattleFunction.Processor use
+    Cpu, Encoding, Image, Processor, Rights, Routine, Setting, pages_16k
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Value use Value
 from std.Bool use Bool, cond
@@ -35,6 +36,7 @@ abbrev pub arm64 : Abi → Processor
 arm64 abi = record {
   Registers = Registers;
   program_counter = λ r. r.pc;
+  paging = pages_16k;
   MayRun = MayRun;
   Step = Step;
   Passes = abi.Passes;

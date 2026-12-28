@@ -48,11 +48,11 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
       → (new : Range)
       → Veils
           (spoiled_by now)
-          (moved_memory (whole_pages part) new now.memory)
-          (moved_memory (whole_pages part) new has.clean)
+          (moved_memory (whole_pages processor.paging part) new now.memory)
+          (moved_memory (whole_pages processor.paging part) new has.clean)
   moves_no_junk id {part} is_at new =
       let it = has_entered given id has.core (tidy_at given.build.host veiled_of id _ is_at) tt in
-      veils_move (spoiled_by now) (whole_pages part) new
+      veils_move (spoiled_by now) (whole_pages processor.paging part) new
         (λ address inside.
           write_is_unspoiled given.build.host veiled_of id _ is_at address refl
             (remaps_alone given has.core id it.is_in it.awake it.serves address inside))

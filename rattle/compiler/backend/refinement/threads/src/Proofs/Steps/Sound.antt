@@ -318,7 +318,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
   got_new _ address (in_kernel _ _ (answered _)) (living it) new =
       (_, it.is_in.own, it.has_got address new)
   got_new _ address (in_kernel _ service (answered result)) (leaving _ _ _ _ it) new =
-      absurd ((gives_no_pages service result it.0).0 address new)
+      absurd ((gives_no_pages processor.paging service result it.0).0 address new)
   got_new _ _ (in_kernel _ _ (answered _)) (unborn _ _ _ _ never _) _ = absurd (cc only never)
   got_new _ _ _ _ never = absurd (false≢true never)
 
@@ -535,7 +535,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
 
     may_discard : {part : Range}
         → Serves given.build id region sequel spare state (discards part)
-        → (address : ℕ) → in_range (whole_pages part) address ≡ true
+        → (address : ℕ) → in_range (whole_pages processor.paging part) address ≡ true
         → now.mapped address ≡ true
     may_discard (for_discard pointer size next callers is_at in_sync _ _) =
         let inside = inside_of given id core is_in in
@@ -545,7 +545,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
 
     pub remaps_alone : {part : Range} {size : ℕ}
         → Serves given.build id region sequel spare state (remaps part size)
-        → (address : ℕ) → in_range (whole_pages part) address ≡ true
+        → (address : ℕ) → in_range (whole_pages processor.paging part) address ≡ true
         → MayWrite given.build.host now id address
     remaps_alone (for_remap pointer size new_size next callers is_at in_sync _ grows _ _ _) address
           is_old =

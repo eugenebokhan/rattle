@@ -6,11 +6,11 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use AtomicOp, atomic, wait
 from RattleFunction.Operations use atomic_access
-from RattleFunction.Processor use Setting, atomic
+from RattleFunction.Processor use Paging, Setting, atomic, target_of
 from RattleLanguage.Bytes use Bytes, range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use Ordering
-from RattleLanguage.Target use little_endian, x86_64
+from RattleLanguage.Target use little_endian
 from RattleLanguage.Value use BlockId, Pointer, Provenance, byte, uninit
 from RattleMachine.History use Access, Location, Message, View, conflict
 from RattleMachine.World use World, atomic_answer, perform, written
@@ -93,15 +93,15 @@ pub record Lands (real : Buffered) (tags : Tags) (ledger : Ledger) : Type 0 wher
       → ghost.landed number ≡ true
   pub coherent : IsCoherent (scene_of real.ram ghost ledger)
 
-mod _ (real : Buffered) (tags : Tags) (ledger : Ledger) (id : ThreadId) (world : World)
-    (pointer : Pointer) (block : BlockId) where
+mod _ (paging : Paging) (real : Buffered) (tags : Tags) (ledger : Ledger) (id : ThreadId)
+    (world : World) (pointer : Pointer) (block : BlockId) where
   -- MIR's wait sleeps if the kernel's does. The agreement of `current` is asked for only once it is
   -- known that nobody holds a write.
   abbrev pub MatchesWait : (expected : ℕ) (has_timeout : Bool) (current : Bytes) → Type 0
   MatchesWait expected has_timeout current =
       let part = range pointer.address 4 in
       let new = atomic_at (location_at block part) false in
-      (after : World) × CanPerform tags id world (wait pointer expected has_timeout) tt after
+      (after : World) × CanPerform paging tags id world (wait pointer expected has_timeout) tt after
       × (after.memory ≡ world.memory)
       × Appends id new world.history after.history
       × Lands real tags (record ledger { history = after.history })
@@ -125,7 +125,8 @@ mod _ (real : Buffered) (tags : Tags) (ledger : Ledger) (id : ThreadId) (world :
   MatchesAtomic setting order o size is_locked current =
       let part = range pointer.address size in
       (old : Bytes) × ((i : ℕ) → size ≤ i → old i ≡ uninit)
-      × ((age : ℕ) × (after : World) × (perform x86_64 id (atomic order o pointer size) age world
+      × ((age : ℕ) × (after : World) × (perform (target_of paging) id (atomic order o pointer size)
+              age world
             ≡ done (atomic_answer o old, after)))
       × let wrote = written little_endian o size old in
         let new = atomic_at (location_at block part) (is_some wrote) in
@@ -141,7 +142,7 @@ mod _ (real : Buffered) (tags : Tags) (ledger : Ledger) (id : ThreadId) (world :
                   → ((bytes : Bytes)
                       → wrote ≡ some bytes
                       → MeansAt ledger part bytes (patched (written_by action) ledger.flat))
-                  → (after : World) × CanPerform tags id world (atomic order o pointer size)
+                  → (after : World) × CanPerform paging tags id world (atomic order o pointer size)
                       (atomic_answer o old) after
                     × Appends id new world.history after.history
                     × (((after.memory ≡ world.memory)

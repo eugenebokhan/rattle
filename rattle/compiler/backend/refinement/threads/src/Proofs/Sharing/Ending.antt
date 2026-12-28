@@ -68,7 +68,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
   record Cleaned (bound : ℕ) : Type 0 where
     world : World
     ghost : Ghost
-    cleanups : Cleanups id whole.world world
+    cleanups : Cleanups processor.paging id whole.world world
     core : Core build (global_of (record whole { world = world }) ghost)
     others : Others build (global_of (record whole { world = world }) ghost) whole.locals id
     has_region : ghost.chart.regions id ≡ some own.region
@@ -76,7 +76,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
         → uses_region build id own.region (block_at world.memory block) ≡ true
         → (is_thread_local (block_at world.memory block).kind ≡ true) × block < bound
 
-  mod _ (drained : whole.real.buffers id ≡ []) (defined : CleansUp id whole.world) where
+  mod _ (drained : whole.real.buffers id ≡ [])
+      (defined : CleansUp processor.paging id whole.world) where
     free_local : (block : BlockId) (now : Cleaned (suc block))
         → uses_region build id own.region (block_at now.world.memory block) ≡ true
         → Cleaned block
@@ -95,7 +96,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                 absurd (false≢true (sym (ap (uses_region build id own.region) unknown) ∙ uses))
           ] in
         let outcome =
-          plain_outcome id (free_thread_local pointer size) tt now.world
+          plain_outcome processor.paging id (free_thread_local pointer size) tt now.world
             (defined now.world block pointer size now.cleanups is_cleanup)
             (freeing_is_possible before.memory pointer size is_thread_local) in
         let freeing =
@@ -225,12 +226,13 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
       → own.spare ≡ none
       → whole.real.buffers id ≡ []
       → ((block : BlockId) → own_part (setting_of build own.region) own.memory block ≡ none)
-      → CleansUp id whole.world
-      → (world : World) × Cleanups id whole.world world
+      → CleansUp processor.paging id whole.world
+      → (world : World) × Cleanups processor.paging id whole.world world
         × Shared build (record whole {
           world = world;
           locals = assigned whole.locals id none;
-          mapped = without_pages removes (pages_under build own.region) whole.mapped;
+          mapped =
+              without_pages processor.paging removes (pages_under build own.region) whole.mapped;
         })
   on_end removes is_spawned _ drained owns_nothing defined =
       let clean = cleaned drained defined owns_nothing in
@@ -265,13 +267,13 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
       → ¬ (id ≡ 0)
       → own.spare ≡ none
       → ((block : BlockId) → own_part (setting_of build own.region) own.memory block ≡ none)
-      → CleansUp id whole.world
+      → CleansUp processor.paging id whole.world
       → pages_under build own.region ≡ kept_at build own.region.stack.start
       → Permits (atomic (updates (slot_at build index))) action
       → CanAct whole.real id action
       → found_in build whole id index ≡ 0
       → left_in build whole id index action ≡ own.region.stack.start
-      → (world : World) × Cleanups id whole.world world
+      → (world : World) × Cleanups processor.paging id whole.world world
         × Shared build (record whole {
           world = world;
           locals = assigned whole.locals id none;
@@ -284,11 +286,11 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
       let old = before clean in
       let space = clean.core.space in
       let part = pages_under build own.region in
-      let area = in_range (whole_pages part) in
+      let area = in_range (whole_pages processor.paging part) in
       let spares = assigned old.chart.spares id (some (used part)) in
       let facts = space.regions.has_region id own.region clean.has_region in
       let packed = facts.0.1 is_spawned in
-      let are_pages : ArePages build part = omega only (facts.0.0.has_stack, facts.0.0.has_room,
+      let are_pages : ArePages build part = grind only (facts.0.0.has_stack, facts.0.0.has_room,
         facts.0.0.has_locals, packed, space.laid_out.has_locals) in
       let was_owned =
         λ (address : ℕ). pages_owner space id own.region address is_spawned clean.has_region in
@@ -323,7 +325,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                   | inl (same, is_new) ↦
                       let is_it = some-injective (used part) found (sym is_new ∙ has_it) in
                       inr (subst (λ (it : Reserve). ArePages build it.pages) is_it are_pages,
-                        ap spare_of (sym same), λ i. in_range (whole_pages (is_it i).pages))
+                        ap spare_of (sym same),
+                        λ i. in_range (whole_pages processor.paging (is_it i).pages))
                 ];
             keeps_region = keeps_region clean drained;
             spare_is_drained = λ _ _ _ never. absurd (grind_qf only never);

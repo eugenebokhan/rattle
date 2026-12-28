@@ -117,6 +117,7 @@ A wait on a private 32-bit word returns at once if the word differs, fails, or s
 
 ## Open obligations
 
+- `RattleThreads`, the proof that every run of a threaded program follows its MIR, now covers 16 KiB pages as well as the 4 KiB ones of x86-64. Nothing yet connects it to the Darwin process model.
 - The main-thread proof still needs named system calls, atomics and thread-local lookups. `bounded_execution`, which gives a complete run, still requires a program without atomics, thread-local lookups or runtime calls, including the six proved ones. A full process proof must also cover every run that the model allows, preserve the execution invariant across other threads’ steps and show fair progress. Statements outside `supports_body` have no proof.
 - The executable checker recognizes the linker's command order. It does not authenticate signatures or model the OS loader in full. The process model treats `__LINKEDIT` as loader metadata. The object-file model still takes its section and export records as inputs.
 - The model cannot yet describe vectored I/O, `kevent`, or buffers whose sizes must be read through pointers. Those requests cannot step. Descriptor lifetimes, signal handling and child-thread startup still need a model.

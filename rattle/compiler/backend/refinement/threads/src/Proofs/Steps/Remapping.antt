@@ -33,9 +33,12 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
   abbrev pub remapped : (old new : Range) → Process processor
   remapped old new = record now {
     ledger = charged now.ledger (remaps old new.size);
-    mapped =
-        λ address. in_range (whole_pages new) address || without_pages true old now.mapped address;
-    memory = moved_memory (whole_pages old) (whole_pages new) now.memory;
+    mapped = λ address.
+        in_range (whole_pages processor.paging new) address
+        || without_pages processor.paging true old now.mapped address;
+    memory =
+        moved_memory (whole_pages processor.paging old) (whole_pages processor.paging new)
+          now.memory;
   }
 
   pub follows_remap : {part : Range} {size : ℕ}
@@ -43,11 +46,11 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       → (start : ℕ)
       → AreFreePages given.build
           (record (whole_of (scene_of now tags) ghost) {
-            mapped = without_pages true part now.mapped;
+            mapped = without_pages processor.paging true part now.mapped;
           })
           (range start size)
       → ((address : ℕ)
-          → in_range (whole_pages (range start size)) address ≡ true
+          → in_range (whole_pages processor.paging (range start size)) address ≡ true
           → now.leaving address ≡ false)
       → Answers given id core it (remapped part (range start size)) (remaps part size) (pos start)
   follows_remap
@@ -73,7 +76,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           paid = elim [ mapped_bytes ↦ omega | unmappings ↦ omega | _ ↦ omega ];
         }))
         made.3 (continues start made.0 free.0 free.1 (omega free.2))
-        (ap (λ it. in_range (whole_pages (range start it))) (omega only grows),
+        (ap (λ it. in_range (whole_pages processor.paging (range start it))) (omega only grows),
           λ _ never. cc only never)
 
   pub follows_no_remap : {part : Range} {size : ℕ}

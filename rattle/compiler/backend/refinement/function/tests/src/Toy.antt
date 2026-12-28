@@ -6,8 +6,8 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleFunction.Cache use Cache
 from RattleFunction.Processor use
-    Access, Cpu, Encoding, Image, Processor, Rights, Setting, atomic, function, plain, reads,
-    updates, writes
+    Access, Cpu, Encoding, Image, Processor, Rights, Setting, atomic, function, pages_4k, plain,
+    reads, updates, writes
 from RattleIeee.Bits use nan_bits
 from RattleIeee.Float use binary64
 from RattleIntegers.Integer use negsuc, pos, ℤ
@@ -204,6 +204,7 @@ abbrev pub toy : (code : List Instruction) → Processor
 toy code = record {
   Registers = Registers;
   program_counter = λ registers. registers.now.pc;
+  paging = pages_4k;
   MayRun = λ _ rights cpu. Permits rights (access_of (fetch code cpu) cpu);
   Step = λ _ _ before after. execute code before ≡ after;
   Passes = λ setting _ encoding _ _ arguments cpu.

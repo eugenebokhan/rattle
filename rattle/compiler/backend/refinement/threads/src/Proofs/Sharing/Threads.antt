@@ -7,12 +7,11 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use find_thread_local
 from RattleFunction.Agreement use
     Agree, IsPublic, block_is, has_byte, is_own, is_real, lies_on, own_part
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, target_of
 from RattleFunction.Proofs.Blocks use any_at, by_test
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use any
 from RattleLanguage.Syntax use StaticId
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use BlockId, Pointer, byte, no_provenance
 from RattleMachine.History use learn
 from RattleMachine.World use World
@@ -133,7 +132,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
             λ memory. IsPublic ((cache_of build).Describes whole.tables) memory pointer.provenance
 
     finds_in : (block : BlockId) (after : Memory)
-        → own_copy x86_64 id item size align place g.memory ≡ done (pointer_into block place, after)
+        → own_copy (target_of processor.paging) id item size align place g.memory
+          ≡ done (pointer_into block place, after)
         → is_real (block_at after block) ≡ true
         → Away build (record g { memory = after }) whole.locals id own.region own.spare
         → Becomes (setting_of build own.region) own.memory own.bytes after g.flat
@@ -293,7 +293,9 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
     spawned = record shown {
       count = suc g.count;
       chart = record {
-        owner = handed_to (region_of g.count) (in_range (whole_pages part)) g.chart.owner;
+        owner =
+            handed_to (region_of g.count) (in_range (whole_pages processor.paging part))
+              g.chart.owner;
         regions = assigned g.chart.regions g.count (some (region_in build part));
         spares = assigned (assigned g.chart.spares id none) g.count none;
         kept = g.chart.kept;
@@ -340,7 +342,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
     spare_region :
         ArePages build part
         × ((address : ℕ)
-            → in_range (whole_pages part) address ≡ true
+            → in_range (whole_pages processor.paging part) address ≡ true
             → g.chart.owner address ≡ spare_of id)
     spare_region = away.core.space.regions.has_spare id spare (away.settled.has_spare ∙ is_spare)
 
@@ -350,8 +352,9 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
     spawned_core : Core build spawned
     spawned_core =
-        core_handed_over build shown shown_core (in_range (whole_pages part)) (spare_of id)
-          (region_of g.count) spawned.chart.regions spawned.chart.spares g.mapped (suc g.count)
+        core_handed_over build shown shown_core (in_range (whole_pages processor.paging part))
+          (spare_of id) (region_of g.count) spawned.chart.regions spawned.chart.spares g.mapped
+          (suc g.count)
           (record {
             was_owned = spare_region.1;
             not_fixed = (λ never. grind_qf only never, λ never. grind_qf only never);

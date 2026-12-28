@@ -16,7 +16,7 @@ from RattleFunction.Operations use
     Finds, IsAtomic, IsLocal, IsRoutine, at_builtin, calls_system, calls_system_with_six,
     finds_exposed, finds_thread_local, is_atomic, is_fence, maps, perform_local, remaps, resumed,
     spawns, touched_after, unmaps, waits, wakes
-from RattleFunction.Processor use Access as MachineAccess, Routine, Setting
+from RattleFunction.Processor use Access as MachineAccess, Routine, Setting, pages_4k
 from RattleLanguage.MemoryOp use
     MemoryAnswer, MemoryOp, allocate_stack, expose, find_exposed, find_static, free_stack,
     free_thread_local, load, map_pages, store, unmap_pages
@@ -93,7 +93,7 @@ mod _ (source : DarwinSource) (safe : IsSafe source) (first : State) (start : St
       let defined = λ (bad : perform_plain x86_64 tid o choice w ≡ undefined). no_fault (
         schedules threads w tid _ found awake
           (violates (plain o) next callers choice (matches ∙ bad))) in
-      let out = plain_outcome tid o choice w defined λ fail. possible (same ∙ fail) in
+      let out = plain_outcome pages_4k tid o choice w defined λ fail. possible (same ∙ fail) in
       let later = record w { memory = out.memory; history = out.history } in
       let moved : perform_plain source.program.declarations.target tid o choice w
           ≡ done (out.answer, later) =

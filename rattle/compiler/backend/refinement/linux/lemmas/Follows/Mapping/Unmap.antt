@@ -23,6 +23,7 @@ from Rattle.linux.specs.Lemmas.Follows.Signals.Return use wp_unless_ending
 from Rattle.linux.specs.Lemmas.Follows.Space use Growth, is_read_only, layout_of, layout_with
 from Rattle.linux.specs.Lemmas.Services use by_its_number, register
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleFunction.Processor use pages_4k
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
@@ -103,7 +104,7 @@ mod _ (start size : U64) (is_aligned : toNat start % 4096 ≡ 0) (is_positive : 
   InBounds = 0 < part.first × part.first + part.count < 2 ^ 35
 
   pub is_part : (address : ℕ)
-      → in_range (whole_pages region) address ≡ PageRange.contains part (address / 4096)
+      → in_range (whole_pages pages_4k region) address ≡ PageRange.contains part (address / 4096)
   unfolding PageRange.of
   is_part address = page_span part (toNat start) (toNat size) address omega refl
 
@@ -155,14 +156,14 @@ mod _ (start size : U64) (is_aligned : toNat start % 4096 ≡ 0) (is_positive : 
     mod _ (is_drained : Bool) {now : Scene setup}
         (sees : Sees slot (at_phase entered is_drained).local now) where
       is_in_reach : (address : ℕ)
-          → in_range (whole_pages region) address ≡ true
+          → in_range (whole_pages pages_4k region) address ≡ true
           → now.process.mapped address || now.process.leaving address ≡ true
       is_in_reach address inside = (sees.sound id).unmapping address (
           ap (λ (task : Task (processor_of setup)). is_unmapping task address) (own_task sees refl)
           ∙ inside)
 
       is_own : (address : ℕ)
-          → in_range (whole_pages region) address ≡ true
+          → in_range (whole_pages pages_4k region) address ≡ true
           → IsOwn setup.loading (layout_of now.kernel) now.reserved address
       is_own address inside =
           in_reach_is_own sees.scene.layout sees.scene.leaving address (is_in_reach address inside)
@@ -299,11 +300,14 @@ mod _ (start size : U64) (is_aligned : toNat start % 4096 ≡ 0) (is_positive : 
                 tasks = assigned now.process.tasks id task;
                 ledger = charged now.process.ledger (unmaps region);
                 mapped = λ address.
-                    not (in_range (whole_pages region) address) && now.process.mapped address;
+                    not (in_range (whole_pages pages_4k region) address)
+                    && now.process.mapped address;
                 leaving = λ address.
-                    not (in_range (whole_pages region) address) && now.process.leaving address;
+                    not (in_range (whole_pages pages_4k region) address)
+                    && now.process.leaving address;
                 stable = λ other address.
-                    not (in_range (whole_pages region) address) && now.process.stable other address;
+                    not (in_range (whole_pages pages_4k region) address)
+                    && now.process.stable other address;
               })
               task none
               (then_steps id sees.scene.is_running
@@ -314,7 +318,7 @@ mod _ (start size : U64) (is_aligned : toNat start % 4096 ≡ 0) (is_positive : 
               (opens_no_part setup.loading (unmap_rewrites now.kernel.vdsoMap part mm)
                 λ kind _. absent_grants_nothing kind)
               (λ _ _ never. absurd (false≢true never)) (unfold page_updates in refl)
-              (drops_pages (in_range (whole_pages region)) is_part (is_own true sees)) tt
+              (drops_pages (in_range (whole_pages pages_4k region)) is_part (is_own true sees)) tt
               (accounts_allocation sees.scene.ledger _ (wanted, some part) refl refl
                 (omega, omega, omega, omega, omega)),
             gives slot id registers (unmaps region) true (0 # 64) _ is_zero refl)

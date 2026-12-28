@@ -349,7 +349,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
               let result = executes.1 cpu went in
               let (world, does, once) = finishes last tags permits can_act retags result.0 in
               let kept =
-                keeps_the_rest id request no_reply does.0 ghost.world world answer does.1 in
+                keeps_the_rest processor.paging id request no_reply does.0 ghost.world world answer
+                  does.1 in
               let middle =
                 after_instruction processor (setting_of given.build region)
                   (after_step processor (setting_of given.build region) before thread memory) cpu in

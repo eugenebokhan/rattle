@@ -11,6 +11,7 @@ use RattleInstances.Program as Declaring
 from RattleInstances.Program use Instances, with_instances
 from RattleLanguage.Bytes use Range, in_range
 from RattleLanguage.Syntax use StaticId
+from RattleLanguage.Target use Target, little_endian_64
 from RattleLanguage.Types use Concrete
 from RattleLanguage.Value use Byte, Callee, Value
 from std.Bool use Bool, ◌||◌
@@ -66,10 +67,22 @@ pub data Rights : Type 0 where
 abbrev pub Encoding : Type 1
 Encoding = Byte → ℕ → Type 0
 
--- A processor with its ABI.
+-- The page sizes that the proofs about threads cover.
+pub data Paging : Type 0 where
+  pages_4k pages_16k : Paging
+
+abbrev pub page_bytes : Paging → ℕ
+page_bytes pages_4k = 4096
+page_bytes pages_16k = 16384
+
+abbrev pub target_of : Paging → Target
+target_of paging = little_endian_64 (page_bytes paging)
+
+-- A processor with its ABI, and the pages that its kernel gives.
 pub record Processor : Type 1 where
   pub Registers : Type 0
   pub program_counter : Registers → ℕ
+  pub paging : Paging
   -- The next instruction is in the image, and can't trap or exceed these rights.
   pub MayRun : Image → Rights → Cpu Registers → Type 0
   -- One way that it can go, with no other thread running.

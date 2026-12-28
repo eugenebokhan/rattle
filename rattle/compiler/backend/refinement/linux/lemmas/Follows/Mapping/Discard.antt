@@ -25,6 +25,7 @@ from Rattle.linux.specs.Lemmas.Follows.Space use
     IsLayout, IsPlainPage, growth_of, layout_of, layout_with
 from Rattle.linux.specs.Lemmas.Services use by_its_number, register, which_advice
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleFunction.Processor use pages_4k
 from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use i64
@@ -108,7 +109,7 @@ mod _ (start size : U64) (is_aligned : toNat start % 4096 ≡ 0) (is_positive : 
   pages = part start size is_aligned is_positive
 
   abbrev within : (address : ℕ) → Bool
-  within = in_range (whole_pages (region start size is_aligned is_positive))
+  within = in_range (whole_pages pages_4k (region start size is_aligned is_positive))
 
   abbrev at_phase : Phase → (is_drained : Bool) → Stay setup
   at_phase phase is_drained =

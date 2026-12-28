@@ -471,7 +471,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
             foresees (stands_if_equal given _ _ refl)
       kernel_keeps_core (grants_pages {size} start aligned low high free) is_at =
           inl λ new foresees.
-            let fresh = in_range (whole_pages (range start size)) in
+            let fresh = in_range (whole_pages processor.paging (range start size)) in
             kernel_step_too is_at
               (record now {
                 mapped = λ address. fresh address || now.mapped address;
@@ -511,7 +511,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
             (answered (pos 0)) (has_set_up (veiled_drained has.veils id drained)) (tt, refl, refl)
             refl has.veils nobody_else new foresees (stands_if_equal given _ _ refl)
       kernel_keeps_core (removes_pages {part} result drained) is_at =
-          let left = λ (address : ℕ). not (in_range (whole_pages part) address) in
+          let left = λ (address : ℕ). not (in_range (whole_pages processor.paging part) address) in
           inl (
             answers is_at result
               (record now {
@@ -527,10 +527,10 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
             tidy_now.tasks has.clean (keeps_pages result (veiled_drained has.veils id drained))
             (tt, refl) has.veils nobody_else)
       kernel_keeps_core {after} (moves_pages {part} {size} start aligned low high free) is_at =
-          let new = whole_pages (range start size) in
+          let new = whole_pages processor.paging (range start size) in
           inl (
             answers is_at (pos start) after tidy_now.tasks
-              (moved_memory (whole_pages part) new has.clean)
+              (moved_memory (whole_pages processor.paging part) new has.clean)
               (moves_pages start aligned low high free) (tt, refl)
               (moves_no_junk given has id is_at new) nobody_else)
       kernel_keeps_core {after} (refuses_move error) is_at = inl (

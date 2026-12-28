@@ -87,7 +87,7 @@ mod _ {processor : Processor} {build : Build processor} {given : Given build} {i
   pub by_clearing : (part : Reserve) (word : Range) (Then : Condition build)
       → ((address : ℕ)
           → in_range word address ≡ true
-          → in_range (whole_pages part.pages) address ≡ true)
+          → in_range (whole_pages processor.paging part.pages) address ≡ true)
       → (HasImage build now.cpu.bytes
           → RunsOnce build
               (atomic (writes word))

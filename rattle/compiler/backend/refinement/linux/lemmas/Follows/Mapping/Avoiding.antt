@@ -29,7 +29,7 @@ from Rattle.x86_processor.specs.Lemmas.User.Executing use
     same_write_rights
 from Rattle.x86_processor.specs.Lemmas.User.Thread use
     InAttempt, InUserMode, after_last_access, code_only, in_entry, in_instruction, is_between
-from RattleFunction.Processor use Cpu, Processor, Rights
+from RattleFunction.Processor use Cpu, Processor, Rights, pages_4k
 from RattleLanguage.Bytes use Range, in_range
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use claims_stack, discards, maps, remaps, whole_pages
@@ -71,7 +71,7 @@ mod _ {processor : Processor} where
         ⊎ ((registers : processor.Registers) × (part : Range) × (task ≡ in_kernel registers
                 (discards part)
                 working)
-            × (in_range (whole_pages part) address ≡ true))
+            × (in_range (whole_pages pages_4k part) address ≡ true))
   window_cases (in_kernel registers (discards part) working) _ inside =
       inr (inr (registers, part, refl, inside))
   window_cases (in_kernel _ (claims_stack probe) _) _ _ = inr (inl (probe, refl))

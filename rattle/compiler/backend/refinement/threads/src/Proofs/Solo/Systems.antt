@@ -12,12 +12,11 @@ from RattleDenotation.Platform use Buffer, Footprint, SystemCall, SystemRequest,
 from RattleFunction.Operations use
     IsRoutine, IsShared, calls_system, calls_system_with_six, maps, remaps, resumed, routine_result,
     spawns, unmaps, waits, wakes
-from RattleFunction.Processor use Processor, Routine
+from RattleFunction.Processor use Paging, Processor, Routine, target_of
 from RattleFunction.Simulation use IsCall, State, the_cache
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Syntax use i64
-from RattleLanguage.Target use x86_64
 from RattleLanguage.Value use Value, int
 from RattleMachine.Thread use Caller, Computation
 from RattleMachine.World use World, start_call
@@ -54,8 +53,8 @@ all_are_shared memory (first ∷ rest) each =
     (each 0 first refl, all_are_shared memory rest λ i. each (suc i))
 
 exit_stops :
-    (id : ThreadId) (row : SystemCall) (name : String) (operands : List Value) (code : ℕ)
-    (memory : Memory) (world : World) (header listed : Bytes)
+    (paging : Paging) (id : ThreadId) (row : SystemCall) (name : String) (operands : List Value)
+    (code : ℕ) (memory : Memory) (world : World) (header listed : Bytes)
     → loads_of row operands header
       ≡ (record { start = null; size = 0 }, record { start = null; size = 0 })
     → row.accepts [] ≡ true
@@ -64,10 +63,10 @@ exit_stops :
     → row.footprint header listed operands
       ≡ some (record { arguments = [ code ]; sent = []; filled = [] })
     → let request : SystemRequest = record { name = name; arguments = [ code ]; sent = [] } in
-      start_call x86_64 id (some row) name operands (λ _. 0) world
+      start_call (target_of paging) id (some row) name operands (λ _. 0) world
       ≡ done (record { row = row; request = request; filled = [] },
           record world { trace = world.trace ++ [ requested id request ] })
-exit_stops _ row _ operands _ memory _ _ _ no_loads accepts has_header has_list found =
+exit_stops paging _ row _ operands _ memory _ _ _ no_loads accepts has_header has_list found =
     let loading = λ (it : Buffer). load_bytes memory it.start it.size 1 in
     let no_header = ap (λ (it : Loads). it.0) no_loads in
     let no_list = ap (λ (it : Loads). it.1) no_loads in
@@ -132,10 +131,13 @@ mod _ {processor : Processor} {build : Build processor} (given : Given build) (i
                 })
                 (grind_qf only can_stop) refl
                 λ world.
-                  ap (λ found. start_call x86_64 id found name operands (λ _. 0) world) has_row
-                  ∙ exit_stops id row name operands status start.memory world has_footprint.0
-                      has_footprint.1 no_list (grind_qf only can_stop) (has_footprint.2).1
-                      (has_footprint.3).1 (has_footprint.4 ∙ ap some is_bare)
+                  ap
+                    (λ found.
+                      start_call (target_of processor.paging) id found name operands (λ _. 0) world)
+                    has_row
+                  ∙ exit_stops processor.paging id row name operands status start.memory world
+                      has_footprint.0 has_footprint.1 no_list (grind_qf only can_stop)
+                      (has_footprint.2).1 (has_footprint.3).1 (has_footprint.4 ∙ ap some is_bare)
       row_plan row footprint has_row has_footprint
             (inr (can_return, sent, filled, lent, is_scratch, built, contents, is_own, find, finds,
               does)) =

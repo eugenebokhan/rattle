@@ -6,13 +6,13 @@
 from Prim.Native.Nat use max, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDenotation.Operations use plain
 from RattleFunction.Agreement use Encodes, has_byte, is_real
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Paging, Processor, page_bytes, target_of
 from RattleFunction.Proofs.Blocks use by_test
 from RattleIeee.Float use low
 from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
 from RattleLanguage.MemoryOp use map_pages, unmap_pages
 from RattleLanguage.Options use all, any, bind, is_some
-from RattleLanguage.Target use address_space, x86_64
+from RattleLanguage.Target use address_space
 from RattleLanguage.Value use BlockId, Pointer, byte, no_provenance
 from RattleMachine.History use Access, History, record_access
 from RattleMachine.World use World, access_at
@@ -22,7 +22,7 @@ from RattleMemory.Memory use
 from RattleMemory.Result use Result, assume, done, impossible, ◌>>=◌
 from RattleThreads.Buffers use Buffered, Store, assigned
 from RattleThreads.Build use ArePages, Build, Region, pages_under, setting_of
-from RattleThreads.Kernel use whole_pages
+from RattleThreads.Kernel use IsPageMultiple, whole_pages
 from RattleThreads.Proofs.Protocol use Reserve, fresh
 from RattleThreads.Proofs.Sharing.Births use
     Birth, Death, Loss, birth_becomes, core_after_loss, core_born, loss_becomes, others_after_birth,
@@ -42,8 +42,8 @@ from RattleThreads.Proofs.Sharing.Regions use
     grant_spares, granted, rehoused_becomes, rehoused_others, rehoused_present, rehoused_settled,
     revoked
 from RattleThreads.Proofs.Sharing.Space use
-    LiesAs, in_whole_pages, is_backed, lies_as, owns_own_stack, pages_of, pages_owner,
-    region_bounds, spare_of
+    LiesAs, in_whole_pages, is_backed, lies_as, owns_own_stack, page_starts_in, pages_of,
+    pages_owner, region_bounds, spare_of, whole_size
 from RattleThreads.Proofs.Sharing.Sync use
     Away, HasMade, acquire, acquire_holding, assigned_cases, assigned_elsewhere, assigned_here,
     core_released, others_released, release, released, same_settled, whole_write
@@ -74,18 +74,13 @@ all_from_each _ [] _ = refl
 all_from_each test (first ∷ rest) each =
     ap₂ ◌&&◌ (each 0 first refl) (all_from_each test rest λ index. each (suc index))
 
-stays_on_page : (start size address neighbor : ℕ)
-    → start % 4096 ≡ 0
-    → neighbor / 4096 ≡ address / 4096
-    → in_range (whole_pages (range start size)) address ≡ true
-    → in_range (whole_pages (range start size)) neighbor ≡ true
-stays_on_page start size address neighbor aligned same_page inside =
-    let bounds : start ≤ address × address < start + (size + 4095) / 4096 * 4096 =
-      grind_qf only inside in
-    let low : start ≤ neighbor = omega (aligned, same_page, bounds.0) in
-    let high : neighbor < start + (size + 4095) / 4096 * 4096 =
-      omega (aligned, same_page, bounds.1) in
-    grind_qf only (low, high)
+stays_on_page : (paging : Paging) (start size address neighbor : ℕ)
+    → IsPageMultiple paging start
+    → neighbor / page_bytes paging ≡ address / page_bytes paging
+    → in_range (whole_pages paging (range start size)) address ≡ true
+    → in_range (whole_pages paging (range start size)) neighbor ≡ true
+stays_on_page paging start size address neighbor aligned same_page inside =
+    grind only (aligned, same_page, inside)
 
 pub clear_from_each : (new : Range) (old : Block)
     → ((address : ℕ) → in_range new address ≡ true → ¬ (has_address old address ≡ true))
@@ -167,7 +162,7 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
       → ((block : BlockId) (address : ℕ)
           → in_range new.addresses address ≡ true
           → ¬ (has_byte address (block_at g.memory block) ≡ true))
-      → allocate x86_64 new align g.memory
+      → allocate (target_of processor.paging) new align g.memory
         ≡ done (pointer_into (length g.memory) new.addresses.start, g.memory ++ [ new ])
   allocate_succeeds new align positive aligned low clear =
       let test = is_clear_of new.addresses in
@@ -180,7 +175,9 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
           λ block _ found. sym (ap test (block_found_at g.memory block found)) ∙ each block in
       let placed : ltb 0 new.addresses.start && eqb (new.addresses.start % align) 0 ≡ true =
         rw aligned (grind_qf only positive) in
-      let in_space : ltb (end_of new.addresses) (address_space x86_64) ≡ true = grind_qf only low in
+      let in_space : ltb (end_of new.addresses) (address_space (target_of processor.paging))
+          ≡ true =
+        grind_qf only low in
       λ i. assume (placed i) >>= λ _. assume (in_space i) >>= λ _. assume (apart i) >>= λ _.
       done (pointer_into (length g.memory) new.addresses.start, g.memory ++ [ new ])
 
@@ -244,21 +241,20 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
     new_pages = new_block pages (range start size) λ _. byte 0 no_provenance
 
     fits_user_space : start + size + 4096 ≤ 2 ^ 47
-    fits_user_space =
-        let enough : size ≤ (max 1 size + 4095) / 4096 * 4096 = omega in omega (free.2, enough)
+    fits_user_space = omega (free.2, (whole_size processor.paging (max 1 size)).0)
 
     in_mapping : (address : ℕ)
         → in_range (range start size) address ≡ true
-        → in_range (whole_pages (range start (max 1 size))) address ≡ true
+        → in_range (whole_pages processor.paging (range start (max 1 size))) address ≡ true
     in_mapping address inside =
-        in_whole_pages (range start (max 1 size)) address (grind_qf only inside)
+        in_whole_pages processor.paging (range start (max 1 size)) address (grind_qf only inside)
 
     on_mapped_page : (address neighbor : ℕ)
         → in_range (range start size) address ≡ true
-        → neighbor / 4096 ≡ address / 4096
-        → in_range (whole_pages (range start (max 1 size))) neighbor ≡ true
+        → neighbor / page_bytes processor.paging ≡ address / page_bytes processor.paging
+        → in_range (whole_pages processor.paging (range start (max 1 size))) neighbor ≡ true
     on_mapped_page address neighbor inside same_page =
-        stays_on_page start (max 1 size) address neighbor free.0 same_page
+        stays_on_page processor.paging start (max 1 size) address neighbor free.0 same_page
           (in_mapping address inside)
 
     pages_are_clear : (block : BlockId) (address : ℕ)
@@ -270,14 +266,14 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
             (in_mapping address inside))
 
     pub mapping_succeeds :
-        perform_memory x86_64 (map_pages size) (some start) g.memory
+        perform_memory (target_of processor.paging) (map_pages size) (some start) g.memory
         ≡ done (some (pointer_into (length g.memory) start), g.memory ++ [ new_pages ])
     mapping_succeeds =
         ap
           (λ (result : Result (Pointer × Memory)).
             ◌>>=◌ {B = Option Pointer × Memory} result λ it. done (some it.0, it.1))
-          (allocate_succeeds build g away.core new_pages 4096 (omega free.1) free.0
-            (omega fits_user_space) pages_are_clear)
+          (allocate_succeeds build g away.core new_pages (page_bytes processor.paging)
+            (omega free.1) free.0 (omega fits_user_space) pages_are_clear)
 
     pub pages_are_real : is_real new_pages ≡ true
     pages_are_real = grind_qf only (free.1, fits_user_space)
@@ -338,8 +334,8 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
                 (on_mapped_page address neighbor within same_page);
           keeps_page = λ neighbor _ same_page.
               ap (λ test. cond test (pages_of block) (g.chart.owner neighbor))
-                (stays_on_page start (max 1 size) start neighbor free.0 same_page
-                  (in_whole_pages part start (grind_qf only tt)));
+                (stays_on_page processor.paging start (max 1 size) start neighbor free.0 same_page
+                  (in_whole_pages processor.paging part start (grind_qf only tt)));
           is_clear = λ other address has. pages_are_clear other address (inside address has);
           bytes = λ address has.
               inl
@@ -395,7 +391,7 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
           })
 
   mod _ (pointer : Pointer) (size : ℕ) (after : Memory)
-      (cutting : Cutting x86_64 g.memory pointer size after) where
+      (cutting : Cutting (target_of processor.paging) g.memory pointer size after) where
     abbrev pub hole : Range
     hole = range pointer.address size
 
@@ -413,33 +409,32 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
     mapping_lies = lies_as away.core.space cutting.block cutting.is_mapping cutting.is_live
 
     pub hole_is_owned : (address : ℕ)
-        → in_range (whole_pages hole) address ≡ true
+        → in_range (whole_pages processor.paging hole) address ≡ true
         → g.chart.owner address ≡ pages_of cutting.block
     hole_is_owned address inside =
-        let first = address / 4096 * 4096 in
-        let bounds : pointer.address ≤ address
-            × address < pointer.address + (size + 4095) / 4096 * 4096 =
-          grind_qf only inside in
-        let low : pointer.address ≤ first = omega (cutting.is_aligned, bounds.0) in
-        let high : first < pointer.address + size = omega (cutting.is_aligned, bounds.1) in
+        let first = address / page_bytes processor.paging * page_bytes processor.paging in
+        let positive : 0 < size = grind only inside in
+        let (low, high, same_page) =
+          page_starts_in processor.paging pointer.address size address cutting.is_aligned positive
+            inside in
         let in_hole : in_range hole first ≡ true = grind_qf only (low, high) in
         mapping_lies first address (grind_qf only (low, high, cutting.is_within))
-          (clear_of_holes mapping.holes hole first cutting.is_whole in_hole) omega
+          (clear_of_holes mapping.holes hole first cutting.is_whole in_hole) same_page
 
-    cut_has_left : HasLeft (in_range (whole_pages hole)) cut
+    cut_has_left : HasLeft processor.paging (in_range (whole_pages processor.paging hole)) cut
     cut_has_left _ _ (inr (is_empty, _)) _ inside =
         let is_zero : size ≡ 0 = grind_qf only (is_empty, cutting.is_within) in
         grind_qf only (is_zero, inside)
     cut_has_left address neighbor (inl has) same_page inside =
         let bounds : pointer.address ≤ address
-            × address < pointer.address + (size + 4095) / 4096 * 4096 =
+            × address < end_of (whole_pages processor.paging hole) =
           grind_qf only (
-            stays_on_page pointer.address size neighbor address cutting.is_aligned (sym same_page)
-              inside) in
+            stays_on_page processor.paging pointer.address size neighbor address cutting.is_aligned
+              (sym same_page) inside) in
         let kept : pointer.address + size ≤ address × address < end_of mapping.addresses =
           grind_qf only (has, bounds.0) in
         elim cutting.ends_a_page [
-          | inl whole ↦ omega (whole, bounds.1, kept.0)
+          | inl whole ↦ omega ((whole_size processor.paging size).2 whole, bounds.1, kept.0)
           | inr last ↦ omega (last, kept.0, kept.1)
         ]
 
@@ -534,7 +529,7 @@ mod _ {processor : Processor} (build : Build processor) (g : Global processor)
                 g.chart.spares hole_is_owned
                 (λ never. grind_qf only never, λ never. grind_qf only never)
                 (λ other same.
-                  subst (HasLeft (in_range (whole_pages hole)))
+                  subst (HasLeft processor.paging (in_range (whole_pages processor.paging hole)))
                     (sym (is_rest other (grind_qf only same))) cut_has_left)
                 (λ _ _ had. (had, λ never. grind_qf only never))
                 (λ _ _ had. (had, λ never. grind_qf only never)) (λ _ _ had. inl had)
@@ -574,18 +569,18 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
   pub has_regions : (part : Range) (address : ℕ)
       → ((it : Reserve) × (own.spare ≡ some it) × (it.pages ≡ part))
         ⊎ ((part ≡ pages_under build own.region) × ¬ (id ≡ 0))
-      → in_range (whole_pages part) address ≡ true
+      → in_range (whole_pages processor.paging part) address ≡ true
       → whole.mapped address ≡ true
   has_regions part address (inl (it, is_spare, same)) inside =
       sym (
         ap (is_backed build whole.mapped address) (
           (shared.core.space.regions.has_spare id it (mine.settled.has_spare ∙ is_spare)).1 address
-            (ap (λ pages. in_range (whole_pages pages) address) same ∙ inside)))
+            (ap (λ pages. in_range (whole_pages processor.paging pages) address) same ∙ inside)))
       ∙ shared.core.space.regions.backed address
   has_regions part address (inr (is_region, not_main)) inside =
       let owned =
-        pages_owner shared.core.space id own.region address not_main mine.settled.has_region
-          (ap (λ it. in_range (whole_pages it) address) (sym is_region) ∙ inside) in
+        pages_owner shared.core.space id own.region address not_main mine.settled.has_region (
+          ap (λ it. in_range (whole_pages processor.paging it) address) (sym is_region) ∙ inside) in
       grind_qf only (owned, not_main, shared.core.space.regions.backed address)
 
   -- Only a thread that has ended leaves its region in a slot.
@@ -631,14 +626,17 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
       → whole.real.buffers id ≡ []
       → Shared build (
           with_local build
-            (record whole { mapped = without_pages removes spare.pages whole.mapped })
+            (record whole {
+              mapped = without_pages processor.paging removes spare.pages whole.mapped;
+            })
             id
             (record own { spare = none }))
   on_unreserve spare removes is_spare drained =
       let part = spare.pages in
       let spares = assigned g.chart.spares id none in
       let after = revoked build g part removes g.chart.regions spares in
-      shared_with build (record whole { mapped = without_pages removes part whole.mapped })
+      shared_with build
+        (record whole { mapped = without_pages processor.paging removes part whole.mapped })
         (ghost_of after) id (record own { spare = none })
         (core_revoked build g shared.core part removes (spare_of id) g.chart.regions spares
           (shared.core.space.regions.has_spare id spare (mine.settled.has_spare ∙ is_spare)).1
@@ -679,8 +677,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
         let block = length g.memory in
         let new = new_block pages (range start size) λ _. byte 0 no_provenance in
         let noted =
-          plain_is_noted id (map_pages size) (some start) whole.world (defined (some start))
-            (some (pointer_into block start)) (g.memory ++ [ new ])
+          plain_is_noted processor.paging id (map_pages size) (some start) whole.world
+            (defined (some start)) (some (pointer_into block start)) (g.memory ++ [ new ])
             (mapping_succeeds build (released build g id) whole.locals id own.region own.spare
               goes_away size start free) in
         let world = record whole.world { memory = g.memory ++ [ new ]; history = noted.0 } in
@@ -699,23 +697,25 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
     unmapping : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
-        → (outcome : PlainOutcome id (unmap_pages pointer size) tt whole.world) × Cutting x86_64
-            g.memory pointer size outcome.memory
+        → (outcome : PlainOutcome processor.paging id (unmap_pages pointer size) tt whole.world)
+          × Cutting (target_of processor.paging) g.memory pointer size outcome.memory
     unmapping pointer size defined =
         let outcome =
-          plain_outcome id (unmap_pages pointer size) tt whole.world (defined tt)
-            (cutting_is_possible x86_64 g.memory pointer size) in
-        (outcome, cutting_found x86_64 g.memory pointer size outcome.memory outcome.on_memory)
+          plain_outcome processor.paging id (unmap_pages pointer size) tt whole.world (defined tt)
+            (cutting_is_possible (target_of processor.paging) g.memory pointer size) in
+        (outcome,
+          cutting_found (target_of processor.paging) g.memory pointer size outcome.memory
+            outcome.on_memory)
 
     pub unmaps_pages : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
-        → pointer.address % 4096 ≡ 0
+        → IsPageMultiple processor.paging pointer.address
     unmaps_pages pointer size defined = (unmapping pointer size defined).1.is_aligned
 
     pub on_unmap : (pointer : Pointer) (size : ℕ)
         → IsDefined build whole id (plain (unmap_pages pointer size))
         → ((address : ℕ)
-            → in_range (whole_pages (range pointer.address size)) address ≡ true
+            → in_range (whole_pages processor.paging (range pointer.address size)) address ≡ true
             → whole.mapped address ≡ true)
           × ((removes : Bool)
               → (0 < size → whole.real.buffers id ≡ [])
@@ -726,7 +726,10 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                     (Shared build)
                     (record whole {
                       world = world;
-                      mapped = without_pages removes (range pointer.address size) whole.mapped;
+                      mapped =
+                          without_pages processor.paging removes
+                            (range pointer.address size)
+                            whole.mapped;
                     })
                     id own
                     λ _. Unit)
@@ -752,7 +755,9 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
               acquire build
                 (record whole {
                   world = world;
-                  mapped = without_pages removes (range pointer.address size) whole.mapped;
+                  mapped =
+                      without_pages processor.paging removes (range pointer.address size)
+                        whole.mapped;
                 })
                 (ghost_of (
                   after_unmapping build (released build g id) whole.locals id own.region own.spare

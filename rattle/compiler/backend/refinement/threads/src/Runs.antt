@@ -38,7 +38,7 @@ mod _ {processor : Processor} where
 
   -- Its next step may unmap this byte.
   abbrev pub is_unmapping : Task processor → (address : ℕ) → Bool
-  is_unmapping (in_kernel _ (unmaps part) entered) = in_range (whole_pages part)
+  is_unmapping (in_kernel _ (unmaps part) entered) = in_range (whole_pages processor.paging part)
   is_unmapping _ = λ _. false
 
   abbrev pub is_answered : Task processor → Bool
@@ -127,12 +127,12 @@ mod _ {processor : Processor} (host : Host processor) where
 
   pub record MayRemap (now : Process processor) (part : Range) (size : ℕ) : Type 0 where
     pub is_mapped : (address : ℕ)
-        → in_range (whole_pages part) address ≡ true
+        → in_range (whole_pages processor.paging part) address ≡ true
         → now.mapped address && not (in_range now.main_stack address) ≡ true
     -- With five levels of paging, Linux could otherwise grow it in place past 2^47.
     pub stays_low :
         (part.start + size + 8192 ≤ 2 ^ 47)
-        ⊎ ((above : ℕ) × end_of (whole_pages part) ≤ above
+        ⊎ ((above : ℕ) × end_of (whole_pages processor.paging part) ≤ above
             × (host.is_loaded above || now.mapped above ≡ true))
 
   -- The thread won't trap or race with the kernel, and no other changes what its instruction
@@ -192,12 +192,12 @@ mod _ {processor : Processor} (host : Host processor) where
         → now.mapped address || now.leaving address ≡ true
     pub discarding : (registers : processor.Registers) (part : Range) (address : ℕ)
         → now.tasks id ≡ in_kernel registers (discards part) entered
-        → in_range (whole_pages part) address ≡ true
+        → in_range (whole_pages processor.paging part) address ≡ true
         → now.mapped address && not (in_range now.main_stack address) ≡ true
     -- No other thread unmaps them meanwhile.
     pub still_leaving : (registers : processor.Registers) (part : Range) (address : ℕ)
         → now.tasks id ≡ in_kernel registers (discards part) working
-        → in_range (whole_pages part) address ≡ true
+        → in_range (whole_pages processor.paging part) address ≡ true
         → now.leaving address ≡ true
     pub remapping : (registers : processor.Registers) (part : Range) (size : ℕ)
         → now.tasks id ≡ in_kernel registers (remaps part size) entered

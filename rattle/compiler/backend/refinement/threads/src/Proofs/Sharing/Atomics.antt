@@ -656,18 +656,20 @@ mod _ {processor : Processor} (build : Build processor) where
             (atomic_access setting order o is_locked (range pointer.address size))
     on_access order o pointer size next callers is_locked block aims real defined =
         let (old, beyond, (age, after, went), (clear, given_means)) =
-          lands_atomically g.real g.tags (ledger_of build g) away.core.landing id let_go whole.world
-            refl pointer block setting order o size is_locked _
+          lands_atomically g.real g.tags (ledger_of build g) away.core.landing id let_go
+            processor.paging whole.world refl pointer block setting order o size is_locked _
             (is_placed build whole id own shared found agrees aims real) (load_aimed aims)
             defined in
         let part = range pointer.address size in
         let given = given_means (
           word_is_encoded build whole id own shared found agrees aims real
             (is_some (written little_endian o size old)) clear) in
-        let is_number = finds_number id order o pointer size age old whole.world after went in
+        let is_number =
+          finds_number processor.paging id order o pointer size age old whole.world after went in
         let writable : may_write o ≡ true → (block_at g.memory block).writable ≡ true = λ is_write.
-          can_store_writable aims
-            (when_done _ _ went (atomic_stores id order o pointer size age whole.world is_write)) in
+          can_store_writable aims (
+            when_done _ _ went
+              (atomic_stores processor.paging id order o pointer size age whole.world is_write)) in
         let alike =
           before_is_alike order o pointer size is_locked block old aims real clear given.0 is_number
             writable in
@@ -701,9 +703,9 @@ mod _ {processor : Processor} (build : Build processor) where
               (is_atomic {order} {o} {pointer} {size} {next} {callers} is_shared divides
                 is_locked) =
             λ defined.
-              let aims =
-                load_aims g.memory pointer size (divisor_is_positive size divides)
-                  λ never. defined 0 (atomic_loads id order o pointer size whole.world never) in
+              let aims = load_aims g.memory pointer size (divisor_is_positive size divides) λ never.
+                defined 0
+                  (atomic_loads processor.paging id order o pointer size whole.world never) in
               on_access order o pointer size next callers is_locked aims.0 aims.1
                 (aimed_is_real build whole id own shared found agrees is_shared aims.1) defined
         by_cases (is_fence {address} {next} {callers} is_mine) =

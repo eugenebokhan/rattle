@@ -39,7 +39,7 @@ from Rattle.runtime_theory.specs.Lemmas.Start use Entry, Space
 from Rattle.x64_refinement.specs.Convention use reserved_stack
 use RattleBehavior.Behavior
 from RattleFunction.Agreement use IsWellFormed, has_byte
-from RattleFunction.Processor use Image, Processor, Routine, in_cache
+from RattleFunction.Processor use Image, Processor, Routine, in_cache, pages_4k
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
 from RattleLanguage.Options use any, is_some
@@ -329,11 +329,12 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
       grind_qf only
         (is_local, not_cache, tables_are_given is_space address, locals_are_not_constant address)
 
-  pub is_laid_out : IsSpace mapped space → IsLaidOut build_of
-  is_laid_out is_space = record {
-    has_locals = omega only (locals_bounds mapped);
+  pub is_laid_out : processor.paging ≡ pages_4k → IsSpace mapped space → IsLaidOut build_of
+  is_laid_out has_paging is_space = record {
+    has_locals = rw has_paging (omega only (locals_bounds mapped));
     has_align =
-        let has = mapped.program.has_bounds.has_first_local in rw (has_align mapped) (has.0, has.1);
+        let has = mapped.program.has_bounds.has_first_local in
+        rw (has_paging, has_align mapped) (has.0, has.1);
     locals_fit = λ id size align address found.
         let local = finds_local id size align address found in
         let fits = rw local.is_local at (has_item mapped local.is_item).fits_each_copy in
@@ -341,7 +342,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
             ≡ start_of_item mapped.program.offset local.it
               - mapped.program.offset (Symbols.Marker FirstLocal) =
           omega only (local.is_at, local_distance local) in
-        rw (is_distance, has_align mapped) (omega only fits.3, fits.2, fits.1);
+        rw (has_paging, is_distance, has_align mapped) (omega only fits.3, fits.2, fits.1);
     locals_are_apart =
         λ id other size align address other_size other_align other_address found other_found.
           let first = finds_local id size align address found in
@@ -416,13 +417,14 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
 
   -- What the table runtime needs of memory, before MIR has any.
   pub prepared_is_well_formed :
-      IsSpace mapped space
+      processor.paging ≡ pages_4k
+      → IsSpace mapped space
       → IsWellFormed
           (setting_of build_of (main_region (linked_of mapped) space))
           []
           (prepared_ram mapped space)
-  prepared_is_well_formed is_space =
-      let laid_out = is_laid_out is_space in
+  prepared_is_well_formed has_paging is_space =
+      let laid_out = is_laid_out has_paging is_space in
       record {
         has_bytes = prepared_has_bytes mapped space is_space;
         has_image = finished_image {late = []} is_space (record {
@@ -507,7 +509,8 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
         grind_qf only never
 
     pub is_loaded :
-        {late : List Entry} {ram : ℕ → ℕ} {HasTables : Type 0} (tables : processor.Tables)
+        processor.paging ≡ pages_4k
+        → {late : List Entry} {ram : ℕ → ℕ} {HasTables : Type 0} (tables : processor.Tables)
         → let cache = processor.cache source.program (image_of mapped space symbol_for) in
           IsFinished mapped space late ram
           → ((address : ℕ)
@@ -516,7 +519,7 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           → HasTables
           → IsFirstMemory mapped (cache.Describes tables) space late HasTables ram memory
           → IsLoaded build_of (main_region (linked_of mapped) space) memory tables ram
-    is_loaded _ finished has_cache has_tables first = record {
+    is_loaded has_paging _ finished has_cache has_tables first = record {
       has_bytes = finished.are_bytes;
       has_image = finished_image is_space finished;
       has_cache = has_cache;
@@ -540,9 +543,12 @@ mod _ (mapped : Mapped) (space : Space) (symbol_for : Routine → Option Symbol)
           record {
             has_stack = omega only (is_space.is_inside, fits);
             has_room = omega only fits;
-            has_locals = omega only (bounds.is_aligned, bounds.is_above_null, locals_bounds mapped);
-            has_first_local = rw (has_align mapped) (bounds.has_first_local.2,
-                omega only bounds.has_first_local.3, omega only bounds.has_first_local.4);
+            has_locals =
+                rw has_paging
+                  (omega only (bounds.is_aligned, bounds.is_above_null, locals_bounds mapped));
+            has_first_local =
+                rw (has_paging, has_align mapped) (bounds.has_first_local.2,
+                    omega only bounds.has_first_local.3, omega only bounds.has_first_local.4);
             are_apart = omega only (fits,
                 one_is_below space.stack (locals_range mapped)
                   (omega only fits, (locals_bounds mapped).0)

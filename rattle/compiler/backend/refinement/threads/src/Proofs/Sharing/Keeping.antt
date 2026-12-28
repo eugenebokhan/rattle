@@ -74,7 +74,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
 
   pub spare_is_aside : (part : Reserve) (address : ℕ)
       → own.spare ≡ some part
-      → in_range (whole_pages part.pages) address ≡ true
+      → in_range (whole_pages processor.paging part.pages) address ≡ true
       → IsAside build whole address
   spare_is_aside part address is_spare inside = lies_aside address (
       ap is_aside (
@@ -208,14 +208,15 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
               let it = shared.core.aside.full index giver is_full in
               let (is_named, are_pages) = names_pages giver it in
               let spare = used (kept_at build value) in
-              let area = in_range (whole_pages spare.pages) in
+              let area = in_range (whole_pages processor.paging spare.pages) in
               let spares = assigned (assigned g.chart.spares giver none) id (some spare) in
               let was_owned : (address : ℕ)
                   → area address ≡ true
                   → g.chart.owner address ≡ spare_of giver =
                 λ address inside.
-                  (shared.core.space.regions.has_spare giver it.spare it.has_spare).1 address
-                    (ap (λ pages. in_range (whole_pages pages) address) is_named ∙ inside) in
+                  (shared.core.space.regions.has_spare giver it.spare it.has_spare).1 address (
+                    ap (λ pages. in_range (whole_pages processor.paging pages) address) is_named
+                    ∙ inside) in
               let is_gone : (other : ThreadId) (region : Region)
                   → g.chart.regions other ≡ some region
                   → ¬ (other ≡ giver) =
@@ -259,7 +260,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                                     (subst (λ (r : Reserve). ArePages build r.pages) is_it
                                         are_pages,
                                       ap spare_of (sym same),
-                                      λ i. in_range (whole_pages (is_it i).pages))
+                                      λ i. in_range (whole_pages processor.paging (is_it i).pages))
                               | inr (_, same) ↦
                                   let old =
                                     still_assigned g.chart.spares giver other found
@@ -300,7 +301,7 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
       → own.spare ≡ some part
       → ((address : ℕ)
           → in_range word address ≡ true
-          → in_range (whole_pages part.pages) address ≡ true)
+          → in_range (whole_pages processor.paging part.pages) address ≡ true)
       → Permits (atomic (writes word)) action
       → CanAct whole.real id action
       → RetagsFor build whole id action tags
@@ -361,7 +362,8 @@ mod _ {processor : Processor} (build : Build processor) (whole : Whole processor
                         let is_it =
                           some-injective (cleared word part) found (sym is_new ∙ has_it) in
                         core.aside.zeros id part address had
-                          ((λ i. in_range (whole_pages (is_it i).pages) address) ∙ there)
+                          ((λ i. in_range (whole_pages processor.paging (is_it i).pages) address)
+                            ∙ there)
                           (grind_qf only (apart, (λ i. (is_it i).is_dirty address) ∙ clean))
                   ];
             empty = λ index below is_empty.

@@ -182,7 +182,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
     pub takes_step :
         (tags : Tags) {before after : Thread} {world : World} {spare : Spare} (new_spare : Spare)
         (new_ledger : Ledger)
-        → Does (source_in given.build) (IsRecent tags) id ghost.world before after world
+        → Does
+            (source_in given.build)
+            (IsRecent tags)
+            processor.paging id ghost.world before after world
         → get_elem? ghost.threads id ≡ some before
         → ghost.spares id ≡ some spare
         → IsAwake ghost
@@ -198,7 +201,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
                 ≡ record (slice_of ghost other) { naps = naps_of other world.sleepers })
     takes_step tags {before} {after} {world} new_spare new_ledger does found had awake affords =
         let leads =
-          does_lead (source_in given.build) given.is_x86 ghost.threads ghost.world id
+          does_lead (source_in given.build) given.fits_processor ghost.threads ghost.world id
             (is_awake id ghost.world awake) (IsRecent tags) ghost.used does found in
         (books_after_step before (set ghost.threads id after) world count new_ledger
             (assigned ghost.spares id (some new_spare))
@@ -317,7 +320,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
         → now.thread ≡ at_builtin (on_world request) next callers
         → IsDefined given.build (whole_of scene ghost) id request
     defined_of awake request next callers is_at =
-        request_is_defined (source_in given.build) given.is_x86 ghost.threads ghost.world id
+        request_is_defined (source_in given.build) given.fits_processor ghost.threads ghost.world id
           (is_awake id ghost.world awake) inside.books.is_safe request next callers
           (inside.is_in.thread ∙ ap some is_at)
 
@@ -369,7 +372,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
         → (after : Scene) (new_spare : Spare) (next : State processor) {before : Thread}
           {world : World}
         → now.thread ≡ before
-        → Does (source_in given.build) (IsRecent scene.tags) id ghost.world before next.thread world
+        → Does
+            (source_in given.build)
+            (IsRecent scene.tags)
+            processor.paging id ghost.world before next.thread world
         → next.frames ≡ frames_after now.thread now.frames
         → WereBuilt given next.tables
         → scene.count ≡ after.count
@@ -495,7 +501,10 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
         → (after : Scene) (new_spare : Spare) (Also : Memory → Type 0) {before thread : Thread}
           {world : World}
         → now.thread ≡ before
-        → Does (source_in given.build) (IsRecent scene.tags) id ghost.world before thread world
+        → Does
+            (source_in given.build)
+            (IsRecent scene.tags)
+            processor.paging id ghost.world before thread world
         → scene.count ≡ after.count
         → calls_in world.trace ≡ after.trace
         → Affords given.build.source.config id scene.ledger after.ledger world.trace before spare
@@ -597,7 +606,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
         → ((other : ThreadId)
             → ¬ (other ≡ id)
             → (after.tasks other ≡ now.tasks other) × (after.stable other ≡ now.stable other))
-        → Owes after.mapped after.leaving later.spares
+        → Owes processor.paging after.mapped after.leaving later.spares
         → Behaves given id task delay (after.stable id) (slice_of later id)
         → (moved ≡ true)
           ⊎ (¬ (id ≡ 0)
@@ -629,7 +638,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) where
         → ((other : ThreadId) → ¬ (other ≡ id) → spares other ≡ ghost.spares other)
         → OwesNoMore (ghost.spares id) (spares id)
         → StaysAway now.mapped now.leaving mapped leaving
-        → Owes mapped leaving spares
+        → Owes processor.paging mapped leaving spares
     still_owes mapped leaving spares others mine stays =
         owes_less core.owes mapped leaving spares
           (λ other.
