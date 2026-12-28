@@ -113,21 +113,33 @@ unfolding RattleMini.Code.bytes_before RattleMiniArm64.Code.emit
     Rattle.object.specs.Code.little_endian
 pointer_failure_is_null = refl
 
-abbrev opening : Option (List ℕ)
-opening =
-    bind (find (λ (r : DarwinRow). same_name r.name "open") darwin_rows)
-      λ r. some (take 16 (bytes_of (posix_syscall_code dummy_sizes 0 r)))
+abbrev opening : String → (size : ℕ) → Option (List ℕ)
+opening name size =
+    bind (find (λ (r : DarwinRow). same_name r.name name) darwin_rows)
+      λ r. some (take size (bytes_of (posix_syscall_code dummy_sizes 0 r)))
 
 -- The frame, then `sub sp, sp, #16; str x2, [sp]`: `open`'s mode is variadic.
 pub open_mode_is_on_the_stack :
-    opening ≡ some (words [ 0xd10043ff, 0xa9007bfd, 0xd10043ff, 0xf90003e2 ])
+    opening "open" 16 ≡ some (words [ 0xd10043ff, 0xa9007bfd, 0xd10043ff, 0xf90003e2 ])
 unfolding RattleMini.Code.bytes_before posix_syscall_code RattleMini.Code.◌++◌
     RattleMini.Code.parts_of RattleMiniArm64.Code.emit RattleMini.Code.before
     RattleMiniArm64.Code.sub_imm RattleMiniArm64.Code.store_at RattleMiniArm64.Runtime.load_got_at
     RattleMiniArm64.Statements.Calls.image_base_at mov64_fixed RattleMiniArm64.Code.add_imm
     RattleMiniArm64.Code.jump_if RattleMini.Code.given RattleMiniArm64.Code.jump
-    Rattle.object.specs.Code.little_endian
+    RattleMini.Code.nothing Rattle.object.specs.Code.little_endian
 open_mode_is_on_the_stack = refl
+
+-- The frame, then `mov x2, x1; mov x1, x0; mov x0, #2`.
+pub report_goes_to_standard_error :
+    opening "report" 20
+    ≡ some (words [ 0xd10043ff, 0xa9007bfd, 0xaa0103e2, 0xaa0003e1, 0xd2800040 ])
+unfolding RattleMini.Code.bytes_before posix_syscall_code RattleMini.Code.◌++◌
+    RattleMini.Code.parts_of RattleMiniArm64.Code.emit RattleMini.Code.before
+    RattleMiniArm64.Code.sub_imm RattleMiniArm64.Code.store_at RattleMiniArm64.Runtime.load_got_at
+    RattleMiniArm64.Statements.Calls.image_base_at mov64_fixed RattleMiniArm64.Code.add_imm
+    RattleMiniArm64.Code.jump_if RattleMini.Code.given RattleMiniArm64.Code.jump
+    RattleMini.Code.nothing Rattle.object.specs.Code.little_endian
+report_goes_to_standard_error = refl
 
 -- The frame, then `mov x5, x3; uxtb w6, w2; ubfx x1, x1, #0, #32; mov x2, #4; mov x3, #0;
 -- mov x4, #32; cmp x6, #0`.

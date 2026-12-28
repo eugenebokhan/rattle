@@ -5,7 +5,7 @@
 -- Zero `svc` instructions anywhere in the runtime.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
-from Prim.Native.String use String, ◌++◌ as str_append
+from Prim.Native.String use String
 from Rattle.assembler.specs.Instructions use Bits64, Bits8
 from Rattle.base.specs.Item use item_id
 from Rattle.object.specs.Object use Definition
@@ -30,10 +30,10 @@ from RattleMiniArm64.Code use
     load_at, mov64, mov64_fixed, mov_reg, nothing, scratch0, scratch1, size_of, store_at, sub_imm,
     ◌++◌
 from RattleMiniArm64.Directory use Sizes, marker_offset
-from RattleMiniArm64.MachO use got_slot_index, got_slot_offset, same_str
+from RattleMiniArm64.MachO use got_slot_index, got_slot_offset
 from RattleMiniArm64.Statements.Calls use image_base_at
 from native.List use length
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
 
@@ -298,15 +298,6 @@ exit_syscall_code sizes here_off =
     let head = emit (bitfield true ubfm 0 7 0 0) in
     head ++ load_got_at sizes (here_off + size_of head) "__exit" ++ emit (branch_reg br scratch0)
 
-unfoldable pub report_code : Sizes → (here_off : ℕ) → Code
-report_code sizes here_off =
-    let head = push_fp_lr ++ mov_reg 2 1 ++ mov_reg 1 0 ++ emit (mov_wide true movz 0 2 0) in
-    head
-    ++ load_got_at sizes (here_off + size_of head) "_write"
-    ++ emit (branch_reg blr scratch0)
-    ++ emit (mov_wide true movz 0 0 0)
-    ++ pop_fp_lr_ret
-
 -- Sets the flags to `ne` exactly when the call succeeded. A C `int` is first sign-extended, since
 -- the callee leaves the upper half of `x0` undefined.
 abbrev pub test_success : ResultKind → Code
@@ -321,9 +312,11 @@ posix_syscall_code sizes here_off row =
     let head =
       push_fp_lr
       ++ cond row.last_is_variadic
-          (sub_imm 31 31 16 scratch0 ++ store_at Bits64 31 0 (length row.params - 1)) nothing in
+          (sub_imm 31 31 16 scratch0 ++ store_at Bits64 31 0 (length row.params - 1)) nothing
+      ++ cond row.is_report (mov_reg 2 1 ++ mov_reg 1 0 ++ emit (mov_wide true movz 0 2 0))
+          nothing in
     let call_sym =
-      load_got_at sizes (here_off + size_of head) (str_append "_" row.name)
+      load_got_at sizes (here_off + size_of head) row.symbol
       ++ emit (branch_reg blr scratch0)
       ++ cond row.last_is_variadic (add_imm 31 31 16 scratch0) nothing in
     let check_err = test_success row.result in
@@ -337,10 +330,7 @@ posix_syscall_code sizes here_off row =
 
 abbrev pub row_code : Sizes → DarwinRow → (offset : ℕ) → Code
 row_code sizes row off =
-    cond (same_str row.name "_exit" || same_str row.name "exit_group") (exit_syscall_code sizes off)
-      (cond (same_str row.name "report") (report_code sizes off) (
-        cond (same_str row.name "getdirentries64")
-          (mov64 0 (2 ^ 64 - 78) ++ emit (branch_reg ret 30)) (posix_syscall_code sizes off row)))
+    cond row.exits (exit_syscall_code sizes off) (posix_syscall_code sizes off row)
 
 unfoldable pub row_definition : Sizes → Places → DarwinRow → Option Definition
 row_definition sizes places row =

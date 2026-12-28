@@ -5,7 +5,7 @@
 -- `/usr/lib/libSystem.B.dylib` trampoline island, stack guard page, and main thread entry state.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Prim.Native.String use String, ◌++◌
+from Prim.Native.String use String
 from RattleArm64.Step use Registers
 from RattleArm64.Words use empty_flags, write_le, write_le_outside
 from RattleDarwin.Rows use DarwinRow, darwin_rows
@@ -74,16 +74,10 @@ pub data LibSysSym : Type 0 where
   sym_os_sync_wait_timeout : LibSysSym
   sym_os_sync_wake_any : LibSysSym
   sym_os_sync_wake_all : LibSysSym
-  sym_sched_yield : LibSysSym
   sym_tlv_bootstrap : LibSysSym
   sym_error : LibSysSym
   sym_exit : LibSysSym
   sym_abort : LibSysSym
-  sym_clock_gettime : LibSysSym
-  sym_read : LibSysSym
-  sym_write : LibSysSym
-  sym_open : LibSysSym
-  sym_close : LibSysSym
   sym_posix_row : (idx : ℕ) → LibSysSym
 
 abbrev pub libsys_name : LibSysSym → String
@@ -105,20 +99,11 @@ libsys_name sym_os_sync_wait_deadline = "_os_sync_wait_on_address_with_deadline"
 libsys_name sym_os_sync_wait_timeout = "_os_sync_wait_on_address_with_timeout"
 libsys_name sym_os_sync_wake_any = "_os_sync_wake_by_address_any"
 libsys_name sym_os_sync_wake_all = "_os_sync_wake_by_address_all"
-libsys_name sym_sched_yield = "_sched_yield"
 libsys_name sym_tlv_bootstrap = "__tlv_bootstrap"
 libsys_name sym_error = "___error"
 libsys_name sym_exit = "__exit"
 libsys_name sym_abort = "_abort"
-libsys_name sym_clock_gettime = "_clock_gettime"
-libsys_name sym_read = "_read"
-libsys_name sym_write = "_write"
-libsys_name sym_open = "_open"
-libsys_name sym_close = "_close"
-libsys_name (sym_posix_row idx) = elim (get_elem? darwin_rows idx) [
-  | some r ↦ "_" ++ r.name
-  | none ↦ ""
-]
+libsys_name (sym_posix_row idx) = elim (get_elem? darwin_rows idx) [ some r ↦ r.symbol | none ↦ "" ]
 
 abbrev pub is_valid_libsys_sym : LibSysSym → Bool
 is_valid_libsys_sym (sym_posix_row idx) = ltb idx (length darwin_rows)
@@ -127,16 +112,14 @@ is_valid_libsys_sym _ = true
 abbrev pub find_posix_row : ℕ → List DarwinRow → String → Option LibSysSym
 find_posix_row _ [] _ = none
 find_posix_row idx (r ∷ rest) name =
-    cond (same_str name ("_" ++ r.name)) (some (sym_posix_row idx))
-      (find_posix_row (suc idx) rest name)
+    cond (same_str name r.symbol) (some (sym_posix_row idx)) (find_posix_row (suc idx) rest name)
 
 -- The two return trampolines are internal. Neither is a dylib export.
 abbrev pub fixed_imports : List LibSysSym
 fixed_imports = [ sym_mmap, sym_munmap, sym_mprotect, sym_pthread_create, sym_pthread_detach,
     sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, sym_os_sync_wait,
-    sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all, sym_sched_yield,
-    sym_tlv_bootstrap, sym_error, sym_exit, sym_abort, sym_clock_gettime, sym_read, sym_write,
-    sym_open, sym_close, sym_os_sync_wait_timeout, sym_pthread stack_addr,
+    sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all, sym_tlv_bootstrap,
+    sym_error, sym_exit, sym_abort, sym_os_sync_wait_timeout, sym_pthread stack_addr,
     sym_pthread stack_extent ]
 
 abbrev pub lookup_libsys_name : String → Option LibSysSym

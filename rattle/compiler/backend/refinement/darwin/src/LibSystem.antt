@@ -7,7 +7,6 @@
 -- termination, and POSIX syscall dispatch bridged to `darwin_calls` (`-1` + `*errno` ↔ `-errno`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Prim.Native.String use String
 from RattleArm64.Memory use Arm64Memory, clear_overlapping, is_empty_pending
 from RattleArm64.Step use Registers, all_read, all_write
 from RattleArm64.Words use read_le, trunc, write_le
@@ -16,10 +15,9 @@ from RattleDarwin.Rows use
     pointer_r, wide, wide_r
 from RattleDarwin.SystemCalls use max_path_bytes, same_name, to_system_call
 from RattleDarwinProcess.Dyld use
-    LibSysSym, PageProt, PthreadQuery, prot_none, stack_addr, stack_extent, sym_clock_gettime,
-    sym_close, sym_open, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
-    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_posix_row, sym_read, sym_ulock_wait,
-    sym_ulock_wait2, sym_ulock_wake, sym_write, thread_self
+    LibSysSym, PageProt, PthreadQuery, prot_none, stack_addr, stack_extent, sym_os_sync_wait,
+    sym_os_sync_wait_deadline, sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any,
+    sym_posix_row, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
 from RattleDarwinProcess.MachO use
     align_up_16k, darwin_page_size, has_prot, vm_prot_exec, vm_prot_read, vm_prot_write
 from RattleDenotation.Platform use Buffer, Event, Exchange, OpenCall, map_refused, spawn_refused
@@ -302,11 +300,6 @@ pub record PthreadQueryEffect (query : PthreadQuery) (before after : Registers) 
   pub argument : accepts_thread query (before.x 0) handle ≡ true
   pub result : after.x 0 ≡ thread_value query handle stack
 
--- `_sched_yield()` yields the CPU and returns 0.
-pub record SchedYieldEffect (before after : Registers) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub returns_zero : after.x 0 ≡ 0
-
 -- A wait on a 32-bit word, as its caller asked for it.
 pub record WaitCall : Type 0 where
   pub address : ℕ
@@ -479,7 +472,8 @@ prepare_call spec r rights ram = do
   -- kevent counts structures rather than bytes. Its row does not yet
   -- describe the full byte ranges, so it cannot justify a transition.
   _ ← only_if (not spec.exits && not (same_name spec.name "kevent")) tt
-  (args, sizes) ← operands r rights ram spec.last_is_variadic 0 spec.params
+  _ ← only_if (not spec.is_report || eqb (trunc 32 (r.x 0)) 2) tt
+  (args, sizes) ← operands r rights ram spec.last_is_variadic (cond spec.is_report 1 0) spec.params
   let row = to_system_call spec
   buffers ← row.footprint (λ _. uninit) (λ _. uninit) (args ++ sizes)
   bytes ← traverse (send rights ram) buffers.sent
@@ -551,15 +545,6 @@ pub record PosixCallEffect (spec : DarwinRow) (buffers : List Buffer) (before af
   pub retval : trunc (returned_bits spec.result) (after.x 0) ≡ result_value spec.result ex.result
   pub memory : reply_memory spec rights mem errno_addr buffers ex ≡ some next
 
--- Map a `LibSysSym` to the corresponding `darwin_calls` table key, if it is a POSIX syscall.
-abbrev pub posix_key_of : LibSysSym → Option String
-posix_key_of sym_clock_gettime = some "clock_gettime"
-posix_key_of sym_read = some "read"
-posix_key_of sym_write = some "write"
-posix_key_of sym_open = some "open"
-posix_key_of sym_close = some "close"
-posix_key_of (sym_posix_row idx) = elim (get_elem? darwin_rows idx) [
-  | some r ↦ some r.name
-  | none ↦ none
-]
-posix_key_of _ = none
+abbrev pub posix_row_of : LibSysSym → Option DarwinRow
+posix_row_of (sym_posix_row idx) = get_elem? darwin_rows idx
+posix_row_of _ = none

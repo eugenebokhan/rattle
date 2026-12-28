@@ -111,6 +111,8 @@ On a defined return, [`return_runs`](../../../../bootstrap/arm64/proof/src/Retur
 
 The POSIX call model reconstructs arguments from registers and the variadic stack slot, then uses the [Darwin call table](../../../../logic/darwin/calls/src/Rows.antt) to read the outgoing buffers. It saves the output destinations until the reply. A successful reply can overwrite only the returned prefixes of writable buffers. An error updates the thread's four-byte `errno` cell. These writes invalidate overlapping exclusive monitors.
 
+Each row of the table names the symbol that its wrapper calls, and the trace shows the row's own name. A panic's report is a write to standard error through `_write$NOCANCEL`, which no other row uses, so a trace can tell it from any other write. A call that returns a pointer never succeeds with null. `getdirentries64` has no row, because the kernel also writes flags at the end of a large buffer, which a row can't describe. Stage 0 refuses a program that calls it.
+
 Only private anonymous mappings at an address of the kernel's choice are modeled. `mmap` with any other address, flags, descriptor or offset cannot step.
 
 A wait on a private 32-bit word returns at once if the word differs, fails, or sleeps until it is woken, interrupted or timed out. A timeout of zero is refused. A wake releases at least one sleeper, or all of them for `wake_by_address_all`, and a released thread must return in every fair run. A wake fails with `ENOENT` only if nobody sleeps at the address, and may fail with `EINVAL` at a null or misaligned one. Only a readable word can put a thread to sleep. The model overapproximates in two places. A sleeping thread may return as woken without a matching wake, and a wake may succeed when nobody sleeps.

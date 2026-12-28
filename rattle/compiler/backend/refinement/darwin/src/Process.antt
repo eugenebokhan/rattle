@@ -6,7 +6,6 @@
 -- W^X preservation across all reachable states.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Prim.Native.String use String
 from RattleArm64.Decode use decode
 from RattleArm64.Memory use
     Arm64Memory, PendingStore, acquire_load, clrex_mem, dmb_ish, empty_arm64_memory,
@@ -25,7 +24,6 @@ from RattleBehavior.Behavior use
     running
 from RattleBehavior.Budget use Resource, mapped_bytes, new_threads, unmappings
 from RattleDarwin.Rows use DarwinRow
-from RattleDarwin.SystemCalls use darwin_row
 from RattleDarwinInputs.Inputs use
     Inputs, are_bytes, are_possible, input_bytes, pointer_vector, terminated
 from RattleDarwinProcess.Behavior use darwin_bytes_for
@@ -34,14 +32,13 @@ from RattleDarwinProcess.Dyld use
     dyld_load_preserves_wx, imports_resolve, is_valid_slide, is_wx_prot, load_macho, load_segments,
     main_registers, outside_bindings, outside_got, prot_none, prot_ro, prot_rw, prot_rx, slid_range,
     sym_abort, sym_error, sym_exit, sym_main_return_exit, sym_mmap, sym_mprotect, sym_munmap,
-    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_sched_yield,
-    sym_tlv_bootstrap
+    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_tlv_bootstrap
 from RattleDarwinProcess.LibSystem use
     AbortCallEffect, ErrorCallEffect, ExitCallEffect, MmapOutcome, MprotectOutcome, MunmapEffect,
     PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
-    PthreadQueryEffect, SchedYieldEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
-    WaitCall, can_call_libsystem, is_anonymous_map, may_wait, posix_key_of, prepare_call,
-    valid_call_stack, wait_call, wake_call, wakes_every
+    PthreadQueryEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome, WaitCall,
+    can_call_libsystem, is_anonymous_map, may_wait, posix_row_of, prepare_call, valid_call_stack,
+    wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -709,13 +706,6 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
       → PthreadExitEffect tid
       → DarwinStep p (advancing tid) (record p { tasks = set_task tid absent p.tasks })
-  call_sched_yield : (tid : ThreadId) (before after : Registers)
-      → p.ended ≡ none
-      → p.tasks tid ≡ ready before
-      → p.loaded.table.resolve before.pc ≡ some sym_sched_yield
-      → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
-      → SchedYieldEffect before after
-      → DarwinStep p (advancing tid) (record p { tasks = set_task tid (ready after) p.tasks })
   -- `___ulock_wait*` and `_os_sync_wait*` compare the word in memory and either return or sleep.
   call_ulock_wait_returns :
       (tid : ThreadId) (sym : LibSysSym) (before after : Registers) (it : WaitCall)
@@ -775,13 +765,12 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
   -- The request snapshots the caller's bytes. Keep the same output buffers
   -- until the reply even if a different thread runs in between.
   call_posix_request :
-      (tid : ThreadId) (sym : LibSysSym) (key : String) (spec : DarwinRow) (before : Registers)
+      (tid : ThreadId) (sym : LibSysSym) (spec : DarwinRow) (before : Registers)
       (pending : OpenCall)
       → p.ended ≡ none
       → p.tasks tid ≡ ready before
       → p.loaded.table.resolve before.pc ≡ some sym
-      → posix_key_of sym ≡ some key
-      → darwin_row key ≡ some spec
+      → posix_row_of sym ≡ some spec
       → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
       → prepare_call spec before (rights_of_perms p.perms) p.mem.ram ≡ some pending
       → DarwinStep p (advancing tid) (record p {
@@ -999,12 +988,11 @@ step_preserves_wx (call_pthread_create_refused _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_detach _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_query _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_pthread_exit _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_sched_yield _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wait_returns _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wait_sleep _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
-step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_exit _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_abort _ _ _ _ _ _ _) wx = wx
@@ -1043,12 +1031,11 @@ step_keeps_unkilled (call_pthread_create_refused _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_detach _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_query _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_pthread_exit _ _ e _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_sched_yield _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wait_returns _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wait_sleep _ _ _ _ e _ _ _ _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ e _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
-step_keeps_unkilled (call_posix_request _ _ _ _ _ _ e _ _ _ _ _ _) ih _ = ih e
+step_keeps_unkilled (call_posix_request _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_exit _ _ _ _ e _ _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (call_abort _ _ e _ _ _ _) _ never = absurd (cc only never)

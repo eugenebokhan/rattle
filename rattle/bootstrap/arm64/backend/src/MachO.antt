@@ -5,7 +5,7 @@
 -- Uses `LC_DYLD_CHAINED_FIXUPS` (`DYLD_CHAINED_PTR_64_OFFSET`) bound solely to `/usr/lib/libSystem.B.dylib`.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
-from Prim.Native.String use String, ◌++◌ as str_append
+from Prim.Native.String use String
 from Rattle.base.specs.Item use item_id
 from Rattle.link.types use Data
 from RattleDarwin.Rows use DarwinRow, darwin_rows
@@ -22,7 +22,7 @@ from RattleLemmas.Widths use w16, w32, w64
 from RattleMiniArm64.Directory use Sizes, data_const_end, end_of_image, file_end, start_of, text_end
 from native.Bool use eqb, ltb
 from native.List use drop, length, replicate, take
-from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -46,19 +46,9 @@ core_imports = [ "_mmap", "_munmap", "_os_sync_wait_on_address",
     "_os_sync_wake_by_address_all", "___error", "__exit", "_pthread_self",
     "_pthread_get_stackaddr_np", "_pthread_get_stacksize_np" ]
 
--- `_exit`/`exit_group` route to `__exit`, `report` routes to `_write` (stderr),
--- and `getdirentries64` is absent from arm64 macOS/iOS `libSystem.B.tbd`.
-abbrev pub is_separate_row : DarwinRow → Bool
-is_separate_row r =
-    not (same_str r.name "_exit")
-    && not (same_str r.name "exit_group")
-    && not (same_str r.name "report")
-    && not (same_str r.name "getdirentries64")
-
 abbrev pub row_imports_of : List DarwinRow → List String
 row_imports_of [] = []
-row_imports_of (r ∷ rest) =
-    cond (is_separate_row r) (str_append "_" r.name ∷ row_imports_of rest) (row_imports_of rest)
+row_imports_of (r ∷ rest) = cond r.exits (row_imports_of rest) (r.symbol ∷ row_imports_of rest)
 
 abbrev pub import_names : List String
 import_names = core_imports ++ row_imports_of darwin_rows
@@ -71,16 +61,11 @@ find_import_idx idx (s ∷ rest) target =
 abbrev pub got_slot_index : String → Option ℕ
 got_slot_index = find_import_idx 0 import_names
 
--- A program makes a row's call when it places its wrapper; `report` writes with `_write`.
-abbrev pub makes : (calls : ℕ → Bool) → DarwinRow → Bool
-makes calls r =
-    calls (item_id [ codes r.name ])
-    || same_str r.name "write" && calls (item_id [ codes "report" ])
-
+-- A program makes a row's call when it places its wrapper. The core imports have the exits' symbol.
 abbrev pub rows_bound : (calls : ℕ → Bool) → List DarwinRow → List Bool
 rows_bound _ [] = []
 rows_bound calls (r ∷ rest) =
-    cond (is_separate_row r) (makes calls r ∷ rows_bound calls rest) (rows_bound calls rest)
+    cond r.exits (rows_bound calls rest) (calls (item_id [ codes r.name ]) ∷ rows_bound calls rest)
 
 -- For each of `import_names`, whether dyld binds it. Every import keeps its GOT slot, so the
 -- runtime's code does not depend on the program, but only the runtime's own imports and those of

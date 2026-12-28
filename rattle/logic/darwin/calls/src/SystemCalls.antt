@@ -45,7 +45,7 @@ is_valid_result small_r (pos n) = ltb n (2 ^ 31)
 is_valid_result small_r r = is_errno r
 is_valid_result wide_r (pos n) = ltb n (2 ^ 63)
 is_valid_result wide_r r = is_errno r
-is_valid_result pointer_r (pos n) = ltb n (2 ^ 63)
+is_valid_result pointer_r (pos n) = ltb 0 n && ltb n (2 ^ 63)
 is_valid_result pointer_r r = is_errno r
 
 abbrev pub extract_nat : Value → Option ℕ

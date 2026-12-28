@@ -5,7 +5,7 @@
 -- Rattle's runtime stubs bridge Darwin `libSystem.B.dylib` (`-1` + `*__error()`) to `-errno`.
 
 from Prim.Native.Nat use ℕ, ◌*◌
-from Prim.Native.String use String
+from Prim.Native.String use String, ◌++◌
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
 
@@ -28,26 +28,31 @@ pub data ParamKind : Type 0 where
 
 pub record DarwinRow : Type 0 where
   pub name : String
+  pub symbol : String  -- what libSystem exports for it
   pub result : ResultKind
   pub params : List ParamKind
   pub exits : Bool
   -- Apple arm64 passes a variadic argument on the stack, not in a register.
   pub last_is_variadic : Bool
+  -- The C call first takes standard error, which the row leaves out.
+  pub is_report : Bool
 
 abbrev row : String → ResultKind → List ParamKind → DarwinRow
 row name result params = record {
   name = name;
+  symbol = "_" ++ name;
   result = result;
   params = params;
   exits = false;
   last_is_variadic = false;
+  is_report = false;
 }
 
 abbrev variadic_row : String → ResultKind → List ParamKind → DarwinRow
 variadic_row name result params = record (row name result params) { last_is_variadic = true }
 
 abbrev exit_row : String → DarwinRow
-exit_row name = record (row name exit_r [ narrow ]) { exits = true }
+exit_row name = record (row name exit_r [ narrow ]) { symbol = "__exit"; exits = true }
 
 -- Fixed Darwin ABI structure sizes (arm64-apple-darwin).
 abbrev stat_size : ℕ
@@ -71,7 +76,11 @@ darwin_rows = [
   -- Process termination & panic report
   exit_row "_exit",
   exit_row "exit_group",
-  row "report" wide_r [ in_buf 1 true, wide ],
+  -- No other row has this symbol, so a trace can tell a report from any other write.
+  record (row "report" wide_r [ in_buf 1 true, wide ]) {
+    symbol = "_write$NOCANCEL";
+    is_report = true;
+  },
   -- File, stream, and vectored I/O
   row "read" wide_r [ narrow, out_buf 2 true, wide ],
   row "write" wide_r [ narrow, in_buf 2 true, wide ],
@@ -116,7 +125,6 @@ darwin_rows = [
   row "fchmodat" zero_r [ narrow, path, narrow, narrow ],
   row "utimensat" zero_r [ narrow, path, in_fixed (2 * timespec_size) true, narrow ],
   row "futimens" zero_r [ narrow, in_fixed (2 * timespec_size) true ],
-  row "getdirentries64" wide_r [ narrow, out_buf 2 true, wide, inout_fixed 8 true ],
   -- Clocks, sleep, entropy, process & sysctl
   row "clock_gettime" zero_r [ narrow, out_fixed timespec_size false ],
   row "nanosleep" zero_r [ in_fixed timespec_size false, out_fixed timespec_size true ],
