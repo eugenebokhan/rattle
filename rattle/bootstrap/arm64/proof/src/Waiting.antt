@@ -136,7 +136,7 @@ mod _ (link : Loaded) (stack : Range) where
     pub back : later.cpu.registers.x 30 ≡ return
     pub x : (i : ℕ) → i < 16 → later.cpu.registers.x i ≡ now.cpu.registers.x i
 
-  reframe : {origin old new : State (cpu link)}
+  pub reframe : {origin old new : State (cpu link)}
       → Framed link stack origin old
       → SameMeta old new
       → Keeps old.cpu new.cpu
@@ -210,18 +210,20 @@ mod _ (link : Loaded) (stack : Range) where
       }
 
   -- Below the caller's SP nothing is the caller's.
-  callers_are_above : (origin : State (cpu link)) (a : ℕ)
+  pub callers_are_above : (depth : ℕ) (origin : State (cpu link)) (a : ℕ)
+      → depth ≤ 4112
       → Room link stack origin
       → is_callers link stack origin a ≡ true
-      → (a < origin.cpu.registers.sp - 16) ⊎ (origin.cpu.registers.sp ≤ a)
-  callers_are_above origin a has mine =
+      → (a < origin.cpu.registers.sp - depth) ⊎ (origin.cpu.registers.sp ≤ a)
+  callers_are_above depth origin a small has mine =
       let sp = origin.cpu.registers.sp in
       RattleFunction.Proofs.Blocks.by_test (native.Bool.leb sp a)
         (λ above. inr (grind_qf only above))
         λ below.
-          RattleFunction.Proofs.Blocks.by_test (native.Bool.leb (sp - 16) a)
+          RattleFunction.Proofs.Blocks.by_test (native.Bool.leb (sp - depth) a)
             (λ inside.
-              let own = has.hidden a (grind_qf only (inside, has.is_above)) (grind_qf only below) in
+              let own =
+                has.hidden a (grind_qf only (inside, small, has.is_above)) (grind_qf only below) in
               absurd (grind_qf only (own, mine, below)))
             λ lower. inl (grind_qf only lower)
 
@@ -266,6 +268,30 @@ mod _ (link : Loaded) (stack : Range) where
     });
     at = rw regs refl;
     holds = λ i small. rw regs (here.holds i small);
+  }
+
+  -- After a move that is more than one instruction, or that has a lemma of its own.
+  pub wrote : {origin now later : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ} (rd value to : ℕ)
+      → At origin now args pc
+      → rd < 16
+      → value < 2 ^ 64
+      → SameMeta now later
+      → later.cpu.bytes ≡ now.cpu.bytes
+      → later.cpu.registers ≡ record (write_xzr true rd value now.cpu.registers) { pc = to }
+      → At origin later (λ i. cond (eqb i rd) value (args i)) to
+  wrote rd value to here small fits meta bytes regs = record {
+    meta = same_meta_trans here.meta meta;
+    framed = reframe here.framed meta (record {
+      words = (λ i lt. rw regs (grind_qf only (here.framed.words.0 i lt, fits, small)),
+          rw regs (grind_qf only (here.framed.words.1, small)));
+      sp = rw regs (grind_qf only small);
+      gpr = λ i lo _. rw regs (grind_qf only (lo, small));
+      v = rw regs (grind_qf only small);
+      tpidrro = rw regs (grind_qf only small);
+      bytes = bytes;
+    });
+    at = rw regs refl;
+    holds = λ i lt. rw regs (grind_qf only (here.holds i lt, small, fits));
   }
 
   -- An import that the linker binds, by its place in the import list.
@@ -340,7 +366,7 @@ mod _ (link : Loaded) (stack : Range) where
               memory = meta.memory;
               tables = meta.tables;
               bytes = λ a own.
-                  let apart = callers_are_above origin a has own in
+                  let apart = callers_are_above 16 origin a omega has own in
                   two.keeps a (omega only (apart, room)) ∙ one.keeps a (omega only (apart, room));
             }))
             there λ i. rw same refl

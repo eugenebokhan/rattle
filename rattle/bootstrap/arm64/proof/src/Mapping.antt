@@ -4,7 +4,7 @@
 -- The code of the map and unmap routines, up to their libSystem call and back.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
-from RattleArm64.Step use Registers, exec_instr, read_xzr, write_xzr
+from RattleArm64.Step use Registers, exec_instr, read_xzr
 from RattleArm64.Syntax use Instr, add_sub_imm, blr, branch_cond, branch_reg, mov_wide, movz
 from RattleArm64.Words use Flags, add_with_carry, cond_holds, eq, ne
 from RattleDarwinProcess.Dyld use LibSysSym, sym_mmap, sym_munmap
@@ -30,7 +30,7 @@ from RattleMiniArm64Proof.Step use
     Moves, SameMeta, jump_if_runs, mov64_runs, mov_reg_runs, same_meta_trans
 from RattleMiniArm64Proof.Waiting use
     At, Calling, Ends, Goals, Tail, calls, compares, ends_with_zero, enters, find_mod4, goes,
-    jumped, pops, push4, sets, tail
+    jumped, pops, push4, sets, tail, wrote
 from RattleMiniProof.Machine.Placed use past, size_of-join
 from native.Bool use eqb
 from std.Bool use cond, false, not, true, ◌&&◌
@@ -190,36 +190,6 @@ mod _ (link : Loaded) (stack : Range) where
                     })
                     rest_at
 
-  -- After a move that is more than one instruction, or that has a lemma of its own.
-  wrote : {origin now later : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ} (rd value to : ℕ)
-      → At link stack origin now args pc
-      → rd < 16
-      → value < 2 ^ 64
-      → SameMeta now later
-      → later.cpu.bytes ≡ now.cpu.bytes
-      → later.cpu.registers ≡ record (write_xzr true rd value now.cpu.registers) { pc = to }
-      → At link stack origin later (λ i. cond (eqb i rd) value (args i)) to
-  wrote rd value to here small fits meta bytes regs = record {
-    meta = same_meta_trans here.meta meta;
-    framed =
-        let was = here.framed in
-        record {
-          words = (λ i lt. rw regs (grind_qf only (was.words.0 i lt, fits, small)),
-              rw regs (grind_qf only (was.words.1, small)));
-          sp = rw regs (grind_qf only (was.sp, small));
-          gpr = λ i lo hi. rw regs (grind_qf only (was.gpr i lo hi, lo, small));
-          simd = λ i lo hi. rw regs (grind_qf only (was.simd i lo hi, small));
-          tpidrro = rw regs (grind_qf only (was.tpidrro, small));
-          saved_fp = rw (regs, bytes) (grind_qf only (was.saved_fp, small));
-          saved_lr = rw (regs, bytes) (grind_qf only (was.saved_lr, small));
-          memory = meta.memory ∙ was.memory;
-          tables = meta.tables ∙ was.tables;
-          bytes = λ a own. rw bytes (was.bytes a own);
-        };
-    at = rw regs refl;
-    holds = λ i lt. rw regs (grind_qf only (here.holds i lt, small, fits));
-  }
-
   -- An empty unmapping needs no call.
   pub record Skipping (After : Goals link stack) (origin now : State (cpu link)) : Type 0 where
     pub is_empty : origin.cpu.registers.x 1 ≡ 0
@@ -305,7 +275,7 @@ mod _ (link : Loaded) (stack : Range) where
               let (fd_at, start_at) = split_arm64 fd (emit start) fd4 h5 in
               mov_reg_runs 1 0 _ n2 omega omega move_at s2.at λ n3 m3 pc3 (b3, r3).
                 let s3 =
-                  wrote 1 (read_xzr n2.cpu.registers 0) _ s2 omega
+                  wrote link stack 1 (read_xzr n2.cpu.registers 0) _ s2 omega
                     (omega only (s2.framed.words.0 0 omega)) m3 b3 r3 in
                 sets link stack 0 0
                   (record { meta = s3.meta; framed = s3.framed; at = pc3; holds = s3.holds }) omega
@@ -313,8 +283,9 @@ mod _ (link : Loaded) (stack : Range) where
                   λ n4 s4 _. sets link stack 3 2 s4 omega omega prot_at λ n5 s5 _.
                     sets link stack 0x1002 3 s5 omega omega flags_at λ n6 s6 _.
                       mov64_runs 4 (2 ^ 64 - 1) _ n6 omega fd_at s6.at λ n7 m7 pc7 (b7, r7).
-                        sets link stack 0 5 (wrote 4 (2 ^ 64 - 1) _ s6 omega omega m7 b7 r7) omega
-                          omega start_at
+                        sets link stack 0 5
+                          (wrote link stack 4 (2 ^ 64 - 1) _ s6 omega omega m7 b7 r7) omega omega
+                          start_at
                           λ n8 s8 _.
                             calls link stack asked_pages (at_least_one first) origin or_null here 0
                               "_mmap" sym_mmap n8
