@@ -8,11 +8,11 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
 from RattleArm64.Decode use decode
 from RattleArm64.Processor use Abi, arm64
 from RattleArm64.Step use Registers, fetch_word
-from RattleArm64.Syntax use brk, trap, udf
+from RattleArm64.Syntax use Instr, brk, trap, udf
 from RattleArm64.Words use trunc
 from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDarwin.Rows use DarwinRow
-from RattleDarwin.SystemCalls use to_system_call
+from RattleDarwin.SystemCalls use is_valid_result, to_system_call
 from RattleDarwinProcess.Dyld use
     LibSysSym, TrampolineTable, prot_rw, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
     sym_pthread, thread_self
@@ -72,12 +72,10 @@ own_service _ symbol r = elim (wait_call symbol r) [
   | none ↦ do some (wakes (← wake_call symbol r) (cond (wakes_every symbol r) none (some 1)))
 ]
 
-abbrev pub trap_service : (word : Option ℕ) → Option Service
-trap_service word = elim (bind word decode) [
-  | some (trap udf _) ↦ some (ends_process panicked)
-  | some (trap brk _) ↦ some (ends_process overflowed)
-  | _ ↦ none
-]
+abbrev pub trap_service : Instr → Option Service
+trap_service (trap udf _) = some (ends_process panicked)
+trap_service (trap brk _) = some (ends_process overflowed)
+trap_service _ = none
 
 abbrev pub OwnAnswer : (main : ThreadEnv) → LibSysSym → (result : ℤ) (returned : ℕ) → Type 0
 OwnAnswer _ sym_mmap (pos start) returned = returned ≡ start
@@ -94,7 +92,7 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
       | some row ↦ only_if (not row.exits) (finds_transfer (transfer_at row r))
       | none ↦ own_service main symbol r
     ]
-    | none ↦ trap_service (fetch_word image r.pc)
+    | none ↦ bind (bind (fetch_word image r.pc) decode) trap_service
   ]
 
   -- After a failed call, a wrapper gives back its variadic argument's room and asks for `errno`.
@@ -107,10 +105,13 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
 
   abbrev pub RowAnswers : DarwinRow → (before : Registers) (result : ℤ) (after : Registers) → Type 0
   RowAnswers row before (pos n) after =
-      (preserves_aapcs64 before after ≡ true)
+      (is_valid_result row.result (pos n) ≡ true)
+      × (preserves_aapcs64 before after ≡ true)
       × (trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result (pos n))
   RowAnswers row before (negsuc n) after =
-      (preserves_aapcs64 (past_failure row before) after ≡ true) × (after.x 0 ≡ 2 ^ 64 - suc n)
+      (is_valid_result row.result (negsuc n) ≡ true)
+      × (preserves_aapcs64 (past_failure row before) after ≡ true)
+      × (after.x 0 ≡ 2 ^ 64 - suc n)
 
   abbrev pub Resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
   Resumes before result after = elim (table.resolve before.pc) [

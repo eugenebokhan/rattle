@@ -1,0 +1,121 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The slot from which each row's wrapper loads the function that it calls.
+
+from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.base.specs.Item use item_id
+from RattleDarwin.Rows use DarwinRow, darwin_rows
+from RattleDarwinProcess.Dyld use LibSysSym, lookup_libsys_name, sym_posix_row
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleLemmas.Proofs.Lists.Maps use get_elem?-map
+from RattleLemmas.Text use codes
+from RattleMiniArm64.MachO use bound_imports, core_imports, got_slot_index, import_names
+from native.Bool use all_below, eqb, leb, of_all_below
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- For each import that dyld may bind, the row whose wrapper calls it, if one does.
+abbrev callers_from : ℕ → List DarwinRow → List (Option ℕ)
+callers_from _ [] = []
+callers_from k (row ∷ rest) =
+    cond row.exits (callers_from (suc k) rest) (some k ∷ callers_from (suc k) rest)
+
+abbrev callers : List (Option ℕ)
+callers = map (λ _. none) core_imports ++ callers_from 0 darwin_rows
+
+abbrev id_at : ℕ → ℕ
+id_at k = elim (get_elem? darwin_rows k) [ some row ↦ item_id [ codes row.name ] | none ↦ 0 ]
+
+abbrev is_bound : (calls : ℕ → Bool) → Option ℕ → Bool
+is_bound calls = elim [ some k ↦ calls (id_at k) | none ↦ true ]
+
+bound_by_callers : (calls : ℕ → Bool) → bound_imports calls ≡ map (is_bound calls) callers
+bound_by_callers _ = refl
+
+-- The slot that a row's wrapper reads is the one where dyld puts the row's own function.
+abbrev is_own_symbol : (k : ℕ) → Option LibSysSym → Bool
+is_own_symbol k (some (sym_posix_row found)) = eqb found k
+is_own_symbol _ _ = false
+
+abbrev is_own_name : (k : ℕ) → Option String → Bool
+is_own_name k (some name) = is_own_symbol k (lookup_libsys_name name)
+is_own_name _ none = false
+
+abbrev is_own_caller : (k : ℕ) → Option (Option ℕ) → Bool
+is_own_caller k (some (some caller)) = eqb caller k
+is_own_caller _ _ = false
+
+abbrev is_own_slot : (k : ℕ) → Option ℕ → Bool
+is_own_slot k (some idx) =
+    leb (8 * (idx + 1)) darwin_page_size
+    && is_own_name k (get_elem? import_names idx)
+    && is_own_caller k (get_elem? callers idx)
+is_own_slot _ none = false
+
+abbrev has_own_slot : ℕ → Bool
+has_own_slot k = elim (get_elem? darwin_rows k) [
+  | some row ↦ row.exits || is_own_slot k (got_slot_index row.symbol)
+  | none ↦ true
+]
+
+all_have_slots : all_below (length darwin_rows) has_own_slot ≡ true
+all_have_slots = refl
+
+pub record OwnSlot (calls : ℕ → Bool) (k : ℕ) (row : DarwinRow) : Type 0 where
+  pub idx : ℕ
+  pub name : String
+  pub at : got_slot_index row.symbol ≡ some idx
+  pub fits : 8 * (idx + 1) ≤ darwin_page_size
+  pub enabled : get_elem? (bound_imports calls) idx ≡ some true
+  pub named : get_elem? import_names idx ≡ some name
+  pub found : lookup_libsys_name name ≡ some (sym_posix_row k)
+
+pub own_slot : (calls : ℕ → Bool) (k : ℕ) (row : DarwinRow)
+    → k < length darwin_rows
+    → get_elem? darwin_rows k ≡ some row
+    → row.exits ≡ false
+    → calls (item_id [ codes row.name ]) ≡ true
+    → OwnSlot calls k row
+own_slot calls k row small is_row returns is_made =
+    let checked = of_all_below (length darwin_rows) has_own_slot all_have_slots k small in
+    by_slot (got_slot_index row.symbol) refl (grind_qf only (rw is_row at checked, returns))
+  where
+    by_symbol : (it : Option LibSysSym) → is_own_symbol k it ≡ true → it ≡ some (sym_posix_row k)
+    by_symbol (some (sym_posix_row found)) same =
+        ap (λ n. some (sym_posix_row n)) (grind_qf only same)
+    by_symbol _ never = absurd (grind_qf only never)
+
+    by_name : (it : Option String)
+        → is_own_name k it ≡ true
+        → (name : String) × (it ≡ some name) × (lookup_libsys_name name ≡ some (sym_posix_row k))
+    by_name (some name) own = (name, refl, by_symbol (lookup_libsys_name name) own)
+    by_name none never = absurd (grind_qf only never)
+
+    by_caller : (it : Option (Option ℕ)) → is_own_caller k it ≡ true → it ≡ some (some k)
+    by_caller (some (some caller)) same = ap (λ n. some (some n)) (grind_qf only same)
+    by_caller _ never = absurd (grind_qf only never)
+
+    by_slot : (it : Option ℕ)
+        → got_slot_index row.symbol ≡ it
+        → is_own_slot k it ≡ true
+        → OwnSlot calls k row
+    by_slot none _ never = absurd (grind_qf only never)
+    by_slot (some idx) at own =
+        let (name, named, found) = by_name (get_elem? import_names idx) (grind_qf only own) in
+        record {
+          idx = idx;
+          name = name;
+          at = at;
+          fits = grind_qf only own;
+          enabled =
+              ap (λ bound. get_elem? bound idx) (bound_by_callers calls)
+              ∙ get_elem?-map (is_bound calls) callers idx
+              ∙ rw (by_caller (get_elem? callers idx) (grind_qf only own), is_row, is_made) refl;
+          named = named;
+          found = found;
+        }

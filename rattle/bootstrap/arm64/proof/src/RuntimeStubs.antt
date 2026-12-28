@@ -9,8 +9,10 @@ from Rattle.object.types use symbol-Runtime as Runtime
 from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use
     holds_of_represents, holds_unit, represents_of_holds
-from RattleArm64.Step use Registers
+from RattleArm64.Step use MayRun, Registers, exec_instr
+from RattleArm64.Syntax use Instr, brk, trap, udf
 from RattleArm64.Words use trunc
+from RattleBehavior.Behavior use overflowed, panicked
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwinProcess.Dyld use
     LibSysSym, is_valid_libsys_sym, sym_os_sync_wait, sym_os_sync_wait_deadline,
@@ -20,11 +22,12 @@ from RattleDarwinProcess.LibSystem use
     WaitCall, map_failed, posix_row_of, preserves_aapcs64, wait_call
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use ThreadEnv
-from RattleDarwinProcess.Services use OwnAnswer, own_service
+from RattleDarwinProcess.Services use OwnAnswer, own_service, trap_service
 from RattleDenotation.Intrinsics use null
 from RattleDenotation.Operations use Builtin, Request, on_memory, on_world
 from RattleFunction.Operations use IsRoutine, number, wake_count
-from RattleFunction.Processor use Cpu, Routine, map_pages, remap_pages, unmap_pages, wait, wake
+from RattleFunction.Processor use
+    Cpu, Rights, Routine, map_pages, overflow, panic, remap_pages, unmap_pages, wait, wake
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Moves use public_is_shared
 from RattleFunction.Simulation use State
@@ -43,23 +46,26 @@ from RattleMiniArm64Proof.Alone use
     Alone, Backs, alone_carries, backs, beginning, linked_build, own_stack, runs_alone, then_on,
     there
 from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, runtime_linked
+from RattleMiniArm64Proof.Main use linked_word
 use RattleMiniArm64Proof.Mapping
 from RattleMiniArm64Proof.Mapping use
     asked_pages, at_least_one, given_pages, maps_with, or_null, unmaps_with
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Services use Carries, Finished, Room, refuses, whole_stack
+from RattleMiniArm64Proof.Stack use fetches
 from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
 use RattleMiniArm64Proof.Waiting
 from RattleMiniArm64Proof.Waiting use Calling, Ends, Goals, answered, wake_request
 from RattleMiniProof.Host use Describes
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
-from RattleThreads.Kernel use IsEnough, Service, kernel_reads, maps, unmaps, waits, wakes
+from RattleThreads.Kernel use
+    IsEnough, Service, ends_process, kernel_reads, maps, unmaps, waits, wakes
 from RattleThreads.Stubs use
     Condition, Does, DoesUnmap, IsCalled, IsPublicIn, Knowledge, MakesRoom, ReturnsOn, ReturnsPages,
     ReturnsValue, RunsWithin, encoding_in, provenance_of, scratch_of
 from native.Bool use eqb
-from std.Bool use Bool, cond, false, not, true
+from std.Bool use Bool, cond, false, not, true, true≢false
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, none-ne-some, some, some-injective
@@ -91,6 +97,43 @@ mod _ (link : Loaded) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) (oth
       → build.host.kernel.Resumes before result after
       → (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
   answers found own resumes = rw (found, own) at resumes
+
+  -- An instruction that runs isn't one of the two traps.
+  not_a_trap : (rights : Rights) (instr : Instr) (cpu : Cpu Registers)
+      → is_some (exec_instr rights instr cpu) ≡ true
+      → trap_service instr ≡ none
+  not_a_trap _ (trap udf _) _ runs = absurd (true≢false (sym runs))
+  not_a_trap _ (trap brk _) _ runs = absurd (true≢false (sym runs))
+  not_a_trap _ _ _ _ = refl
+
+  pub ordinary : (rights : Rights) (cpu : Cpu Registers)
+      → MayRun build.host.image rights cpu
+      → build.host.kernel.service_at cpu.registers ≡ none
+  ordinary rights cpu may =
+      rw ((linked_word link cpu.registers.pc may.word may.fetched).0, may.fetched, may.decoded,
+          not_a_trap rights may.instr cpu may.runs)
+        refl
+
+  pub overflows : (r : Registers)
+      → build.host.image.entry overflow ≡ some r.pc
+      → build.host.kernel.service_at r ≡ some (ends_process overflowed)
+  overflows r entry =
+      let (offset, found, code) = (core link).overflow in
+      let at = runtime_linked link overflow Runtime.Overflow offset refl found in
+      let read =
+        fetches link offset (trap brk 1) 0xd4200020 r.pc code refl
+          (some-injective _ _ (sym entry ∙ at)) in
+      rw ((linked_word link r.pc _ read).0, read) refl
+
+  pub panics : (r : Registers)
+      → build.host.image.entry panic ≡ some r.pc
+      → build.host.kernel.service_at r ≡ some (ends_process panicked)
+  panics r entry =
+      let (offset, found, code) = (core link).panic in
+      let at = runtime_linked link panic Runtime.Panic offset refl found in
+      let read =
+        fetches link offset (trap udf 0) 0 r.pc code refl (some-injective _ _ (sym entry ∙ at)) in
+      rw ((linked_word link r.pc _ read).0, read) refl
 
   abbrev declarations : Declarations
   declarations = as_x86 others.source.program.declarations

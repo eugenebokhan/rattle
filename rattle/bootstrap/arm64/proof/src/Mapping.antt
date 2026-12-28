@@ -317,8 +317,16 @@ mod _ (link : Loaded) (stack : Range) where
                           omega start_at
                           λ n8 s8 _.
                             calls link stack asked_pages (at_least_one first) origin or_null here 0
-                              "_mmap" sym_mmap n8 (omega, refl, refl, refl, refl) s8.meta s8.framed
-                              (moved_arm64 (omega only) find_at) (moved_arm64 (omega only) call_at)
+                              "_mmap" sym_mmap n8
+                              (record {
+                                fits = omega;
+                                enabled = refl;
+                                named = refl;
+                                found = refl;
+                                is_valid = refl;
+                              })
+                              s8.meta s8.framed (moved_arm64 (omega only) find_at)
+                              (moved_arm64 (omega only) call_at)
                               (s8.at
                                 ∙ omega only (size_of-join push_fp_lr c1, replace_size test 1 c3,
                                     size_of-join (mov_reg 1 0) c4, size_of-join (emit any) c5,
@@ -410,7 +418,14 @@ mod _ (link : Loaded) (stack : Range) where
                 let there = jumped link stack _ at2 meta bytes regs in
                 let some_bytes : eqb (origin.cpu.registers.x 1) 0 ≡ false = sym tells ∙ on in
                 calls link stack given_pages (origin.cpu.registers.x 0, origin.cpu.registers.x 1)
-                  origin (λ _. 0) here 1 "_munmap" sym_munmap later (omega, refl, refl, refl, refl)
+                  origin (λ _. 0) here 1 "_munmap" sym_munmap later
+                  (record {
+                    fits = omega;
+                    enabled = refl;
+                    named = refl;
+                    found = refl;
+                    is_valid = refl;
+                  })
                   there.meta there.framed (moved_arm64 (omega only s1) find_at)
                   (moved_arm64 (omega only s1) call_at) (there.at ∙ omega only)
                   (λ r same.

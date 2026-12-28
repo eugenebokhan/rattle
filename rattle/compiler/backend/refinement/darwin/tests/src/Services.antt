@@ -5,6 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
 from Prim.Native.String use String
+from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers
 from RattleArm64.Words use empty_flags, write_le
 from RattleBehavior.Behavior use exited, overflowed, panicked
@@ -99,9 +100,9 @@ sleeping_calls = (refl, refl, refl, refl)
 
 -- `udf #0`, `brk #1` and `nop`.
 pub traps_end :
-    (trap_service (some 0) ≡ some (ends_process panicked))
-    × (trap_service (some 0xd4200020) ≡ some (ends_process overflowed))
-    × (trap_service (some 0xd503201f) ≡ none)
+    (bind (decode 0) trap_service ≡ some (ends_process panicked))
+    × (bind (decode 0xd4200020) trap_service ≡ some (ends_process overflowed))
+    × (bind (decode 0xd503201f) trap_service ≡ none)
 traps_end = (refl, refl, refl)
 
 -- No register is wider than 64 bits, so no call can return with a wider value in one.

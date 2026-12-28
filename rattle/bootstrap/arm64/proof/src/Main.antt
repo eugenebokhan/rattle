@@ -83,6 +83,14 @@ mod _ (link : Loaded) where
   abbrev initial : DarwinProcess
   initial = init_process (file link) link.launch
 
+  -- No libSystem call starts at an address that holds code.
+  pub linked_word : (pc w : ℕ)
+      → fetch_word (image link) pc ≡ some w
+      → (link.launch.table.resolve pc ≡ none) × (fetch_exec_word initial pc ≡ some w)
+  linked_word pc w read =
+      fetched_word link.dest (file link) link.launch link.valid refl pc w
+        (sym (fetch_same_code (image_of_process initial) (image link) pc (same_code link)) ∙ read)
+
   -- The main thread's `errno`, which a failed call writes.
   abbrev pub is_errno : ℕ → Bool
   is_errno = in_range (range link.launch.errno_addr 4)
@@ -127,11 +135,7 @@ mod _ (link : Loaded) where
           × (fetch_exec_word p before.registers.pc ≡ some w)
     fetch w read =
         let regs = before.registers in
-        let word =
-          fetch_same_code (image_of_process initial) (image link) regs.pc (same_code link) in
-        let (outside, got) =
-          fetched_word link.dest (file link) link.launch link.valid refl regs.pc w
-            (sym word ∙ read) in
+        let (outside, got) = linked_word regs.pc w read in
         (rw cur.active.bindings outside, cur.active.fetch regs w got)
 
     pub linked_instruction : (rights : Rights)

@@ -10,7 +10,7 @@ from RattleDarwin.Rows use
     pollfds
 from RattleDarwin.SystemCalls use
     arg_nat_at, build_param, collect_params, darwin_calls, darwin_row, extract_nat, is_path,
-    max_iosize, to_system_call
+    max_iosize, passes, to_system_call
 from RattleDenotation.Platform use Buffer, Event, Exchange, Footprint, SystemCall, calls_in
 from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Options use only_if
@@ -216,19 +216,11 @@ with_head ops1 ops2 idx path_size p same = go_p p
     go_p : (pk : ParamKind)
         → same_part (build_param ops1 idx path_size pk) (build_param ops2 idx path_size pk)
     go_p ParamKind.narrow =
-        let body : Option ℕ → Option (List ℕ × List Buffer × List Buffer) = elim [
-          | some n ↦ cond (ltb n (2 ^ 32)) (some ([ n ], [], [])) none
-          | none ↦ none
-        ] in
-        subst⁻¹ (λ o. same_part (body o) (body (arg_nat_at ops2 idx))) (eq_nat idx)
-          (refl_part (body (arg_nat_at ops2 idx)))
+        with_ptr idx (passes 32) (λ _ _ _. tt) (get_elem? ops1 idx) (get_elem? ops2 idx) refl refl
+          (same idx)
     go_p ParamKind.wide =
-        let body : Option ℕ → Option (List ℕ × List Buffer × List Buffer) = elim [
-          | some n ↦ cond (ltb n (2 ^ 64)) (some ([ n ], [], [])) none
-          | none ↦ none
-        ] in
-        subst⁻¹ (λ o. same_part (body o) (body (arg_nat_at ops2 idx))) (eq_nat idx)
-          (refl_part (body (arg_nat_at ops2 idx)))
+        with_ptr idx (passes 64) (λ _ _ _. tt) (get_elem? ops1 idx) (get_elem? ops2 idx) refl refl
+          (same idx)
     go_p path =
         same_opt_eq path_size
           (λ sz q.

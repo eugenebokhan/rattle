@@ -423,6 +423,15 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                                   ∙ ap (λ (s : Cpu Registers). s.registers.tpidrro) start;
                             })))))
 
+pub fetches : (link : Loaded) (offset : ℕ) (instr : Instr) (word pc : ℕ)
+    → Present link offset (emit instr)
+    → encode instr ≡ some word
+    → pc ≡ base link + offset
+    → fetch_word (image link) pc ≡ some (word % 2 ^ 32)
+fetches link offset instr word pc placed encoded at =
+    let (opcode, same, fetched) = emit_at instr (loaded_at link offset _ placed) in
+    rw (at, ← some-injective opcode word (sym same ∙ encoded)) fetched
+
 -- The linked traps use the same instruction fetch as ordinary code.
 mod _ (link : Loaded) (process : DarwinProcess) (tid : ThreadId) (regs : Registers)
     (live : process.ended ≡ none) (running : process.tasks tid ≡ ready regs)
@@ -437,8 +446,7 @@ mod _ (link : Loaded) (process : DarwinProcess) (tid : ThreadId) (regs : Registe
       → (process.loaded.table.resolve regs.pc ≡ none)
         × (fetch_exec_word process regs.pc ≡ some (word % 2 ^ 32))
   fetch_trap offset instr word placed encoded pc =
-      let (opcode, same, fetched) = emit_at instr (loaded_at link offset _ placed) in
-      fetch _ (rw (pc, ← some-injective opcode word (sym same ∙ encoded)) fetched)
+      fetch _ (fetches link offset instr word regs.pc placed encoded pc)
 
   pub overflow_step :
       (image link).entry overflow ≡ some regs.pc

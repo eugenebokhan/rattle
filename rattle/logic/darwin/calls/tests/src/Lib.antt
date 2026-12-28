@@ -8,7 +8,7 @@ from RattleDarwin.SystemCalls use darwin_calls
 from RattleDenotation.Platform use SystemCall, map_refused
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Options use bind, is_some
-from RattleLanguage.Syntax use u64
+from RattleLanguage.Syntax use u32, u64, u8
 from RattleLanguage.Value use Pointer, Value, no_provenance, ptr, uninit
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
@@ -156,6 +156,21 @@ pub open_needs_the_path_size :
       (λ (call : SystemCall). call.footprint (λ _. uninit) (λ _. uninit) [ ptr path_at ])
     ≡ none
 open_needs_the_path_size = refl
+
+-- A register holds no definite value for a 32-bit parameter if the operand has only 8 bits, nor for a
+-- 64-bit one if it has only 32.
+pub refuses_operands_too_small :
+    (bind
+        (darwin_calls "close")
+        (λ (call : SystemCall). call.footprint (λ _. uninit) (λ _. uninit) [ Value.int u8 (pos 1) ])
+      ≡ none)
+    × (bind (darwin_calls "lseek") (λ (call : SystemCall).
+          call.footprint
+            (λ _. uninit)
+            (λ _. uninit)
+            [ Value.int u32 (pos 1), Value.int u32 (pos 0), Value.int u32 (pos 0) ])
+        ≡ none)
+refuses_operands_too_small = (refl, refl)
 
 pub open_accepts_a_path_ending_in_zero :
     elim (darwin_calls "open") [

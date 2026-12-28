@@ -11,8 +11,8 @@ from RattleDarwin.Rows use
 from RattleDenotation.Intrinsics use null
 from RattleDenotation.Platform use Buffer, Footprint, SystemCall
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use all, find, only_if
-from RattleLanguage.Value use Pointer, Value, ptr, to_bits
+from RattleLanguage.Options use all, bind, find, only_if
+from RattleLanguage.Value use Pointer, Value, ptr, to_bits, width
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_elem?, get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
@@ -60,16 +60,24 @@ extract_ptr _ = none
 abbrev pub arg_nat_at : List Value → ℕ → Option ℕ
 arg_nat_at ops idx = elim (get_elem? ops idx) [ some v ↦ extract_nat v | none ↦ none ]
 
+-- A register holds all the bits of an argument only if the operand has that many. The ABI says nothing
+-- about the bits above a narrower one.
+abbrev pub passes : (bits : ℕ) → Value → Option (List ℕ × List Buffer × List Buffer)
+passes bits (Value.int ty z) =
+    only_if (leb bits (width ty) && leb (width ty) 64 && ltb (to_bits ty z) (2 ^ bits))
+      ([ to_bits ty z ], [], [])
+passes _ _ = none
+
 -- Extract buffer footprint purely from pointer addresses and explicit sizes (never provenance).
 -- The operands are the call's arguments, and then the size of each path, which the call doesn't take.
 abbrev pub build_param :
     List Value → (idx size_idx : ℕ) → ParamKind → Option (List ℕ × List Buffer × List Buffer)
-build_param ops idx _ ParamKind.narrow = elim (arg_nat_at ops idx) [
-  | some n ↦ cond (ltb n (2 ^ 32)) (some ([ n ], [], [])) none
+build_param ops idx _ ParamKind.narrow = elim (get_elem? ops idx) [
+  | some v ↦ passes 32 v
   | none ↦ none
 ]
-build_param ops idx _ ParamKind.wide = elim (arg_nat_at ops idx) [
-  | some n ↦ cond (ltb n (2 ^ 64)) (some ([ n ], [], [])) none
+build_param ops idx _ ParamKind.wide = elim (get_elem? ops idx) [
+  | some v ↦ passes 64 v
   | none ↦ none
 ]
 build_param ops idx size_idx path = elim (get_elem? ops idx) [

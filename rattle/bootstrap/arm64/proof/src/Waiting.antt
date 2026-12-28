@@ -128,6 +128,14 @@ mod _ (link : Loaded) (stack : Range) where
     pub tpidrro : new.registers.tpidrro ≡ old.registers.tpidrro
     pub bytes : new.bytes ≡ old.bytes
 
+  -- At the entry of what a GOT slot names, called from `now`.
+  pub record Entered (now later : State (cpu link)) (target return : ℕ) : Type 0 where
+    pub meta : SameMeta now later
+    pub kept : Keeps now.cpu later.cpu
+    pub at : later.cpu.registers.pc ≡ target
+    pub back : later.cpu.registers.x 30 ≡ return
+    pub x : (i : ℕ) → i < 16 → later.cpu.registers.x i ≡ now.cpu.registers.x i
+
   reframe : {origin old new : State (cpu link)}
       → Framed link stack origin old
       → SameMeta old new
@@ -337,15 +345,67 @@ mod _ (link : Loaded) (stack : Range) where
             }))
             there λ i. rw same refl
 
+    -- One call through the GOT, whatever the code around it keeps on the stack.
+    pub calls_slot : (here idx : ℕ) (name : String) (symbol : LibSysSym) (now : State (cpu link))
+        → Imported idx name symbol
+        → WordsWellFormed now.cpu.registers
+        → let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx in
+          AtArm64 setting.image find (base link + here)
+          → AtArm64 setting.image (emit (branch_reg blr 16)) (past find (base link + here))
+          → now.cpu.registers.pc ≡ base link + here
+          → ((later : State (cpu link))
+              → Entered now later
+                  (link.launch.table.addr_of symbol)
+                  (past (emit (branch_reg blr 16)) (past find (base link + here)))
+              → Goal later)
+          → Goal now
+    calls_slot here idx name symbol now import well_formed find_at call_at at_pc reached =
+        let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx in
+        let call = branch_reg blr 16 in
+        let used = size_of_emit_valid call call_at.placed.is_valid in
+        let from = past find (base link + here) in
+        let back = past (emit call) from in
+        let ends : back ≡ from + 4 = rw used refl in
+        let low : from + 4 < 2 ^ 47 = omega only (ends_low_arm64 call_at, used) in
+        let target = link.launch.table.addr_of symbol in
+        carries.by_image λ has_image.
+          slot_runs link stack here idx name symbol now import.fits import.enabled import.named
+            import.found import.is_valid has_image find_at at_pc
+            λ mid to_mid mid_pc bound.
+              let r = mid.cpu.registers in
+              let into : Cpu Registers = record mid.cpu {
+                registers = record (write_xzr true 30 (from + 4) r) { pc = target };
+              } in
+              let there = after_instruction (cpu link) setting mid into in
+              let words = bound.words well_formed in
+              step_det {Holds = Goal} call call from mid into call_at
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+                (grind_qf only (mid_pc, bound.there, low, words.0 16 omega,
+                  link.launch.table.in_island symbol import.is_valid,
+                  link.launch.table.aligned_island))
+                mid_pc
+                (reached there (record {
+                  meta = same_meta_trans to_mid (stepped link stack mid into);
+                  kept = record {
+                    words = (λ i lt. grind_qf only (words.0 i lt, low), words.1);
+                    sp = bound.sp;
+                    gpr = λ i lo hi.
+                        grind_qf only (lo, hi, bound.x i (omega only lo) (omega only lo));
+                    v = bound.v;
+                    tpidrro = bound.tpidrro;
+                    bytes = bound.bytes;
+                  };
+                  at = refl;
+                  back = grind_qf only (low, ends);
+                  x = λ i small.
+                      grind_qf only (small, bound.x i (omega only small) (omega only small));
+                }))
+
     pub calls :
         {After : Goals} {A : Type 0} (ask : LibSysSym → Registers → Option A) (it : A)
         (origin : State (cpu link)) (gives : ℕ → ℕ) (here idx : ℕ) (name : String)
         (symbol : LibSysSym) (now : State (cpu link))
-        → (8 * (idx + 1) ≤ darwin_page_size)
-          × (get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true)
-          × (get_elem? import_names idx ≡ some name)
-          × (lookup_libsys_name name ≡ some symbol)
-          × (is_valid_libsys_sym symbol ≡ true)
+        → Imported idx name symbol
         → SameMeta origin now
         → Framed link stack origin now
         → let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx in
@@ -358,51 +418,19 @@ mod _ (link : Loaded) (stack : Range) where
           → Tail After gives (past (emit (branch_reg blr 16)) (past find (base link + here)))
           → ((later : State (cpu link)) → Calling After ask it origin gives later → Goal later)
           → Goal now
-    calls ask it origin gives here idx name symbol now (fits, enabled, named, found, ok) meta framed
-          find_at call_at at_pc asks next reached =
-        let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 idx in
-        let call = branch_reg blr 16 in
-        let used = size_of_emit_valid call call_at.placed.is_valid in
-        let from = past find (base link + here) in
-        let back = past (emit call) from in
-        let ends : back ≡ from + 4 = rw used refl in
-        let low : from + 4 < 2 ^ 47 = omega only (ends_low_arm64 call_at, used) in
-        let target = link.launch.table.addr_of symbol in
-        carries.by_image λ has_image.
-          slot_runs link stack here idx name symbol now fits enabled named found ok has_image
-            find_at at_pc
-            λ mid to_mid mid_pc bound.
-              let r = mid.cpu.registers in
-              let into : Cpu Registers = record mid.cpu {
-                registers = record (write_xzr true 30 (from + 4) r) { pc = target };
-              } in
-              let there = after_instruction (cpu link) setting mid into in
-              let words = bound.words framed.words in
-              let to_there = same_meta_trans to_mid (stepped link stack mid into) in
-              step_det {Holds = Goal} call call from mid into call_at
-                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
-                (grind_qf only (mid_pc, bound.there, low, words.0 16 omega,
-                  link.launch.table.in_island symbol ok, link.launch.table.aligned_island))
-                mid_pc
-                (reached _ (record {
-                  symbol = symbol;
-                  is_valid = ok;
-                  at = refl;
-                  asks = asks into.registers λ i small.
-                      grind_qf only (small, bound.x i (omega only small) (omega only small));
-                  meta = same_meta_trans meta to_there;
-                  framed = reframe framed to_there (record {
-                    words = (λ i lt. grind_qf only (words.0 i lt, low), words.1);
-                    sp = bound.sp;
-                    gpr = λ i lo hi.
-                        grind_qf only (lo, hi, bound.x i (omega only lo) (omega only lo));
-                    v = bound.v;
-                    tpidrro = bound.tpidrro;
-                    bytes = bound.bytes;
-                  });
-                  resumes = λ caller later has' same frame here'.
-                      next caller later has' same frame (here' ∙ grind_qf only (low, ends));
-                }))
+    calls _ _ origin _ here idx name symbol now import meta framed find_at call_at at_pc asks next
+          reached =
+        calls_slot here idx name symbol now import framed.words find_at call_at at_pc
+          λ later entered. reached later (record {
+            symbol = symbol;
+            is_valid = import.is_valid;
+            at = entered.at;
+            asks = asks later.cpu.registers entered.x;
+            meta = same_meta_trans meta entered.meta;
+            framed = reframe framed entered.meta entered.kept;
+            resumes = λ caller later has same frame at.
+                next caller later has same frame (at ∙ entered.back);
+          })
 
     pub goes :
         {origin now : State (cpu link)} {args : ℕ → ℕ} {pc : ℕ} (instr : Instr) (after : Registers)
@@ -603,9 +631,8 @@ mod _ (link : Loaded) (stack : Range) where
             start.at
             (λ holds later meta bytes regs.
               let there = jumped _ start meta bytes regs in
-              calls ask it origin (λ _. 0) two_off second name2 symbol2 later
-                (i2.fits, i2.enabled, i2.named, i2.found, i2.is_valid) there.meta there.framed
-                (moved_arm64 (omega only (s1, s2)) find2_at)
+              calls ask it origin (λ _. 0) two_off second name2 symbol2 later i2 there.meta
+                there.framed (moved_arm64 (omega only (s1, s2)) find2_at)
                 (moved_arm64 (omega only (s1, s2)) blr2_at) (there.at ∙ omega only)
                 (λ r same. asks2 holds r λ i small. same i small ∙ there.holds i small)
                 (λ caller last has more framed at.
@@ -613,10 +640,9 @@ mod _ (link : Loaded) (stack : Range) where
                 next)
             λ holds later meta bytes regs.
               let there = jumped _ start meta bytes regs in
-              calls ask it origin (λ _. 0) one_off first name1 symbol1 later
-                (i1.fits, i1.enabled, i1.named, i1.found, i1.is_valid) there.meta there.framed
-                (moved_arm64 (omega only s1) find1_at) (moved_arm64 (omega only s1) blr1_at)
-                (there.at ∙ omega only)
+              calls ask it origin (λ _. 0) one_off first name1 symbol1 later i1 there.meta
+                there.framed (moved_arm64 (omega only s1) find1_at)
+                (moved_arm64 (omega only s1) blr1_at) (there.at ∙ omega only)
                 (λ r same. asks1 holds r λ i small. same i small ∙ there.holds i small)
                 (λ caller back has more framed at.
                   jump_runs {Holds = After caller 0}
