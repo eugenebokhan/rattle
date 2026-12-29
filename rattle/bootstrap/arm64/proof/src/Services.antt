@@ -26,7 +26,7 @@ from RattleFunction.Proofs.Frame use private_unless_owned, stack_is_low
 from RattleFunction.Simulation use
     IsCall, IsReturn, Reaches, State, after_instruction, assumes, by_instruction, plain_rights
 from RattleLanguage.Bytes use Range, end_of, in_range
-from RattleLanguage.Options use any
+from RattleLanguage.Options use any, is_some
 from RattleLanguage.Value use Value
 from RattleMini.Code use ◌++◌
 from RattleMiniArm64.Code use emit, mov64_fixed
@@ -45,8 +45,8 @@ from RattleMiniArm64Proof.Placed use
     size_of_mov64_fixed, split_arm64
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Step use
-    Leads, Moves, SameMeta, emit_runs, mov64_fixed_runs, reaches_moves, read_le_eq_load,
-    same_meta_after, same_meta_trans, step_det, write_le_eq_stored
+    Leads, Moves, SameMeta, emit_runs, mov64_fixed_runs, read_le_eq_load, same_meta_after,
+    same_meta_trans, step_det, write_le_eq_stored
 from RattleMiniProof.Host use Describes
 from RattleMiniProof.Machine.Placed use past
 from native.Bool use leb
@@ -279,6 +279,35 @@ mod _ (link : Loaded) (stack : Range) where
       grind_qf only (sp, at_pc, aligned, low, room, after, first, second, one, two,
         read_le_eq_load 8 fp now.cpu.bytes, read_le_eq_load 8 (fp + 8) now.cpu.bytes)
 
+  -- A slot holds the address that the loader bound, wherever memory holds the image.
+  pub slot_holds : (idx : ℕ) (name : String) (symbol : LibSysSym) (bytes : ℕ → ℕ)
+      → 8 * (idx + 1) ≤ darwin_page_size
+      → get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true
+      → get_elem? import_names idx ≡ some name
+      → lookup_libsys_name name ≡ some symbol
+      → is_valid_libsys_sym symbol ≡ true
+      → ((a n : ℕ) → setting.image.bytes a ≡ some n → bytes a ≡ n)
+      → let cell = link.launch.slide + (file link).data_const.vmaddr + 8 * idx in
+        let target = link.launch.table.addr_of symbol in
+        (read_le 8 bytes cell ≡ target)
+        × ((cell + 8 < 2 ^ 47) × (target < 2 ^ 47))
+        × ((a : ℕ) → cell ≤ a → a < cell + 8 → is_some (setting.image.bytes a) ≡ true)
+  slot_holds idx name symbol bytes fits enabled named found ok image =
+      let l = link.launch in
+      let f = file link in
+      let ram = (init_process f l).mem.ram in
+      let cell = l.slide + f.data_const.vmaddr + 8 * idx in
+      let bound =
+        loaded_binding link.dest f l link.valid (bound_imports (calls_made link.hints)) import_names
+          refl idx name symbol (grind_qf only (link.valid, fits)) enabled named found ok in
+      let in_image : (a : ℕ) → cell ≤ a → a < cell + 8 → setting.image.bytes a ≡ some (ram a) =
+        λ a low high. grind_qf only (link.valid, fits, low, high) in
+      (read_congr 8 cell bytes ram
+            (λ i inside. image (cell + i) (ram (cell + i)) (in_image (cell + i) omega omega))
+          ∙ bound.0,
+        grind_qf only (link.valid, fits, l.table.in_island symbol ok, l.table.aligned_island),
+        λ a low high. grind_qf only (in_image a low high))
+
   mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
     instance abbrev pub moves : Moves Goal
     moves = record { setting = setting; by_one = carries.by_one }
@@ -384,7 +413,6 @@ mod _ (link : Loaded) (stack : Range) where
         let sizes = link.hints.sizes in
         let l = link.launch in
         let f = file link in
-        let initial = init_process f l in
         let pc = base link + here in
         let cell = l.slide + f.data_const.vmaddr + 8 * idx in
         let target = l.table.addr_of symbol in
@@ -409,20 +437,8 @@ mod _ (link : Loaded) (stack : Range) where
         let s5 = size_of_emit_valid add p5.placed.is_valid in
         let s6 = size_of_emit_valid load p6.placed.is_valid in
         let low : pc + 48 < 2 ^ 47 = omega only (ends_low_arm64 p6, s1, s2, s3, s4, s5, s6) in
-        let bound =
-          loaded_binding link.dest f l link.valid (bound_imports (calls_made link.hints))
-            import_names refl idx name symbol (grind_qf only (link.valid, fits)) enabled named found
-            ok in
-        let in_image : (i : ℕ)
-            → i < 8
-            → setting.image.bytes (cell + i) ≡ some (initial.mem.ram (cell + i)) =
-          λ i inside. grind_qf only (link.valid, fits, inside) in
-        let got : read_le 8 now.cpu.bytes cell ≡ target =
-          read_congr 8 cell now.cpu.bytes initial.mem.ram
-            (λ i inside. image (cell + i) (initial.mem.ram (cell + i)) (in_image i inside))
-          ∙ bound.0 in
-        let small : (cell + 8 < 2 ^ 47) × (target < 2 ^ 47) =
-          grind_qf only (link.valid, fits, l.table.in_island symbol ok, l.table.aligned_island) in
+        let (got, small, in_image) =
+          slot_holds idx name symbol now.cpu.bytes fits enabled named found ok image in
         let r = now.cpu.registers in
         let r1 = record (write_xzr true 16 pc r) { pc = pc + 4 } in
         let c1 : Cpu Registers = record now.cpu { registers = r1 } in
@@ -458,11 +474,7 @@ mod _ (link : Loaded) (stack : Range) where
                       λ st5 m5 pc5 e5.
                         let may =
                           all_read_of_in {abi = abi} {setting = setting} {now = st5} cell 8
-                            λ a lo hi.
-                              let i = a - cell in
-                              let same_place : cell + i ≡ a = omega only lo in
-                              let present = rw same_place at (in_image i (omega only (lo, hi))) in
-                              grind_qf only present in
+                            λ a lo hi. grind_qf only (in_image a lo hi) in
                         emit_runs load _ st5 c6 (moved_arm64 (omega only (s1, s2, s3, s4, s5)) p6)
                           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
                           (grind_qf only

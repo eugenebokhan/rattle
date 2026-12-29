@@ -29,8 +29,8 @@ from RattleMini.Linker.Slots use named
 from RattleMini.Program use as_contents
 from RattleMiniArm64.Code use
     Code, add_imm, emit, invalid, is_valid, jump, jump_back, jump_if, jump_if_size, jump_size,
-    load_at, load_below, mov64, mov64_fixed, mov_from_sp, mov_reg, mov_to_sp, nothing, scratch0,
-    scratch1, size_of, store_at, sub_imm, ◌++◌
+    load_at, mov64, mov64_fixed, mov_from_sp, mov_reg, mov_to_sp, nothing, scratch0, scratch1,
+    size_of, store_at, sub_imm, ◌++◌
 from RattleMiniArm64.Directory use Sizes, marker_offset, start_of
 from RattleMiniArm64.MachO use got_slot_index, got_slot_offset
 from RattleMiniArm64.Statements.Calls use image_base_at
@@ -314,7 +314,7 @@ region_size_code sizes stack_size =
     ++ mov64_fixed scratch0 (2 ^ 47)
     ++ emit (add_sub_shift true true true lsl scratch0 0 2 31)
     ++ emit (cond_select true csel scratch0 Condition.cc 2 2)
-    ++ mov64_fixed scratch0 (stack_overhead + darwin_page_size - 1)
+    ++ mov64_fixed scratch0 (stack_overhead + darwin_page_size)
     ++ emit (add_sub_shift true false false lsl scratch0 0 2 2)
     ++ emit (bitfield true ubfm 14 63 2 2)
     ++ emit (bitfield true ubfm 50 49 2 2)
@@ -322,15 +322,16 @@ region_size_code sizes stack_size =
     ++ emit (add_sub_shift true false false lsl scratch0 0 2 21)
 
 -- The new thread's entry, which gets the address of its message in `X0`. It first detaches itself,
--- so that libpthread frees it at its end.
-unfoldable pub child_code : Sizes → (here_off : ℕ) → Code
-child_code sizes here_off =
+-- so that libpthread frees it at its end. X20 keeps the SP of the stack that libpthread gave it.
+abbrev pub child_starts : (here_off : ℕ) → Code
+child_starts here_off =
     let saves = mov_reg 19 0 ++ mov_from_sp 20 in
-    saves
-    ++ image_base_at 22 scratch1 (here_off + size_of saves)
-    ++ call_got_x22 sizes "_pthread_self"
-    ++ call_got_x22 sizes "_pthread_detach"
-    ++ load_at Bits64 false 19 0 9
+    saves ++ image_base_at 22 scratch1 (here_off + size_of saves)
+
+-- It takes its message, and points X28, X27 and SP into its region. X23 ends as the region's start.
+abbrev pub child_enters : Sizes → Code
+child_enters sizes =
+    load_at Bits64 false 19 0 9
     ++ load_at Bits64 false 19 8 0
     ++ load_at Bits64 false 19 16 21
     ++ add_imm 23 19 message_size scratch0
@@ -341,77 +342,123 @@ child_code sizes here_off =
     ++ mov64_fixed scratch0 (locals_bytes sizes)
     ++ emit (add_sub_shift true false false lsl scratch0 0 23 23)
     ++ emit (add_sub_shift true true false lsl 21 0 23 23)
-    ++ add_imm 27 23 reserve scratch0
-    ++ load_below Bits64 9 8 9
+    ++ mov64_fixed scratch0 reserve
+    ++ emit (add_sub_shift true false false lsl scratch0 0 23 27)
+    ++ sub_imm 9 9 8 scratch0
+    ++ load_at Bits64 false 9 0 9
     ++ mov_to_sp 19
-    ++ emit (branch_reg blr 9)
-    ++ mov_to_sp 20
+
+-- It finds out where to end before it gives up its memory.
+abbrev pub child_ends : Sizes → (exit_slot : ℕ) → Code
+child_ends sizes exit_slot =
+    mov_to_sp 20
+    ++ load_slot sizes 22 exit_slot
+    ++ mov_reg 24 scratch0
     ++ mov_reg 0 23
     ++ mov_reg 1 21
-    ++ call_got_x22 sizes "_munmap"
-    ++ emit (mov_wide true movz 0 0 0)
-    ++ call_got_x22 sizes "_pthread_exit"
-    ++ emit (trap udf 0)
 
--- `Spawn(function, argument, size)` returns whether it started a thread. `_pthread_create` stores the
--- thread's id once the thread may already run, so it stores it where nobody looks: in the page that
--- the layout keeps for tables, which arm64 code doesn't have.
+unfoldable pub child_code : Sizes → (here_off : ℕ) → Code
+child_code sizes here_off =
+    child_starts here_off
+    ++ call_got_x22 sizes "_pthread_self"
+    ++ call_got_x22 sizes "_pthread_detach"
+    ++ child_enters sizes
+    ++ emit (branch_reg blr 9)
+    ++ elim (got_slot_index "_pthread_exit") [ none ↦ invalid | some idx ↦ child_ends sizes idx ]
+    ++ call_got_x22 sizes "_munmap"
+    ++ emit (branch_reg blr 24)
+
+abbrev pub spawn_saves : Code
+spawn_saves =
+    push_fp_lr
+    ++ emit (add_sub_imm 1 1 0 0 32 31 31)
+    ++ emit (load_store_pair false false false 8 pair_offset 0 31 19 20)
+    ++ emit (load_store_pair false false false 8 pair_offset 2 31 21 22)
+    ++ mov_reg 19 0
+    ++ mov_reg 20 1
+
+-- Up to its request for the region, whose size stays in X21.
+abbrev pub spawn_asks_memory : Sizes → (here_off stack_size : ℕ) → Code
+spawn_asks_memory sizes here_off stack_size =
+    let head = spawn_saves ++ region_size_code sizes stack_size in
+    head
+    ++ image_base_at 22 scratch1 (here_off + size_of head)
+    ++ emit (mov_wide true movz 0 0 0)
+    ++ mov_reg 1 21
+    ++ emit (mov_wide true movz 0 3 2)
+    ++ emit (mov_wide true movz 0 0x1002 3)
+    ++ mov64_fixed 4 (2 ^ 64 - 1)
+    ++ emit (mov_wide true movz 0 0 5)
+
+abbrev pub spawn_returns : (answer : ℕ) → Code
+spawn_returns answer =
+    emit (mov_wide true movz 0 answer 0)
+    ++ emit (load_store_pair false true false 8 pair_offset 0 31 19 20)
+    ++ emit (load_store_pair false true false 8 pair_offset 2 31 21 22)
+    ++ emit (add_sub_imm 1 0 0 0 32 31 31)
+    ++ pop_fp_lr_ret
+
+-- X0 is the region's start, and X3 becomes the address of the message at the top of its stack.
+abbrev pub spawn_finds_message : Sizes → Code
+spawn_finds_message sizes =
+    emit (add_sub_shift true false false lsl 21 0 0 3)
+    ++ mov64_fixed scratch0 (locals_bytes sizes + message_size)
+    ++ emit (add_sub_shift true true false lsl scratch0 0 3 3)
+
+-- `_pthread_create` stores the thread's id once the thread may already run, so it stores it where
+-- nobody looks: in the page that the layout keeps for tables, which arm64 code doesn't have.
+abbrev pub spawn_asks_thread : Sizes → (to_child : ℕ) → Code
+spawn_asks_thread sizes to_child =
+    mov_reg 19 0
+    ++ emit (adr false to_child 2)
+    ++ emit (mov_wide true movz 0 0 1)
+    ++ mov64_fixed 0 (start_of sizes Tables)
+    ++ emit (add_sub_shift true false false lsl 22 0 0 0)
+
+-- X19 is the region's start.
+abbrev pub spawn_gives_back : Sizes → Code
+spawn_gives_back sizes =
+    mov_reg 0 19 ++ mov_reg 1 21 ++ call_got_x22 sizes "_munmap" ++ spawn_returns 0
+
+-- What it does once `_pthread_create` has answered.
+abbrev pub spawn_answers : Sizes → Code
+spawn_answers sizes =
+    emit (add_sub_imm 0 1 1 0 0 0 31)
+    ++ jump_if ne (size_of (spawn_returns 1))
+    ++ spawn_returns 1
+    ++ spawn_gives_back sizes
+
+abbrev pub spawn_creates : Sizes → (to_child : ℕ) → Code
+spawn_creates sizes to_child =
+    spawn_asks_thread sizes to_child ++ call_got_x22 sizes "_pthread_create"
+
+-- From the instruction that gets the child's address, which is the second of `spawn_creates`.
+abbrev pub distance_to_child : Sizes → ℕ
+distance_to_child sizes =
+    size_of (spawn_creates sizes 0) - size_of (mov_reg 19 0) + size_of (spawn_answers sizes)
+
+-- What it does once `_mmap` has answered.
+abbrev pub after_mapping : Sizes → Code
+after_mapping sizes =
+    emit (add_sub_imm 1 0 1 0 1 0 31)
+    ++ jump_if ne (size_of (spawn_returns 0))
+    ++ spawn_returns 0
+    ++ spawn_finds_message sizes
+    ++ store_at Bits64 3 0 19
+    ++ store_at Bits64 3 8 20
+    ++ store_at Bits64 3 16 21
+    ++ spawn_creates sizes (distance_to_child sizes)
+    ++ spawn_answers sizes
+
+abbrev pub parent_code : Sizes → (here_off stack_size : ℕ) → Code
+parent_code sizes here_off stack_size =
+    spawn_asks_memory sizes here_off stack_size ++ call_got_x22 sizes "_mmap" ++ after_mapping sizes
+
+-- `Spawn(function, argument, size)` returns whether it started a thread.
 unfoldable pub spawn_code : Sizes → (here_off stack_size : ℕ) → Code
 spawn_code sizes here_off stack_size =
-    let leaves =
-      emit (load_store_pair false true false 8 pair_offset 0 31 19 20)
-      ++ emit (load_store_pair false true false 8 pair_offset 2 31 21 22)
-      ++ emit (add_sub_imm 1 0 0 0 32 31 31)
-      ++ pop_fp_lr_ret in
-    let head =
-      push_fp_lr
-      ++ emit (add_sub_imm 1 1 0 0 32 31 31)
-      ++ emit (load_store_pair false false false 8 pair_offset 0 31 19 20)
-      ++ emit (load_store_pair false false false 8 pair_offset 2 31 21 22)
-      ++ mov_reg 19 0
-      ++ mov_reg 20 1
-      ++ region_size_code sizes stack_size in
-    let maps =
-      image_base_at 22 scratch1 (here_off + size_of head)
-      ++ emit (mov_wide true movz 0 0 0)
-      ++ mov_reg 1 21
-      ++ emit (mov_wide true movz 0 3 2)
-      ++ emit (mov_wide true movz 0 0x1002 3)
-      ++ mov64 4 (2 ^ 64 - 1)
-      ++ emit (mov_wide true movz 0 0 5)
-      ++ call_got_x22 sizes "_mmap" in
-    let refuses = emit (mov_wide true movz 0 0 0) ++ leaves in
-    let test_map = emit (add_sub_imm 1 0 1 0 1 0 31) in
-    let tells =
-      emit (add_sub_shift true false false lsl 21 0 0 3)
-      ++ mov64_fixed scratch0 (locals_bytes sizes + message_size)
-      ++ emit (add_sub_shift true true false lsl scratch0 0 3 3)
-      ++ store_at Bits64 3 0 19
-      ++ store_at Bits64 3 8 20
-      ++ store_at Bits64 3 16 21
-      ++ mov_reg 19 0 in
-    let creates = λ (to_child : ℕ).
-      emit (adr false to_child 2)
-      ++ emit (mov_wide true movz 0 0 1)
-      ++ mov64_fixed 0 (start_of sizes Tables)
-      ++ emit (add_sub_shift true false false lsl 22 0 0 0)
-      ++ call_got_x22 sizes "_pthread_create"
-      ++ emit (add_sub_imm 0 1 1 0 0 0 31) in
-    let succeeds = emit (mov_wide true movz 0 1 0) ++ leaves in
-    let gives_back = mov_reg 0 19 ++ mov_reg 1 21 ++ call_got_x22 sizes "_munmap" ++ refuses in
-    let on_failure = jump_if ne (size_of succeeds) ++ succeeds ++ gives_back in
-    let skips = jump_if eq (size_of refuses) in
-    let to_child = size_of (creates 0) + size_of on_failure in
-    let before =
-      head
-      ++ maps
-      ++ test_map
-      ++ jump_if ne (size_of refuses)
-      ++ refuses
-      ++ tells
-      ++ creates to_child
-      ++ on_failure in
-    before ++ child_code sizes (here_off + size_of before)
+    let parent = parent_code sizes here_off stack_size in
+    parent ++ child_code sizes (here_off + size_of parent)
 
 -- ---- POSIX `SystemCall` wrapper (bridges `-1` + `*___error()` to `-errno`)
 

@@ -4,7 +4,7 @@
 -- The services that the runtime's routines ask of libSystem, by the registers that name them, for
 -- the proof about threads that every platform shares.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode
 from RattleArm64.Processor use Abi, Outside, arm64
 from RattleArm64.Step use Registers, fetch_word
@@ -15,20 +15,19 @@ from RattleDarwin.Rows use DarwinRow
 from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use
     LibSysSym, TrampolineTable, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
-    sym_pthread, thread_self
+    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, thread_self
 from RattleDarwinProcess.LibSystem use
-    accepts_thread, asked_by, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
+    asked_by, holds_words, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
     result_value, returned_bits, thread_value, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use darwin_page_size
-from RattleDarwinProcess.Process use ThreadEnv
 from RattleFunction.Processor use Image
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleThreads.Buffers use IsPlain, lets_write
 from RattleThreads.Kernel use
-    Kernel, Service, Transfer, claims_stack, ends_process, finds_transfer, maps, sets_up, unmaps,
-    waits, wakes, yields
+    Kernel, Service, Transfer, claims_stack, ends_process, ends_thread, finds_transfer, maps,
+    pauses, sets_up, starts_thread, unmaps, waits, wakes, yields
 from native.Bool use eqb, leb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -43,18 +42,35 @@ transfer_at row r bytes =
     bind (asked_by row r bytes)
       λ it. some (record it { sent = passed ++ it.sent; unshown = length passed })
 
+-- What stays fixed around the calls: Darwin's choices at launch, and two facts of the linked code.
+pub record Setup : Type 0 where
+  pub main_stack : Range
+  pub handle_of : (thread_pointer : ℕ) → ℕ
+  pub new_handle : ℕ  -- where `_pthread_create` leaves a thread's id, which nobody reads
+  pub failure_size : DarwinRow → ℕ
+
+-- Libpthread puts the stack that it gives a thread right below what TPIDRRO points to.
+abbrev pub is_on_own_stack : Registers → Bool
+is_on_own_stack r = in_range (range (r.tpidrro - 8192) 8192) r.sp
+
+abbrev pub passes_own : Setup → Registers → Bool
+passes_own setup r = eqb (r.x 0) (setup.handle_of r.tpidrro)
+
 -- The entry code asks for its own stack before anything else. The first of its questions stands for
 -- the claim of that stack, and the second for the settings that Linux needs and Darwin does not.
-abbrev pub own_service : (main : ThreadEnv) → LibSysSym → Registers → Option Service
+abbrev pub own_service : Setup → LibSysSym → Registers → Option Service
 own_service _ sym_mmap r =
     only_if (is_anonymous_map r && eqb (r.x 2) 3 && ltb 0 (r.x 1)) (maps (r.x 1))
 own_service _ sym_munmap r =
     only_if (eqb (r.x 0 % darwin_page_size) 0 && ltb 0 (r.x 1)) (unmaps (range (r.x 0) (r.x 1)))
-own_service _ (sym_pthread thread_self) _ = some yields
-own_service main (sym_pthread stack_addr) r =
-    only_if (accepts_thread stack_addr (r.x 0) main.handle) (claims_stack (main.stack.start - 4096))
-own_service main (sym_pthread stack_extent) r =
-    only_if (accepts_thread stack_extent (r.x 0) main.handle) (sets_up (range 0 0))
+own_service _ (sym_pthread thread_self) r = some (cond (is_on_own_stack r) pauses yields)
+own_service setup (sym_pthread stack_addr) r =
+    only_if (passes_own setup r) (claims_stack (setup.main_stack.start - 4096))
+own_service setup (sym_pthread stack_extent) r = only_if (passes_own setup r) (sets_up (range 0 0))
+own_service setup sym_pthread_create r =
+    only_if (eqb (r.x 0) setup.new_handle && eqb (r.x 1) 0 && eqb (r.x 2 % 4) 0) starts_thread
+own_service setup sym_pthread_detach r = only_if (is_on_own_stack r && passes_own setup r) pauses
+own_service _ sym_pthread_exit r = only_if (is_on_own_stack r) ends_thread
 own_service _ sym_exit r = some (ends_process (exited (r.x 0 % 256)))
 own_service _ symbol r = elim (wait_call symbol r) [
   | some it ↦
@@ -67,13 +83,24 @@ trap_service (trap udf _) = some (ends_process panicked)
 trap_service (trap brk _) = some (ends_process overflowed)
 trap_service _ = none
 
-abbrev pub OwnAnswer : (main : ThreadEnv) → LibSysSym → (result : ℤ) (returned : ℕ) → Type 0
-OwnAnswer _ sym_mmap (pos start) returned = returned ≡ start
-OwnAnswer _ sym_mmap (negsuc _) returned = returned ≡ map_failed
-OwnAnswer main (sym_pthread stack_addr) result returned =
-    (result ≡ negsuc 21) × (returned ≡ thread_value stack_addr main.handle main.stack)
-OwnAnswer main (sym_pthread query) _ returned = returned ≡ thread_value query main.handle main.stack
-OwnAnswer _ _ _ _ = Unit
+abbrev pub OwnAnswer : Setup → LibSysSym → (before : Registers) (result : ℤ) (returned : ℕ) → Type 0
+OwnAnswer _ sym_mmap _ (pos start) returned = returned ≡ start
+OwnAnswer _ sym_mmap _ (negsuc _) returned = returned ≡ map_failed
+OwnAnswer setup (sym_pthread stack_addr) _ result returned =
+    (result ≡ negsuc 21) × (returned ≡ end_of setup.main_stack)
+OwnAnswer setup (sym_pthread query) before _ returned =
+    returned ≡ thread_value query (setup.handle_of before.tpidrro) setup.main_stack
+-- A C `int` leaves the upper half of X0 undefined.
+OwnAnswer _ sym_pthread_create _ (pos zero) _ = ⊥
+OwnAnswer _ sym_pthread_create _ (pos (suc _)) returned = trunc 32 returned ≡ 0
+OwnAnswer _ sym_pthread_create _ (negsuc _) returned = eqb (trunc 32 returned) 0 ≡ false
+OwnAnswer _ _ _ _ _ = Unit
+
+-- A new thread starts at the function that `_pthread_create` got, on libpthread's stack for it.
+pub record Forks (parent child : Registers) : Type 0 where
+  pub starts : (child.pc ≡ parent.x 2) × (child.x 0 ≡ parent.x 3)
+  pub words : (holds_words child ≡ true) × (child.sp < 2 ^ 64)
+  pub has_stack : (child.sp % 16 ≡ 0) × (is_on_own_stack child ≡ true)
 
 -- How much of its caller's stack a call may use.
 abbrev pub call_room : ℕ
@@ -85,10 +112,6 @@ on_the_way = 2 ^ 64
 
 abbrev pub gone_back : Registers → Registers
 gone_back r = record r { pc = r.pc - on_the_way }
-
--- Libpthread puts the stack that it gives a thread right below what TPIDRRO points to.
-abbrev pub is_on_own_stack : Registers → Bool
-is_on_own_stack r = in_range (range (r.tpidrro - 8192) 8192) r.sp
 
 -- What a call may have overwritten by the time it goes back. The stack that libpthread gives a
 -- thread is no part of the memory that the proof about threads knows.
@@ -108,12 +131,12 @@ going_back = record {
           → after.bytes address ≡ before.bytes address);
 }
 
-mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow → ℕ) where
+mod _ (table : TrampolineTable) (setup : Setup) where
   abbrev pub service_of : Image → Registers → Option Service
   service_of image r = elim (table.resolve r.pc) [
     | some symbol ↦ elim (posix_row_of symbol) [
       | some row ↦ only_if (not row.exits) (finds_transfer (transfer_at row r))
-      | none ↦ own_service main symbol r
+      | none ↦ own_service setup symbol r
     ]
     | none ↦ bind (bind (fetch_word image r.pc) decode) trap_service
   ]
@@ -125,7 +148,7 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
   -- No other code sees `errno`, so here all that is one step, which ends this far on.
   abbrev pub past_failure : DarwinRow → Registers → Registers
   past_failure row r = record r {
-    x = λ i. cond (eqb i 30) (r.x 30 + failure_size row) (r.x i);
+    x = λ i. cond (eqb i 30) (r.x 30 + setup.failure_size row) (r.x i);
     sp = r.sp + cond row.last_is_variadic 16 0;
   }
 
@@ -143,7 +166,8 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
   Answers before result after = elim (table.resolve before.pc) [
     | some symbol ↦ elim (posix_row_of symbol) [
       | some row ↦ RowAnswers row before result after
-      | none ↦ (preserves_aapcs64 before after ≡ true) × OwnAnswer main symbol result (after.x 0)
+      | none ↦
+          (preserves_aapcs64 before after ≡ true) × OwnAnswer setup symbol before result (after.x 0)
     ]
     | none ↦ ⊥
   ]
@@ -151,10 +175,9 @@ mod _ (table : TrampolineTable) (main : ThreadEnv) (failure_size : DarwinRow →
   abbrev pub Resumes : (before : Registers) (result : ℤ) (after : Registers) → Type 0
   Resumes before result after = on_the_way ≤ after.pc × Answers before result (gone_back after)
 
-  -- The runtime starts no threads yet.
   abbrev pub darwin_kernel : Image → (abi : Abi) → Kernel (arm64 abi)
   darwin_kernel image abi = record {
     service_at = service_at image;
     Resumes = Resumes;
-    Forks = λ _ _. ⊥;
+    Forks = Forks;
   }

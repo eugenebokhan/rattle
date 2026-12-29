@@ -230,6 +230,8 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
             × (env.stack.size ≤ top)
             × (need < 2 ^ 47) =
           grind_qf only link.valid in
+        let id = l.handle_of l.tls_base in
+        let named : id < 2 ^ 64 = grind_qf only link.valid in
         let (get_self, a) = split_arm64 (via sizes 8) _ (aligned sizes 8) code in
         let (save, b) = split_arm64 (mov_reg 23 0) _ refl a in
         let (get_top, c) = split_arm64 (via sizes 9) _ (aligned sizes 9) b in
@@ -237,7 +239,7 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
         let (restore, e) = split_arm64 (mov_reg 0 23) _ refl d in
         let (get_size, tail) = split_arm64 (via sizes 10) _ (aligned sizes 10) e in
         let (t, n1, at1, sp1, handle, base1, _, _, wf1, self) =
-          query 8 "_pthread_self" thread_self omega refl refl refl omega pc r get_self here stack
+          query 8 "_pthread_self" thread_self omega refl refl refl named pc r get_self here stack
             image refl wf in
         let t1 = advance (write_xzr true 23 env.handle t) in
         let one = single link.dest f l link.valid refl (boot p bytes) active in
@@ -262,11 +264,11 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
             (one (At u2) (logical_shift true op_orr false lsl 23 0 31 0) (pc + 64) u1 u2
               (moved_arm64 (omega only (n1, n2)) restore)
               (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (omega only (at2, high))
-              (grind_qf only (saved, bit_or-bitwise 0 (u.x 23))) refl stays) in
+              (grind_qf only (saved, named, bit_or-bitwise 0 id)) refl stays) in
         let (v, n3, at3, sp3, len, base3, _, retained, wf3, extent) =
           query 10 "_pthread_get_stacksize_np" stack_extent omega refl refl refl
             (omega only stack_range) (pc + 68) u2 (moved_arm64 (omega only (n1, n2)) get_size)
-            (omega only (at2, high)) sp2 base2 refl
+            (omega only (at2, high)) sp2 base2 (grind_qf only named)
             (λ i inside. grind_qf only (wf2.0 i inside), wf2.1) in
         let stored : v.x 24 ≡ top = omega only (retained, stack_range.0) in
         let queries =

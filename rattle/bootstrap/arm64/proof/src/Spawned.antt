@@ -1,0 +1,487 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linked runtime's new thread begins, calls its function and ends as the proof about threads
+-- asks.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
+from Rattle.assembler.specs.Machine use load
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents
+from RattleArm64.Processor use in_image, not_outside
+from RattleArm64.Step use Registers, step_outcome
+from RattleArm64.Syntax use blr, branch_reg
+from RattleDarwinProcess.Dyld use
+    LibSysSym, sym_munmap, sym_pthread, sym_pthread_detach, sym_pthread_exit, thread_self
+from RattleDarwinProcess.LibSystem use posix_row_of
+from RattleDarwinProcess.Services use
+    OwnAnswer, gone_back, is_on_own_stack, on_the_way, own_service, spoils
+from RattleDenotation.Operations use call
+from RattleFunction.Processor use Cpu, function, plain
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Options use is_some
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Callee, Pointer, Value, ptr, to_function
+from RattleMini.Code use Code, ◌++◌
+from RattleMini.Item use descriptor_item
+from RattleMiniArm64.Code use emit
+from RattleMiniArm64.Directory use places
+from RattleMiniArm64.Runtime use
+    call_got_x22, child_code, child_ends, child_enters, child_starts, message_size
+from RattleMiniArm64Proof.A64.State use WordsWellFormed
+from RattleMiniArm64Proof.Alone use
+    Alone, alone_carries, linked_build, no_code_there, own_stack, setup
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host
+from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, size_of_emit_mod4, split_arm64
+from RattleMiniArm64Proof.Requests use
+    Called, Reached, comes_home_outside, core_of, first, follows, in_stack, is_back, walks,
+    walks_to_call
+from RattleMiniArm64Proof.RuntimeStubs use answers, asks_kernel, ordinary
+from RattleMiniArm64Proof.Services use Carries
+from RattleMiniArm64Proof.SpawnChild use
+    ends, enters, fits_in, least, locals, own, size_of_starts_mod4, starts, whole_locals
+from RattleMiniArm64Proof.Step use checked_opcode
+from RattleMiniArm64Proof.Straight use
+    Core, before_rest, calls_at, calls_named, ends_with, imported, size_of_named_mod4, target
+from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86
+from RattleMiniProof.Host use Describes, HasTables
+from RattleMiniProof.Machine.Placed use past
+from RattleThreads.Build use ArePages, Build, Region, setting_of
+from RattleThreads.Kernel use pauses
+from RattleThreads.Stubs use
+    Begins, Condition, Finishes, IsCalled, IsPublicIn, Knowledge, Leaves, OnResult, RunsWithin,
+    UnmapsOwn, encoding_in, has_left, leaves_next, stack_below
+from std.Bool use false, true, true≢false
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : Loaded) (others : Build (cpu link)) (address size : ℕ)
+    (pages : ArePages (linked_build link others) (range address size))
+    (arm : others.source.program.declarations.target ≡ apple_arm64)
+    (sees : link.sees_returns ≡ true) where
+  abbrev build : Build (cpu link)
+  build = linked_build link others
+
+  abbrev region : Region
+  region = own link others address size pages
+
+  abbrev highest : ℕ
+  highest = end_of region.stack
+
+  abbrev room : ℕ
+  room = locals link others address size pages + message_size
+
+  low : highest < 2 ^ 47
+  low = fits_in link others address size pages
+
+  fits : highest ≤ end_of region.stack
+  fits = omega
+
+  instance carried : {Then : Condition build}
+      → Carries link (own_stack link others region highest) (Alone link others region highest Then)
+  carried = alone_carries link others region highest fits low
+
+  abbrev Within : Condition build → Condition build
+  Within = RunsWithin build (stack_below build region highest) λ _. false
+
+  -- What the new thread keeps while it is on libpthread's stack.
+  record Kept (message : ℕ) (child : Cpu Registers) (core : Core) : Type 0 where
+    message_at : core.x 19 ≡ message
+    own_sp : core.x 20 ≡ child.registers.sp
+    image_at : core.x 22 ≡ base link
+    sp : core.sp ≡ child.registers.sp
+    told : (a : ℕ) → message ≤ a → a < message + 24 → core.bytes a ≡ child.bytes a
+
+  record Settled (message : ℕ) (child now : Cpu Registers) : Type 0 where
+    kept : Kept message child (core_of now)
+    tpidrro : now.registers.tpidrro ≡ child.registers.tpidrro
+    words : WordsWellFormed now.registers
+
+  settles : {message to : ℕ} {child now last : Cpu Registers} {core : Core}
+      → now.registers.tpidrro ≡ child.registers.tpidrro
+      → Kept message child core
+      → Reached link others region highest fits low now core to last
+      → Settled message child last
+  settles same kept (_, is_last, stage) = rw (← is_last) (record {
+    kept = record {
+      message_at = stage.x 19 omega ∙ kept.message_at;
+      own_sp = stage.x 20 omega ∙ kept.own_sp;
+      image_at = stage.x 22 omega ∙ kept.image_at;
+      sp = stage.sp ∙ kept.sp;
+      told = λ a from to. rw stage.bytes (kept.told a from to);
+    };
+    tpidrro = stage.tpidrro ∙ same;
+    words = stage.words;
+  })
+
+  own_stack_stays : {message : ℕ} {child now : Cpu Registers}
+      → is_on_own_stack child.registers ≡ true
+      → Settled message child now
+      → is_on_own_stack now.registers ≡ true
+  own_stack_stays outside it = rw (it.tpidrro, it.kept.sp) outside
+
+  -- A call on libpthread's stack that changes nothing the thread keeps.
+  pausing :
+      {message back : ℕ} {child now asking : Cpu Registers} {core : Core} {idx : ℕ}
+      {symbol : LibSysSym} {rest : Code} {Then : Condition build}
+      → message + room ≡ address + size
+      → is_on_own_stack child.registers ≡ true
+      → Kept message child core
+      → now.registers.tpidrro ≡ child.registers.tpidrro
+      → Called link others region highest fits low now core idx symbol rest back asking
+      → posix_row_of symbol ≡ none
+      → ((r : Registers)
+          → is_on_own_stack r ≡ true
+          → r.x 0 ≡ core.x 0
+          → r.tpidrro ≡ child.registers.tpidrro
+          → own_service (setup link) symbol r ≡ some pauses)
+      → ((home : Cpu Registers) (before : Registers) (result : ℤ)
+          → Settled message child home
+          → AtArm64 build.host.image rest home.registers.pc
+          → before.tpidrro ≡ child.registers.tpidrro
+          → OwnAnswer (setup link) symbol before result (home.registers.x 0)
+          → Within Then home)
+      → (build.host.kernel.service_at asking.registers ≡ some pauses)
+        × ((result : ℤ)
+            → OnResult build (stack_below build region highest) result (Within Then) asking)
+  pausing {message} {back} {child} {asking = asking} {core} {symbol = symbol} {rest} is outside kept
+        same_area made row asks next =
+      let (_, is_asking, stage) = made.reached in
+      let at_call =
+        settles {child = child} same_area
+          (record {
+            message_at = kept.message_at;
+            own_sp = kept.own_sp;
+            image_at = kept.image_at;
+            sp = kept.sp;
+            told = kept.told;
+          })
+          made.reached in
+      let on_own = own_stack_stays outside at_call in
+      let link_at : asking.registers.x 30 ≡ back = rw (← is_asking) (stage.x 30 omega) in
+      let x0 : asking.registers.x 0 ≡ core.x 0 = rw (← is_asking) (stage.x 0 omega) in
+      (asks_kernel link others made.found row (asks asking.registers on_own x0 at_call.tpidrro),
+        λ result after resumes same.
+          let (high, saves, answer) =
+            answers link others {before = asking.registers} {after = after.registers} made.found row
+              resumes in
+          comes_home_outside link others region highest fits low asking after sees high saves
+            at_call.words.1 on_own
+            λ home came bytes.
+              let at = came.at ∙ omega only (link_at, at_call.words.0 30 omega) in
+              next home asking.registers result
+                (record {
+                  kept = record {
+                    message_at = came.x 19 omega omega ∙ at_call.kept.message_at;
+                    own_sp = came.x 20 omega omega ∙ at_call.kept.own_sp;
+                    image_at = came.x 22 omega omega ∙ at_call.kept.image_at;
+                    sp = came.sp ∙ at_call.kept.sp;
+                    told = λ a from to. rw bytes (
+                        same a (grind_qf only (from, to, is, pages)) ∙ at_call.kept.told a from to);
+                  };
+                  tpidrro = came.tpidrro ∙ at_call.tpidrro;
+                  words = came.words;
+                })
+                (subst (AtArm64 build.host.image rest) (sym at) made.placed) at_call.tpidrro
+                (rw came.answers answer))
+
+  -- ## The end
+
+  -- The thread has given its region up, so it may no longer touch any memory but the image.
+  leaves : {after : Registers} {back : ℕ}
+      → on_the_way ≤ after.pc
+      → after.pc - on_the_way ≡ back
+      → is_on_own_stack after ≡ true
+      → AtArm64 build.host.image (emit (branch_reg blr 24)) back
+      → after.x 24 ≡ target link sym_pthread_exit
+      → after.x 24 < 2 ^ 64
+      → Leaves build after
+  leaves {after} {back} high at outside placed exit_at exit_small =
+      let exits : after.x 24 % 2 ^ 64 ≡ target link sym_pthread_exit =
+        omega only (exit_at, exit_small) in
+      let missing = no_code_there link after.pc high in
+      let none_spoiled : (a : ℕ) → spoils after a ≡ false = λ a. grind_qf only outside in
+      let instr = branch_reg blr 24 in
+      let (word, fetched, decoded) =
+        checked_opcode instr instr placed λ w enc. rw (← some-injective _ w enc) (omega, refl) in
+      leaves_next (grind_qf only high)
+        (λ _ _. inr (missing, (sees, (high, tt,
+          λ a spoiled. absurd (true≢false (sym spoiled ∙ none_spoiled a))))))
+        λ _ home _ step.
+          let (_, (is_back, _)) = not_outside missing step in
+          let here : home.registers.pc ≡ back = rw is_back at in
+          let fetched_here = rw (← here) at fetched in
+          let may : (bytes : ℕ → ℕ)
+              → (cpu link).MayRun build.host.image
+                  (plain (λ a. is_some (build.host.image.bytes a)) λ _. false)
+                  (record { registers = home.registers; bytes = bytes }) =
+            λ bytes. inl (record {
+              word = word;
+              instr = instr;
+              fetched = fetched_here;
+              decoded = decoded;
+              runs = refl;
+            }) in
+          leaves_next
+            (ordinary link others _ (record { registers = home.registers; bytes = home.bytes })
+              (may home.bytes))
+            (λ bytes _. may bytes)
+            λ _ gone _ jump. elim (step_outcome fetched_here decoded (in_image fetched_here jump)) [
+              | inl result ↦ has_left (
+                  asks_kernel link others {symbol = sym_pthread_exit} {r = gone.registers}
+                    (rw (← some-injective _ _ result, is_back, exits)
+                      (link.launch.table.round_trip sym_pthread_exit refl))
+                    refl (rw (← some-injective _ _ result, is_back) (grind_qf only outside)))
+              | inr never ↦ absurd never
+            ]
+
+  -- Whatever the kernel says about unmapping its region, the thread ends.
+  finishes : {child last : Cpu Registers}
+      → is_on_own_stack child.registers ≡ true
+      → WordsWellFormed last.registers
+      → last.registers.x 20 ≡ child.registers.sp
+      → last.registers.x 21 ≡ size
+      → last.registers.x 22 ≡ base link
+      → last.registers.x 23 ≡ address
+      → last.registers.tpidrro ≡ child.registers.tpidrro
+      → AtArm64 build.host.image
+          (child_ends link.hints.sizes 13
+            ++ call_got_x22 link.hints.sizes "_munmap"
+            ++ emit (branch_reg blr 24))
+          last.registers.pc
+      → UnmapsOwn build region last
+  finishes {child} {last} outside words own_sp size_at image_at region_at same_area placed =
+      let sizes = link.hints.sizes in
+      let (after, code, x0, x1, x22, x24, sp) =
+        ends link others address size pages {start = first link others region highest fits low last}
+          {Goal = Alone link others region highest _} highest 13 {pc = last.registers.pc}
+          {core = core_of last} (imported 13 omega refl refl refl refl) size_at image_at
+          region_at in
+      let (_, more) = split_arm64 (child_ends sizes 13) _ code.is_whole placed in
+      let (_, rest_at) =
+        split_arm64 (call_got_x22 sizes "_munmap") _ (size_of_named_mod4 sizes "_munmap" refl)
+          more in
+      walks_to_call link others region highest fits low {after = after} {idx = 1}
+        {symbol = sym_munmap} words placed
+        (ends_with code (
+          before_rest (size_of_named_mod4 sizes "_munmap" refl)
+            (calls_named "_munmap" refl (imported 1 omega refl refl refl refl) x22)))
+        rest_at refl
+        λ asking made.
+          let (_, is_asking, stage) = made.reached in
+          let a0 : asking.registers.x 0 ≡ address = rw (← is_asking) (stage.x 0 omega ∙ x0) in
+          let a1 : asking.registers.x 1 ≡ size = rw (← is_asking) (stage.x 1 omega ∙ x1) in
+          let on_own : is_on_own_stack asking.registers ≡ true =
+            rw (← is_asking, stage.sp, stage.tpidrro, sp, own_sp, same_area) outside in
+          let whole : size
+                - locals link others address size pages
+                + locals link others address size pages
+              ≡ size =
+            omega only (least link others address size pages) in
+          (asks_kernel link others made.found refl (rw (a0, a1, whole) (grind_qf only pages)),
+            λ result after resumes.
+              let (high, saves, _) =
+                answers link others {before = asking.registers} {after = after} made.found refl
+                  resumes in
+              let low_words : WordsWellFormed asking.registers = rw (← is_asking) stage.words in
+              let back =
+                is_back {before = asking.registers} {after = gone_back after} low_words.1 saves in
+              let link_at : asking.registers.x 30
+                  ≡ past (call_got_x22 sizes "_munmap")
+                      (past (child_ends sizes 13) last.registers.pc) =
+                rw (← is_asking) (stage.x 30 omega) in
+              leaves high (back.at ∙ omega only (link_at, low_words.0 30 omega))
+                (rw (back.sp, back.tpidrro) on_own) made.placed
+                (back.x 24 omega omega ∙ rw (← is_asking) (stage.x 24 omega) ∙ x24)
+                (back.words.0 24 omega))
+
+  -- ## The call
+
+  mod _ (message : ℕ) (is : message + room ≡ address + size)
+      (tables : HasTables link.source.declarations build.host.image (base link) (places link.hints))
+      (callee : Callee) (origin : ℕ) (argument : Pointer) where
+    abbrev Told : (ℕ → ℕ) → Type 0
+    Told bytes =
+        (load 8 (message + 0 * 8) bytes ≡ origin)
+        × (load 8 (message + 1 * 8) bytes ≡ argument.address)
+        × (load 8 (message + 2 * 8) bytes ≡ size)
+
+    -- In its region, the thread calls its function, and ends once that returns.
+    calls : {n : ℕ} {child home : Cpu Registers} {later : Knowledge build}
+        → is_on_own_stack child.registers ≡ true
+        → Settled message child home
+        → Told home.bytes
+        → Describes (base link) (places link.hints) (to_function origin callee)
+        → IsPublicIn build later argument.provenance
+        → AtArm64 build.host.image
+            (child_enters link.hints.sizes
+              ++ emit (branch_reg blr 9)
+              ++ child_ends link.hints.sizes 13
+              ++ call_got_x22 link.hints.sizes "_munmap"
+              ++ emit (branch_reg blr 24))
+            home.registers.pc
+        → Within
+            (λ start.
+              (way : ℕ) × let routine = function callee (scalar Ty.unit) way in
+                IsCalled build (setting_of build region) later routine [ ptr argument ] start
+                × ((known : Knowledge build) (result : Value) (last : Cpu Registers)
+                    → (cpu link).Returns
+                        (setting_of build region)
+                        (encoding_in build known)
+                        routine
+                        [ ptr argument ]
+                        start result last
+                    → Finishes build (suc n) region result last))
+            home
+    calls {child = child} {home} {later} outside settled (one, two, three)
+          (descriptor, is_descriptor, is_origin) is_public placed =
+        let sizes = link.hints.sizes in
+        let (code, (offset, found, code_at), word) =
+          tables.descriptor callee descriptor is_descriptor in
+        let (place, is_placed, near) = is_descriptor in
+        let (_, near_enough) = (host link).places_fit (descriptor_item callee) place is_placed in
+        let (after, enters_it, entered) =
+          enters link others address size pages
+            {start = first link others region highest fits low home}
+            {Goal = Alone link others region highest _} highest message descriptor argument.address
+            code {pc = home.registers.pc} {core = core_of home} is settled.kept.message_at
+            settled.kept.image_at (one ∙ is_origin) two three word (omega only (near, near_enough))
+            λ index few.
+              in_stack link others region highest fits low {now = home}
+                (omega only (is, few, least link others address size pages))
+                (omega only (is, few, least link others address size pages)) in
+        let (_, call_at) = split_arm64 (child_enters sizes) _ enters_it.is_whole placed in
+        let (jump_at, ends_at) =
+          follows link others region highest fits low (branch_reg blr 9) call_at in
+        walks link others region highest fits low settled.words placed
+          (ends_with enters_it (
+            before_rest (size_of_emit_mod4 (branch_reg blr 9)) (
+              calls_at 9 code (λ w enc. rw (← some-injective _ w enc) (omega, refl)) omega
+                entered.code_at)))
+          λ start (_, is_start, stage).
+            let start_words : WordsWellFormed start.registers = rw (← is_start) stage.words in
+            let sp : start.registers.sp ≡ message =
+              rw (← is_start) (stage.sp ∙ omega only (entered.sp, is)) in
+            let x : (i : ℕ) → i < 30 → start.registers.x i ≡ after.x i =
+              λ i few. rw (← is_start) (stage.x i (omega only few) ∙ grind_qf only few) in
+            let back : start.registers.x 30 ≡ past (child_enters sizes) home.registers.pc + 4 =
+              rw (← is_start) (stage.x 30 omega) in
+            let limit = x 27 omega ∙ entered.limit in
+            let same_area : start.registers.tpidrro ≡ child.registers.tpidrro =
+              rw (← is_start) (stage.tpidrro ∙ settled.tpidrro) in
+            (1,
+              ((rw found refl ∙ ap some (sym code_at ∙ rw (← is_start) (sym stage.at)),
+                record {
+                  words = start_words;
+                  has_arguments =
+                      (holds_as_x86 arm (
+                          holds_of_represents (as_x86 others.source.program.declarations) refl
+                            (Describes (base link) (places link.hints)) later.memory
+                            (start.registers.x 0) (ptr argument)
+                            (start_words.0 0 omega, x 0 omega ∙ entered.argument_at, is_public)),
+                        tt);
+                  has_result_place = record {
+                    is_above = (omega, omega only (sp, is));
+                    each = λ a never. grind_qf only never;
+                  };
+                  can_return =
+                      rw back (omega only ends_at.aligned, omega only (ends_low_arm64 ends_at));
+                  is_aligned =
+                      rw sp (omega only (is, pages, whole_locals link others address size pages));
+                  has_thread_pointer = x 28 omega ∙ entered.thread_pointer;
+                  has_limit = rw limit omega;
+                  is_above_limit =
+                      rw (limit, sp) (omega only (is, least link others address size pages));
+                }),
+              λ known result last returned. inl (
+                finishes {child = child} {last = last} outside returned.words
+                  (returned.keeps_gpr 20 omega omega
+                    ∙ x 20 omega
+                    ∙ entered.own_sp
+                    ∙ settled.kept.own_sp)
+                  (returned.keeps_gpr 21 omega omega ∙ x 21 omega ∙ entered.size_at)
+                  (returned.keeps_gpr 22 omega omega ∙ x 22 omega ∙ entered.image_at)
+                  (returned.keeps_gpr 23 omega omega ∙ x 23 omega ∙ entered.region_at)
+                  (returned.keeps_tpidrro ∙ same_area) (rw (returned.is_back.0, back) ends_at))))
+
+    told_stays : {child home : Cpu Registers}
+        → Settled message child home
+        → Told child.bytes
+        → Told home.bytes
+    told_stays {child} {home} settled (one, two, three) =
+        let same : (index : ℕ)
+            → index < 3
+            → load 8 (message + index * 8) home.bytes ≡ load 8 (message + index * 8) child.bytes =
+          λ index few.
+            load_cong 8 (message + index * 8) (message + index * 8) child.bytes home.bytes
+              λ i inside. rw (settled.kept.told (message + index * 8 + i) omega omega) refl in
+        (same 0 omega ∙ one, same 1 omega ∙ two, same 2 omega ∙ three)
+
+    -- The thread asks who it is, and tells libpthread that nobody will join it.
+    pub begins : {n here : ℕ} {child : Cpu Registers} {later : Knowledge build}
+        → child.registers.pc ≡ base link + here
+        → child.registers.x 0 ≡ message
+        → WordsWellFormed child.registers
+        → is_on_own_stack child.registers ≡ true
+        → Told child.bytes
+        → Describes (base link) (places link.hints) (to_function origin callee)
+        → IsPublicIn build later argument.provenance
+        → AtArm64 build.host.image (child_code link.hints.sizes here) child.registers.pc
+        → Begins build (suc n) region later (call callee [ ptr argument ] (scalar Ty.unit)) child
+    unfolding child_code
+    begins {n} {here} {child} at x0 words outside told is_described is_public placed _ =
+        let sizes = link.hints.sizes in
+        let (after, code, _, x19, x20, x22, sp, bytes) =
+          starts link others address size pages
+            {start = first link others region highest fits low child}
+            {Goal = Alone link others region highest _} highest here {pc = child.registers.pc}
+            {core = core_of child} at
+            (ends_low_arm64
+              (split_arm64 (child_starts here) _ (size_of_starts_mod4 here) placed).0) in
+        let kept : Kept message child after = record {
+          message_at = x19 ∙ x0;
+          own_sp = x20;
+          image_at = x22;
+          sp = sp;
+          told = λ a _ _. rw bytes refl;
+        } in
+        let (_, asks_at) = split_arm64 (child_starts here) _ code.is_whole placed in
+        let (_, detaches_at) =
+          split_arm64 (call_got_x22 sizes "_pthread_self") _
+            (size_of_named_mod4 sizes "_pthread_self" refl) asks_at in
+        (2, λ never. grind_qf only never,
+          walks_to_call link others region highest fits low {after = after} {idx = 8}
+            {symbol = sym_pthread thread_self} words placed
+            (ends_with code (
+              before_rest (size_of_named_mod4 sizes "_pthread_self" refl)
+                (calls_named "_pthread_self" refl (imported 8 omega refl refl refl refl) x22)))
+            detaches_at refl
+            λ _ made.
+              pausing is outside kept refl made refl (λ _ on_own _ _. rw on_own refl)
+                λ home before _ settled placed_home same_area answer.
+                  let (_, enters_at) =
+                    split_arm64 (call_got_x22 sizes "_pthread_detach") _
+                      (size_of_named_mod4 sizes "_pthread_detach" refl) placed_home in
+                  walks_to_call link others region highest fits low {after = core_of home}
+                    {idx = 12} {symbol = sym_pthread_detach} settled.words placed_home
+                    (before_rest (size_of_named_mod4 sizes "_pthread_detach" refl) (
+                      calls_named "_pthread_detach" refl (imported 12 omega refl refl refl refl)
+                        settled.kept.image_at))
+                    enters_at refl
+                    λ _ made_detach.
+                      let (asks, resumes) =
+                        pausing is outside settled.kept settled.tpidrro made_detach refl
+                          (λ r on_own x0 own.
+                            rw (on_own, x0, answer, same_area, own) (grind_qf only tt))
+                          λ last _ _ settled_last placed_last _ _.
+                            calls {n = n} outside settled_last (told_stays settled_last told)
+                              is_described is_public placed_last in
+                      (asks,
+                        λ result after answered same _ readable writable writes reads.
+                          resumes result after answered same readable writable writes
+                            λ a allowed. reads a (grind_qf only allowed)))

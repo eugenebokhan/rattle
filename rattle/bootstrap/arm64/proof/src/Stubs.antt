@@ -1,0 +1,74 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linked runtime does all that the proof about threads asks of it.
+
+from RattleArm64.Step use Registers
+from RattleDarwin.SystemCalls use darwin_calls
+from RattleDenotation.Operations use Builtin
+from RattleFunction.Operations use
+    IsRoutine, calls_system, calls_system_with_six, maps, remaps, spawns, unmaps, waits, wakes
+from RattleFunction.Processor use Cpu, Routine
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Value use Value
+from RattleMiniArm64.Directory use places
+from RattleMiniArm64Proof.Alone use linked_build
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu
+from RattleMiniArm64Proof.NamedStubs use does_named
+from RattleMiniArm64Proof.RuntimeStubs use
+    maps_stub, ordinary, overflows, panics, remaps_stub, unmaps_stub, waits_stub, wakes_stub
+from RattleMiniArm64Proof.Spawning use spawns_stub
+from RattleMiniProof.Host use HasTables
+from RattleThreads.Build use Build, IsRegion, Region, setting_of
+from RattleThreads.Stubs use Does, IsCalled, Knowledge, Stubs
+from std.Bool use true
+from std.List use List
+from std.Logic use inl
+from std.Path use ◌≡◌
+
+mod _ (link : Loaded) (others : Build (cpu link))
+    (arm : others.source.program.declarations.target ≡ apple_arm64)
+    (calls : others.source.program.system_calls ≡ darwin_calls) (sees : link.sees_returns ≡ true)
+    (tables : HasTables link.source.declarations
+      (linked_build link others).host.image
+      (base link)
+      (places link.hints)) where
+  abbrev build : Build (cpu link)
+  build = linked_build link others
+
+  does_routine :
+      (region : Region) (known : Knowledge build) (o : Builtin) (routine : Routine)
+      (arguments : List Value) (start : Cpu Registers)
+      → IsRegion build region
+      → IsRoutine o routine arguments
+      → IsCalled build (setting_of build region) known routine arguments start
+      → Does build region known routine arguments start o
+  does_routine region _ _ _ _ _ valid maps called =
+      maps_stub link others region valid arm sees called
+  does_routine region _ _ _ _ _ valid unmaps called =
+      unmaps_stub link others region valid arm sees called
+  does_routine region _ _ _ _ _ valid remaps called =
+      remaps_stub link others region valid arm sees called
+  does_routine region known _ _ _ start valid (spawns {callee} {origin} {argument} {asked}) called =
+      spawns_stub link others region valid arm sees known callee origin argument asked start called
+        tables
+  does_routine region _ _ _ _ _ valid waits called =
+      waits_stub link others region valid arm sees called
+  does_routine region _ _ _ _ _ valid wakes called =
+      wakes_stub link others region valid arm sees called
+  does_routine region known _ _ values start valid (calls_system {name} {operands}) called = inl (
+      does_named link others region valid arm sees known name operands values start calls
+        calls_system called)
+  does_routine region known _ _ values start valid (calls_system_with_six {name} {operands})
+        called =
+      inl (
+        does_named link others region valid arm sees known name operands values start calls
+          calls_system_with_six called)
+
+  pub linked_stubs : Stubs build
+  linked_stubs = record {
+    are_not_run = ordinary link others;
+    do_overflow = overflows link others;
+    do_panic = panics link others;
+    do_routines = does_routine;
+  }

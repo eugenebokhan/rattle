@@ -1,0 +1,278 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a runtime routine does between two of its requests to the kernel, and what it has once the
+-- kernel has answered.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Machine use stored
+from RattleArm64.Processor use in_image
+from RattleArm64.Step use Registers, step_outcome
+from RattleArm64.Syntax use Instr, a8, load_store, store_m, unsigned_off
+from RattleArm64.Words use trunc
+from RattleDarwinProcess.Dyld use LibSysSym, is_valid_libsys_sym
+from RattleDarwinProcess.LibSystem use holds_words, preserves_aapcs64
+from RattleDarwinProcess.Services use call_room, gone_back, is_on_own_stack, on_the_way, spoils
+from RattleFunction.Processor use Cpu, atomic, writes
+from RattleFunction.Simulation use State
+from RattleLanguage.Bytes use end_of, range
+from RattleMini.Code use Code, ◌++◌
+from RattleMiniArm64.Code use emit
+from RattleMiniArm64Proof.A64.State use WordsWellFormed
+from RattleMiniArm64Proof.Alone use
+    Alone, alone_carries, beginning, goes_home, goes_on, linked_build, own_stack, runs_alone, there
+from RattleMiniArm64Proof.Decode use rt_store_uoff
+from RattleMiniArm64Proof.Linker use Loaded, cpu
+from RattleMiniArm64Proof.Placed use
+    AtArm64, ends_low_arm64, size_of_emit_mod4, size_of_emit_valid, split_arm64
+from RattleMiniArm64Proof.Services use Carries
+from RattleMiniArm64Proof.Step use checked_opcode, same_meta_refl
+from RattleMiniArm64Proof.Straight use Core, Own, Reaches, Stage, put, store_one, with_slot
+from RattleMiniProof.Machine.Placed use past
+from RattleThreads.Build use Build, Region
+from RattleThreads.Stubs use Condition, RunsOnce, RunsWithin, stack_below
+from native.Bool use all_below, eqb, ltb, of_all_below
+from std.Bool use false, true, true≢false, ◌||◌
+from std.Logic use inl, inr
+from std.Option use some, some-injective
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub core_of : Cpu Registers → Core
+core_of it = record {
+  x = it.registers.x;
+  sp = it.registers.sp;
+  flags = it.registers.nzcv;
+  bytes = it.bytes;
+}
+
+-- Once a call is back. X0 is what the kernel left there.
+pub record Back (before last : Registers) (answer : ℕ) : Type 0 where
+  pub at : last.pc ≡ trunc 64 (before.x 30)
+  pub sp : last.sp ≡ before.sp
+  pub x : (i : ℕ) → 19 ≤ i → i ≤ 29 → last.x i ≡ before.x i
+  pub simd : (i : ℕ) → 8 ≤ i → i ≤ 15 → last.v i % 2 ^ 64 ≡ before.v i % 2 ^ 64
+  pub tpidrro : last.tpidrro ≡ before.tpidrro
+  pub words : WordsWellFormed last
+  pub answers : last.x 0 ≡ answer
+
+pub is_back : {before after : Registers}
+    → before.sp < 2 ^ 64
+    → preserves_aapcs64 before after ≡ true
+    → Back before after (after.x 0)
+is_back {before} {after} low saves =
+    let sp : after.sp ≡ before.sp = grind_qf only saves in
+    let gpr : all_below 29 (λ i. ltb i 19 || eqb (after.x i) (before.x i)) ≡ true =
+      grind_qf only saves in
+    let simd : all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (after.v i)) (trunc 64 (before.v i)))
+        ≡ true =
+      grind_qf only saves in
+    let words : holds_words after ≡ true = grind_qf only saves in
+    let last : after.x 29 ≡ before.x 29 = grind_qf only saves in
+    record {
+      at = grind_qf only saves;
+      sp = sp;
+      x = λ i lo hi.
+          RattleFunction.Proofs.Blocks.by_test (eqb i 29) (λ is. grind_qf only (is, last))
+            λ not.
+              grind_qf only
+                (of_all_below 29 (λ i. ltb i 19 || eqb (after.x i) (before.x i)) gpr i
+                    (grind_qf only (hi, not)),
+                  lo);
+      simd = λ i lo hi.
+          grind_qf only
+            (of_all_below 16 (λ i. ltb i 8 || eqb (trunc 64 (after.v i)) (trunc 64 (before.v i)))
+                simd i (omega only hi),
+              lo);
+      tpidrro = grind_qf only saves;
+      words = (λ i low. grind_qf only (of_all_below 31 (λ i. ltb (after.x i) (2 ^ 64)) words i low),
+          rw sp low);
+      answers = refl;
+    }
+
+mod _ (link : Loaded) (others : Build (cpu link)) (region : Region) (top : ℕ)
+    (fits : top ≤ end_of region.stack) (low : end_of region.stack < 2 ^ 47) where
+  abbrev build : Build (cpu link)
+  build = linked_build link others
+
+  abbrev pub Within : Condition build → Condition build
+  Within = RunsWithin build (stack_below build region top) λ _. false
+
+  abbrev pub first : Cpu Registers → State (cpu link)
+  first = beginning link others region top
+
+  -- Code from the registers and bytes that `now` has.
+  abbrev pub Leading : Condition build → Cpu Registers → Code → (to : ℕ) → Core → Type 0
+  Leading Then now code to after =
+      Reaches link (own_stack link others region top) (first now)
+        (Alone link others region top Then) code now.registers.pc (core_of now) to after
+
+  abbrev pub Reached : (now : Cpu Registers) → Core → (pc : ℕ) → Condition build
+  Reached now core pc last =
+      (later : State (cpu link)) × (later.cpu ≡ last)
+      × Stage link (own_stack link others region top) (first now) core pc later
+
+  instance pub carrying : {Then : Condition build}
+      → Carries link (own_stack link others region top) (Alone link others region top Then)
+  carrying = alone_carries link others region top fits low
+
+  pub in_stack : {now : Cpu Registers} {address : ℕ}
+      → region.stack.start ≤ address
+      → address + 8 ≤ top
+      → Own link (own_stack link others region top) (first now) address
+  in_stack above below a from to = grind_qf only (above, below, from, to)
+
+  at_first : {now : Cpu Registers}
+      → WordsWellFormed now.registers
+      → Stage link
+          (own_stack link others region top)
+          (first now)
+          (core_of now)
+          now.registers.pc
+          (first now)
+  at_first words = record {
+    meta = same_meta_refl;
+    at = refl;
+    x = λ _ _. refl;
+    sp = refl;
+    flags = refl;
+    bytes = refl;
+    words = words;
+    v = refl;
+    tpidrro = refl;
+  }
+
+  pub walks : {Then : Condition build} {now : Cpu Registers} {code : Code} {to : ℕ} {after : Core}
+      → WordsWellFormed now.registers
+      → AtArm64 build.host.image code now.registers.pc
+      → Leading Then now code to after
+      → ((last : Cpu Registers) → Reached now after to last → Then last)
+      → Within Then now
+  walks {now = now} words placed code next =
+      runs_alone link others region top {now = first now} refl refl (
+        code.reaches placed (first now) (at_first words)
+          λ later stage. there link others region top {now = later} (next _ (later, refl, stage)))
+
+  -- At the entry of a libSystem function that `code` calls, with `rest` still to run.
+  pub record Called (now : Cpu Registers) (after : Core) (idx : ℕ) (symbol : LibSysSym)
+      (rest : Code) (back : ℕ) (last : Cpu Registers) : Type 0 where
+    pub reached :
+        Reached now
+          (put 30 back (with_slot link idx symbol after))
+          (link.launch.table.addr_of symbol)
+          last
+    pub placed : AtArm64 build.host.image rest back
+    pub found : link.launch.table.resolve last.registers.pc ≡ some symbol
+
+  pub walks_to_call :
+      {Then : Condition build} {now : Cpu Registers} {code rest : Code} {after : Core} {idx : ℕ}
+      {symbol : LibSysSym} {back : ℕ}
+      → WordsWellFormed now.registers
+      → AtArm64 build.host.image code now.registers.pc
+      → Leading Then now code
+          (link.launch.table.addr_of symbol)
+          (put 30 back (with_slot link idx symbol after))
+      → AtArm64 build.host.image rest back
+      → is_valid_libsys_sym symbol ≡ true
+      → ((last : Cpu Registers) → Called now after idx symbol rest back last → Then last)
+      → Within Then now
+  walks_to_call {after = after} {symbol = symbol} words placed code rest_at is_valid next =
+      walks words placed code λ last reached. next last (record {
+        reached = reached;
+        placed = rest_at;
+        found = rw (← reached.1, reached.2.at) (link.launch.table.round_trip symbol is_valid);
+      })
+
+  -- The next instruction, and the code after it.
+  pub follows : (instr : Instr) {rest : Code} {pc : ℕ}
+      → AtArm64 build.host.image (emit instr ++ rest) pc
+      → AtArm64 build.host.image (emit instr) pc × AtArm64 build.host.image rest (pc + 4)
+  follows instr {rest} {pc} placed =
+      let (at, more) = split_arm64 (emit instr) rest (size_of_emit_mod4 instr) placed in
+      let used = size_of_emit_valid instr at.placed.is_valid in
+      let next : past (emit instr) pc ≡ pc + 4 = omega only used in
+      (at, subst (AtArm64 build.host.image rest) next more)
+
+  -- The kernel has answered `before`. From SP up, the call has left the stack as it was.
+  pub comes_home : {Then : Condition build} (before after : Cpu Registers)
+      → link.sees_returns ≡ true
+      → on_the_way ≤ after.registers.pc
+      → preserves_aapcs64 before.registers (gone_back after.registers) ≡ true
+      → ((a : ℕ) → stack_below build region top a ≡ true → after.bytes a ≡ before.bytes a)
+      → region.stack.start + call_room ≤ before.registers.sp
+      → before.registers.sp ≤ top
+      → ((last : Cpu Registers)
+          → Back before.registers last.registers (after.registers.x 0)
+          → ((a : ℕ) → before.registers.sp ≤ a → a < top → last.bytes a ≡ before.bytes a)
+          → Within Then last)
+      → Within Then after
+  comes_home before after sees high saves same above below next =
+      let back = is_back {before = before.registers} (omega only (below, fits, low)) saves in
+      goes_home link others region top fits low after sees high (rw back.sp above)
+        (rw back.sp below)
+        λ last regs kept. next last (rw regs back) λ a from under.
+          kept a (rw back.sp from) ∙ same a (grind_qf only (from, under, above, fits))
+
+  -- A thread on libpthread's own stack comes home to unchanged bytes.
+  pub comes_home_outside : {Then : Condition build} (before after : Cpu Registers)
+      → link.sees_returns ≡ true
+      → on_the_way ≤ after.registers.pc
+      → preserves_aapcs64 before.registers (gone_back after.registers) ≡ true
+      → before.registers.sp < 2 ^ 64
+      → is_on_own_stack before.registers ≡ true
+      → ((last : Cpu Registers)
+          → Back before.registers last.registers (after.registers.x 0)
+          → last.bytes ≡ after.bytes
+          → Within Then last)
+      → Within Then after
+  comes_home_outside before after sees high saves small outside next =
+      let back = is_back {before = before.registers} small saves in
+      let none : (a : ℕ) → spoils after.registers a ≡ false =
+        λ a. grind_qf only (outside, back.sp, back.tpidrro) in
+      goes_on link others region top fits low after sees high
+        (λ a spoiled. absurd (true≢false (sym spoiled ∙ none a)))
+        λ last regs kept. next last (rw regs back) λ i a. kept a (none a) i
+
+  pub stays : {Then : Condition build} {now : Cpu Registers} → Then now → Within Then now
+  stays {now = now} done =
+      runs_alone link others region top {now = first now} refl refl
+        (there link others region top {now = first now} done)
+
+  -- Another thread may see this store, so it is a step of its own.
+  pub tells_word :
+      {now : Cpu Registers} (rs rn index address : ℕ) {After : (bytes : ℕ → ℕ) → Condition build}
+      → rs < 31
+      → rn < 31
+      → WordsWellFormed now.registers
+      → AtArm64 build.host.image
+          (emit (load_store a8 store_m (unsigned_off index) rn rs))
+          now.registers.pc
+      → now.registers.x rn + index * 8 ≡ address
+      → address + 16 < 2 ^ 64
+      → After
+          (stored 8 address (now.registers.x rs) now.bytes)
+          (record now { registers = record now.registers { pc = now.registers.pc + 4 } })
+      → RunsOnce build (atomic (writes (range address 8))) now.bytes After now
+  tells_word {now} rs rn index address {After} s n words placed is fits after =
+      let instr = load_store a8 store_m (unsigned_off index) rn rs in
+      let pc = now.registers.pc in
+      let rights = atomic (writes (range address 8)) in
+      let used = size_of_emit_valid instr placed.placed.is_valid in
+      let (word, fetched, decoded) =
+        checked_opcode instr instr placed (rt_store_uoff a8 index rn rs) in
+      let does =
+        store_one rights now index address pc refl (omega only (ends_low_arm64 placed, used)) fits
+          rs rn s n is (words.0 rs s) (grind_qf only tt) in
+      (inl (record {
+        word = word;
+        instr = instr;
+        fetched = fetched;
+        decoded = decoded;
+        runs = grind_qf only does;
+      }),
+        λ last step. elim (step_outcome fetched decoded (in_image fetched step)) [
+          | inl result ↦
+              subst
+                (λ (it : Cpu Registers). After it.bytes (record now { registers = it.registers }))
+                (some-injective _ _ (sym does ∙ result)) after
+          | inr never ↦ absurd never
+        ])

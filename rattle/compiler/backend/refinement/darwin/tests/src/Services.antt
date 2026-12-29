@@ -3,7 +3,7 @@
 
 -- What the kernel description makes of a call's registers, and of its answer.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌
 from Prim.Native.String use String
 from RattleArm64.Decode use decode
 from RattleArm64.Step use Registers
@@ -12,15 +12,17 @@ from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDarwin.SystemCalls use darwin_row
 from RattleDarwinProcess.Dyld use
     LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait,
-    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread
+    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread,
+    sym_pthread_create, sym_pthread_detach, sym_pthread_exit, thread_self
 from RattleDarwinProcess.LibSystem use efault, eintr, einval, enomem, preserves_aapcs64, wait_errors
-from RattleDarwinProcess.Process use ThreadEnv
 from RattleDarwinProcess.Services use
-    call_room, gone_back, own_service, spoils, transfer_at, trap_service
+    OwnAnswer, Setup, call_room, gone_back, own_service, spoils, transfer_at, trap_service
+from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind
 from RattleThreads.Kernel use
-    Service, Transfer, claims_stack, ends_process, maps, sets_up, waits, wakes
+    Service, Transfer, claims_stack, ends_process, ends_thread, maps, pauses, sets_up,
+    starts_thread, waits, wakes, yields
 from RattleThreads.Operands use path_size
 from native.Bool use eqb
 from native.List use get_or
@@ -102,17 +104,19 @@ pub accept_needs_enough_room :
     transfer "accept" [ 3, 0x9000, 0x8800 ] (write_le 4 16 0x8800 λ _. 0) ≡ none
 accept_needs_enough_room = refl
 
-abbrev main : ThreadEnv
-main = record {
-  guard = range 0x100000 0x4000;
-  stack = range 0x104000 0x800000;
-  tls_base = 0;
-  errno_addr = 0x50000;
-  handle = 77;
+abbrev setup : Setup
+setup = record {
+  main_stack = range 0x104000 0x800000;
+  handle_of = λ thread_pointer. thread_pointer + 77;
+  new_handle = 0x60000;
+  failure_size = λ _. 0;
 }
 
 abbrev asks : LibSysSym → List ℕ → Option Service
-asks symbol words = own_service main symbol (passing words)
+asks symbol words = own_service setup symbol (passing words)
+
+abbrev asks_as_new : LibSysSym → List ℕ → Option Service
+asks_as_new symbol words = own_service setup symbol (record (passing words) { tpidrro = 0x9000 })
 
 pub own_calls :
     (asks sym_mmap [ 0, 5, 3, 0x1002, 2 ^ 64 - 1, 0 ] ≡ some (maps 5))
@@ -130,6 +134,25 @@ pub sleeping_calls :
     × (asks sym_os_sync_wake_any [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 (some 1)))
     × (asks sym_os_sync_wake_all [ 0x9000, 4, 0 ] ≡ some (wakes 0x9000 none))
 sleeping_calls = (refl, refl, refl, refl)
+
+-- Only a new thread may detach itself or end, and only the one place takes its id.
+pub thread_calls :
+    (asks sym_pthread_create [ 0x60000, 0, 0x4000, 5 ] ≡ some starts_thread)
+    × (asks sym_pthread_create [ 0x60008, 0, 0x4000, 5 ] ≡ none)
+    × (asks (sym_pthread thread_self) [] ≡ some yields)
+    × (asks_as_new (sym_pthread thread_self) [] ≡ some pauses)
+    × (asks_as_new sym_pthread_detach [ 0x9000 + 77 ] ≡ some pauses)
+    × (asks_as_new sym_pthread_detach [ 77 ] ≡ none)
+    × (asks sym_pthread_detach [ 77 ] ≡ none)
+    × (asks_as_new sym_pthread_exit [ 0 ] ≡ some ends_thread)
+    × (asks sym_pthread_exit [ 0 ] ≡ none)
+thread_calls = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The upper half of a C `int` says nothing about whether a thread started.
+pub only_the_int_counts :
+    OwnAnswer setup sym_pthread_create (passing []) (pos 1) (5 * 2 ^ 32)
+    × OwnAnswer setup sym_pthread_create (passing []) (negsuc 34) (5 * 2 ^ 32 + 35)
+only_the_int_counts = (refl, refl)
 
 -- `udf #0`, `brk #1` and `nop`.
 pub traps_end :

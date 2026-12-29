@@ -1,0 +1,224 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The new thread. It starts on the stack that libpthread gave it, moves to its own region, calls its
+-- function, moves back, gives the region up and ends.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load
+from Rattle.object.types use LocalsStart
+from Rattle.x64_refinement.specs.Lemmas.Values use low_part_of_bytes, word_bytes-load
+from RattleDarwinProcess.Dyld use LibSysSym
+from RattleFunction.Processor use Image
+from RattleFunction.Simulation use State
+from RattleLanguage.Bytes use end_of, range
+from RattleMini.Code use Code, size_of, ◌++◌
+from RattleMiniArm64.Code use add_imm, load_at, mov_from_sp, mov_reg, sub_imm
+from RattleMiniArm64.Directory use marker_offset
+from RattleMiniArm64.Runtime use
+    child_ends, child_enters, child_starts, locals_bytes, message_size, reserve
+from RattleMiniArm64.Statements.Calls use image_base_at
+from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
+from RattleMiniArm64Proof.Alone use linked_build, own_stack
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu
+from RattleMiniArm64Proof.Placed use size_of_emit_mod4
+from RattleMiniArm64Proof.Services use Carries
+from RattleMiniArm64Proof.Straight use
+    Core, Import, Own, Straight, adds, adds_small, constant, copies, finds_base, from_sp, gets,
+    gets_fixed, gets_slot, joins, subtracts, takes_small, target, to_sp
+from RattleMiniProof.Host use HasWord
+from RattleMiniProof.Machine.Placed use past, size_of-join
+from RattleThreads.Build use ArePages, Build, IsRegion, Region, aligned_up, region_in, setting_of
+from std.Logic use inl
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Memory that holds the image has the image's words.
+holds_word : {image : Image} {at n : ℕ} {bytes : ℕ → ℕ}
+    → HasWord image at n
+    → ((a b : ℕ) → image.bytes a ≡ some b → bytes a ≡ b)
+    → load 8 at bytes ≡ n
+holds_word {at = at} {n} {bytes} word holds =
+    let low : load 8 at bytes % 256 ^ 8 ≡ n % 256 ^ 8 = low_part_of_bytes 8 _ n λ i inside.
+      word_bytes-load 8 at i bytes inside
+      ∙ ap (λ b. b % 256) (holds (at + i) _ (word.each i inside))
+      ∙ omega in
+    omega only (low, word.is_word, load-lt 8 at bytes)
+
+pub size_of_starts_mod4 : (here : ℕ) → size_of (child_starts here) % 4 ≡ 0
+unfolding image_base_at
+size_of_starts_mod4 here = omega (size_of-join, size_of_emit_mod4, size_of_mov64_fixed_mod4)
+
+mod _ (link : Loaded) (others : Build (cpu link)) (address size : ℕ)
+    (pages : ArePages (linked_build link others) (range address size)) where
+  abbrev build : Build (cpu link)
+  build = linked_build link others
+
+  abbrev pub locals : ℕ
+  locals = locals_bytes link.hints.sizes
+
+  abbrev pub own : Region
+  own = region_in build (range address size)
+
+  pub whole_locals : locals % 16384 ≡ 0
+  whole_locals = omega
+
+  pub least : reserve + 48 + locals ≤ size
+  least = omega only pages
+
+  pub fits_in : end_of own.stack < 2 ^ 47
+  fits_in = omega only (pages, least)
+
+  -- The locals already start on a page.
+  first_is : own.first_local ≡ address + (size - locals)
+  unfolding aligned_up
+  first_is = omega only (pages, least, whole_locals)
+
+  pub is_region : IsRegion build own
+  is_region = record {
+    has_stack = grind_qf only (pages, least);
+    has_room = grind_qf only (pages, least);
+    has_locals = grind_qf only (pages, least, whole_locals);
+    has_first_local = rw first_is (grind_qf only (pages, least, whole_locals));
+    are_apart = inl (omega only (pages, least));
+  }
+
+  -- X28, from the end of the message.
+  points : (message marker : ℕ)
+      → marker ≡ base link + marker_offset link.hints.sizes LocalsStart
+      → marker < 2 ^ 64
+      → message + (locals + message_size) ≡ address + size
+      → (message + message_size + (2 ^ 64 - marker)) % 2 ^ 64
+        ≡ (setting_of build own).thread_pointer % 2 ^ 64
+  points message marker is small whole =
+      let same : message + message_size ≡ address + (size - locals) = omega only (whole, least) in
+      rw (same, first_is, is) refl
+
+  -- ## The code between its requests
+
+  mod _ {start : State (cpu link)} {Goal : State (cpu link) → Type 0} (top : ℕ)
+      ⦃carries : Carries link (own_stack link others own top) Goal⦄ where
+    abbrev Runs : Code → (pc : ℕ) (before after : Core) → Type 0
+    Runs = Straight link (own_stack link others own top) start Goal
+
+    pub starts : (here : ℕ) {pc : ℕ} {core : Core}
+        → pc ≡ base link + here
+        → past (child_starts here) pc < 2 ^ 47
+        → (after : Core) × Runs (child_starts here) pc core after
+          × (after.x 0 ≡ core.x 0)
+          × (after.x 19 ≡ core.x 0)
+          × (after.x 20 ≡ core.sp)
+          × (after.x 22 ≡ base link)
+          × (after.sp ≡ core.sp)
+          × (after.bytes ≡ core.bytes)
+    starts here at below =
+        let saves = mov_reg 19 0 ++ mov_from_sp 20 in
+        let used = size_of-join saves (image_base_at 22 17 (here + size_of saves)) in
+        (_,
+          joins (joins (copies 19 0 _ omega omega refl) (from_sp 20 omega))
+            (finds_base (here + size_of saves) (omega only at) (omega only (below, used))),
+          refl, refl, refl, refl, refl, refl)
+
+    -- In its own region, about to call its function.
+    pub record Entered (argument code : ℕ) (before after : Core) : Type 0 where
+      pub argument_at : after.x 0 ≡ argument
+      pub code_at : after.x 9 ≡ code
+      pub own_sp : after.x 20 ≡ before.x 20
+      pub size_at : after.x 21 ≡ size
+      pub image_at : after.x 22 ≡ base link
+      pub region_at : after.x 23 ≡ address
+      pub limit : after.x 27 ≡ address + reserve
+      pub thread_pointer : after.x 28 ≡ (setting_of build own).thread_pointer % 2 ^ 64
+      pub sp : after.sp + (locals + message_size) ≡ address + size
+      pub bytes : after.bytes ≡ before.bytes
+
+    pub enters : (message descriptor argument code : ℕ) {pc : ℕ} {core : Core}
+        → message + (locals + message_size) ≡ address + size
+        → core.x 19 ≡ message
+        → core.x 22 ≡ base link
+        → load 8 (message + 0 * 8) core.bytes ≡ descriptor + 8
+        → load 8 (message + 1 * 8) core.bytes ≡ argument
+        → load 8 (message + 2 * 8) core.bytes ≡ size
+        → HasWord build.host.image descriptor code
+        → descriptor < 2 ^ 47
+        → ((index : ℕ)
+            → index < 3
+            → Own link (own_stack link others own top) start (message + index * 8))
+        → (after : Core) × Runs (child_enters link.hints.sizes) pc core after
+          × Entered argument code core after
+    unfolding load_at add_imm sub_imm
+    enters message descriptor argument code is at_message at_image one two three word low mine =
+        let sizes = link.hints.sizes in
+        let marker = marker_offset sizes LocalsStart in
+        let within : address + size < 2 ^ 47 = omega only pages in
+        let small : base link + marker < 2 ^ 64 = grind_qf only (link.valid, link.small) in
+        (_,
+          joins
+            (gets 9 19 0 (message + 0 * 8) omega omega (omega only at_message)
+              (omega only (is, within)) (mine 0 omega))
+            (joins
+              (gets 0 19 1 (message + 1 * 8) omega omega (omega only at_message)
+                (omega only (is, within)) (mine 1 omega))
+              (joins
+                (gets 21 19 2 (message + 2 * 8) omega omega (omega only at_message)
+                  (omega only (is, within)) (mine 2 omega))
+                (joins
+                  (adds_small 23 19 message_size (message + message_size) omega omega omega
+                    (omega only at_message) (omega only (is, within)))
+                  (joins (constant 16 marker omega (omega only small)) (
+                    joins
+                      (adds 16 16 22 (base link + marker) omega omega omega
+                        (omega only (at_image, small)))
+                      (joins (subtracts 28 23 16 _ omega omega omega refl) (
+                        joins (constant 16 locals omega (omega only (is, within))) (
+                          joins
+                            (adds 23 23 16 (address + size) omega omega omega
+                              (omega only (is, within)))
+                            (joins
+                              (subtracts 23 23 21 address omega omega omega
+                                (omega only (three, within)))
+                              (joins (constant 16 reserve omega omega) (
+                                joins
+                                  (adds 27 23 16 (address + reserve) omega omega omega
+                                    (omega only within))
+                                  (joins (takes_small 9 9 8 descriptor omega omega omega (sym one))
+                                    (joins
+                                      (gets_fixed 9 9 0 descriptor code omega omega omega
+                                        (omega only low)
+                                        (λ a from to.
+                                          grind_qf only (word.each (a - descriptor), from, to))
+                                        λ bytes image. holds_word word λ a n has. image a n has)
+                                      (to_sp 19 message omega at_message)))))))))))))),
+          record {
+            argument_at = two;
+            code_at = refl;
+            own_sp = refl;
+            size_at = three;
+            image_at = at_image;
+            region_at = refl;
+            limit = refl;
+            thread_pointer = points message (base link + marker) refl small is;
+            sp = is;
+            bytes = refl;
+          })
+
+    -- Back on libpthread's stack, about to give the region up. X24 has the way out.
+    pub ends : (idx : ℕ) {symbol : LibSysSym} {pc : ℕ} {core : Core}
+        → Import link idx symbol
+        → core.x 21 ≡ size
+        → core.x 22 ≡ base link
+        → core.x 23 ≡ address
+        → (after : Core) × Runs (child_ends link.hints.sizes idx) pc core after
+          × (after.x 0 ≡ address)
+          × (after.x 1 ≡ size)
+          × (after.x 22 ≡ base link)
+          × (after.x 24 ≡ target link symbol)
+          × (after.sp ≡ core.x 20)
+    ends idx {symbol} import size_at image_at region_at = (_,
+        joins (to_sp 20 _ omega refl) (
+          joins (gets_slot import image_at) (
+            joins (copies 24 16 (target link symbol) omega omega refl) (
+              joins (copies 0 23 address omega omega region_at)
+                (copies 1 21 size omega omega size_at)))),
+        refl, refl, image_at, refl, refl)

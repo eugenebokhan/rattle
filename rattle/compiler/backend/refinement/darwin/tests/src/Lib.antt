@@ -611,6 +611,7 @@ test_launch = record {
   sp_init = 0x170007ff0;
   table = test_table;
   open_fds = λ _. false;
+  handle_of = λ _. 1;
 }
 
 pub test_launch_is_valid : is_valid_launch Destination.device test_exec_macho test_launch ≡ true

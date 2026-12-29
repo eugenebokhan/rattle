@@ -7,7 +7,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^�
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Syntax use
     AtomicSize, LogicalOp, a1, a2, a4, a8, add_sub_carry, add_sub_ext, add_sub_imm, add_sub_shift,
-    atomic_size_code, bit_op1, bitfield, branch_cond, branch_imm, clz, cond_select, csinc,
+    adr, atomic_size_code, bit_op1, bitfield, branch_cond, branch_imm, clz, cond_select, csinc,
     decode_atomic_size, div, load_store, load_u, logical_shift, mov_wide, movk, movz, mul_add_sub,
     mul_high, op_and, op_eor, op_orr, rbit, sbfm, shift_var, store_m, ubfm, unsigned_off
 from RattleArm64.Words use
@@ -117,6 +117,28 @@ rt_movk hw imm16 rd w eq =
     let (ok, val) = only_if_some _ _ w eq in
     let h : (hw < 4) × (imm16 < 65536) × (rd < 32) = grind_qf only ok in
     (omega only (val, h), grind_qf only (val, h))
+
+adr_decode_ok : (low high rd w : ℕ)
+    → low < 4
+    → high < 2 ^ 18
+    → rd < 32
+    → low * 2 ^ 29 + 0x10000000 + high * 32 + rd ≡ w
+    → (w < 2 ^ 32) × (decode w ≡ some (adr false (low + 4 * high) rd))
+adr_decode_ok low high rd w l h few val =
+    (omega only (val, l, h, few), grind_qf only (val, l, h, few) steps 12800000)
+
+pub rt_adr : (distance rd w : ℕ)
+    → distance < 2 ^ 20
+    → rd < 32
+    → encode (adr false distance rd) ≡ some w
+    → (w < 2 ^ 32) × (decode w ≡ some (adr false distance rd))
+rt_adr distance rd w near few eq =
+    let (_, val) = only_if_some _ _ w eq in
+    let whole : distance % 4 + 4 * (distance / 4) ≡ distance = omega in
+    let (small, back) =
+      adr_decode_ok (distance % 4) (distance / 4) rd w omega (omega only near) few
+        (omega only (val, near)) in
+    (small, rw whole at back)
 
 pub rt_add_sub_imm : (sf sub set_flags shift imm12 rn rd w : ℕ)
     → encode (add_sub_imm sf sub set_flags shift imm12 rn rd) ≡ some w

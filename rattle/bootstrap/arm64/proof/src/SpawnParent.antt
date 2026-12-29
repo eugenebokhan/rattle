@@ -1,0 +1,497 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The routine that starts a thread, as its caller's thread runs it.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.link.types use Tables
+from RattleArm64.Decode use encode
+from RattleArm64.Step use Registers
+from RattleArm64.Syntax use Instr, blr, branch_cond, branch_imm, branch_reg, mov_wide, movz
+from RattleArm64.Words use Condition, Flags
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Simulation use State
+from RattleLanguage.Bytes use Range
+from RattleMini.Code use given, size_of, ◌++◌
+from RattleMiniArm64.Code use emit, invert_cond, jump, jump_if, mov64_fixed, mov_reg, store_at
+from RattleMiniArm64.Directory use Sizes, in_pages_16k, start_of
+from RattleMiniArm64.Program use usual_config
+from RattleMiniArm64.Runtime use
+    call_got_x22, distance_to_child, load_slot, locals_bytes, message_size, parent_code,
+    region_size_code, spawn_answers, spawn_asks_memory, spawn_asks_thread, spawn_creates,
+    spawn_finds_message, spawn_gives_back, spawn_returns, spawn_saves, stack_overhead
+from RattleMiniArm64.Statements.Calls use image_base_at
+from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_mov64_fixed_mod4
+from RattleMiniArm64Proof.A64.State use WordsWellFormed
+from RattleMiniArm64Proof.Alone use region_size
+from RattleMiniArm64Proof.Decode use rt_adr
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu
+from RattleMiniArm64Proof.Placed use size_of_emit_mod4, size_of_emit_some, size_of_join_mod4
+from RattleMiniArm64Proof.Requests use core_of
+from RattleMiniArm64Proof.Services use Carries
+from RattleMiniArm64Proof.Straight use
+    Core, Own, Reaches, Straight, adds, compares, constant, copies, ends_with, finds_base,
+    gets_pair, gets_pc, goes_back, joins, lowers_sp, put, puts_pair, raises_sp, selects, shifts,
+    size_of_call_mod4, small, subtracts, tests_minus
+from RattleMiniProof.Machine.Placed use past, past-join, size_of-join
+from native.Bool use eqb, ltb
+from std.Bool use cond, false, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+mod _ (link : Loaded) (stack : Range) (start : State (cpu link)) {Goal : State (cpu link) → Type 0}
+    ⦃carries : Carries link stack Goal⦄ where
+  -- The registers that the size's code leaves alone.
+  pub record Sized (asked : ℕ) (before after : Core) : Type 0 where
+    pub size : after.x 21 ≡ region_size link.hints.sizes asked
+    pub x : (i : ℕ) → ¬ (i ≡ 2) → ¬ (i ≡ 16) → ¬ (i ≡ 21) → after.x i ≡ before.x i
+    pub sp : after.sp ≡ before.sp
+    pub bytes : after.bytes ≡ before.bytes
+
+  pub sizes_region : (asked : ℕ) {pc : ℕ} {core : Core}
+      → core.x 2 ≡ asked
+      → asked < 2 ^ 64
+      → locals_bytes link.hints.sizes < 2 ^ 47
+      → (after : Core) × Straight link stack start Goal
+          (region_size_code link.hints.sizes usual_config.stack_size)
+          pc core after
+        × Sized asked core after
+  sizes_region asked {core = core} is small few =
+      let sizes = link.hints.sizes in
+      let wanted = cond (eqb asked 0) usual_config.stack_size asked in
+      let least = cond (ltb wanted (2 ^ 47)) wanted (2 ^ 47) in
+      let whole = least + (stack_overhead + darwin_page_size) in
+      let pages = whole / darwin_page_size in
+      let sum = in_pages_16k (least + stack_overhead) in
+      (_,
+        joins (constant 16 usual_config.stack_size omega omega) (
+          joins (tests_minus 2 0 omega omega) (
+            joins
+              (selects 2 2 16 Condition.ne wanted omega omega omega
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (grind_qf only (is, small)))
+              (joins (constant 16 (2 ^ 47) omega omega) (
+                joins (compares 2 16 omega omega) (
+                  joins
+                    (selects 2 2 16 Condition.cc least omega omega omega
+                      (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+                      (grind_qf only (is, small)))
+                    (joins (constant 16 (stack_overhead + darwin_page_size) omega omega) (
+                      joins (adds 2 2 16 whole omega omega omega (grind_qf only tt)) (
+                        joins
+                          (shifts 2 2 14 63 pages omega omega (grind_qf only tt) (grind_qf only tt))
+                          (joins
+                            (shifts 2 2 50 49 sum omega omega (grind_qf only tt) (grind_qf only tt))
+                            (joins (constant 16 (locals_bytes sizes) omega (omega only few)) (
+                              adds 21 2 16 (sum + locals_bytes sizes) omega omega omega
+                                (grind_qf only few)))))))))))),
+        record { size = refl; x = λ i a b c. grind_qf only (a, b, c); sp = refl; bytes = refl })
+
+-- ## The way to the child's code
+
+size_of_emit_small : (instr : Instr) → size_of (emit instr) ≤ 4
+unfolding emit
+size_of_emit_small instr = go (encode instr) refl
+  where
+    go : (word : Option ℕ) → encode instr ≡ word → size_of (emit instr) ≤ 4
+    go none is = rw is omega
+    go (some _) is = rw is omega
+
+size_of_jump_if_small : (c : Condition) (distance : ℕ) → size_of (jump_if c distance) ≤ 8
+unfolding jump_if jump given
+size_of_jump_if_small c distance =
+    by_test (eqb (distance % 4) 0 && ltb (distance + 4) (2 ^ 27))
+      (λ fits. rw fits (
+        omega (size_of-join, size_of_emit_small (branch_cond 2 (invert_cond c)),
+          size_of_emit_small (branch_imm false ((distance + 4) / 4)))))
+      λ fails. rw fails omega
+
+size_of_fixed_small : (rd value : ℕ) → size_of (mov64_fixed rd value) ≤ 16
+unfolding mov64_fixed
+size_of_fixed_small _ _ = omega (size_of-join, size_of_emit_small)
+
+size_of_call_small :
+    (sizes : Sizes) (idx : ℕ) → size_of (load_slot sizes 22 idx ++ emit (branch_reg blr 16)) ≤ 28
+size_of_call_small _ _ = omega (size_of-join, size_of_emit_small, size_of_fixed_small)
+
+size_of_returns_small : (answer : ℕ) → size_of (spawn_returns answer) ≤ 28
+size_of_returns_small _ = omega (size_of-join, size_of_emit_small)
+
+near_child : (sizes : Sizes) → distance_to_child sizes < 2 ^ 20
+unfolding call_got_x22
+near_child sizes =
+    let creates : size_of (spawn_creates sizes 0) ≤ 60 =
+      omega (size_of-join, size_of_emit_small, size_of_fixed_small, size_of_call_small sizes 11) in
+    let gives_back : size_of (spawn_gives_back sizes) ≤ 64 =
+      omega
+        (size_of-join, size_of_emit_small, size_of_call_small sizes 1, size_of_returns_small 0) in
+    omega (size_of-join, size_of_emit_small, size_of_jump_if_small, size_of_returns_small, creates,
+      gives_back)
+
+-- ## The routine's frame
+
+pub record Six (at a b c d e f : ℕ) (bytes : ℕ → ℕ) : Type 0 where
+  pub one : load 8 at bytes ≡ a
+  pub two : load 8 (at + 8) bytes ≡ b
+  pub three : load 8 (at + 16) bytes ≡ c
+  pub four : load 8 (at + 16 + 8) bytes ≡ d
+  pub five : load 8 (at + 32) bytes ≡ e
+  pub six : load 8 (at + 32 + 8) bytes ≡ f
+
+mod _ (at a b c d e f : ℕ) (memory : ℕ → ℕ) where
+  -- The order in which the routine saves its six registers.
+  abbrev six_stored : ℕ → ℕ
+  six_stored = stored 8 (at + 16 + 8) d (
+      stored 8 (at + 16) c (
+        stored 8 (at + 8) b
+          (stored 8 at a (stored 8 (at + 32 + 8) f (stored 8 (at + 32) e memory)))))
+
+  six_kept :
+      a < 2 ^ 64
+      → b < 2 ^ 64
+      → c < 2 ^ 64
+      → d < 2 ^ 64
+      → e < 2 ^ 64
+      → f < 2 ^ 64
+      → Six at a b c d e f six_stored
+  six_kept la lb lc ld le lf =
+      let m1 = stored 8 (at + 32) e memory in
+      let m2 = stored 8 (at + 32 + 8) f m1 in
+      let m3 = stored 8 at a m2 in
+      let m4 = stored 8 (at + 8) b m3 in
+      let m5 = stored 8 (at + 16) c m4 in
+      let apart =
+        λ (address word : ℕ) (m : ℕ → ℕ) (from : ℕ)
+            (are_apart : (from + 8 ≤ address) ⊎ (address + 8 ≤ from)).
+          load_unchanged 8 from (stored_writes 8 address word m) are_apart in
+      let by6 = apart (at + 16 + 8) d m5 in
+      let by5 = apart (at + 16) c m4 in
+      let by4 = apart (at + 8) b m3 in
+      let by3 = apart at a m2 in
+      let by2 = apart (at + 32 + 8) f m1 in
+      record {
+        one =
+            by6 at (inl omega)
+            ∙ by5 at (inl omega)
+            ∙ by4 at (inl omega)
+            ∙ load-stored 8 at a m2
+            ∙ omega only la;
+        two =
+            by6 (at + 8) (inl omega)
+            ∙ by5 (at + 8) (inl omega)
+            ∙ load-stored 8 (at + 8) b m3
+            ∙ omega only lb;
+        three = by6 (at + 16) (inl omega) ∙ load-stored 8 (at + 16) c m4 ∙ omega only lc;
+        four = load-stored 8 (at + 16 + 8) d m5 ∙ omega only ld;
+        five =
+            by6 (at + 32) (inr omega)
+            ∙ by5 (at + 32) (inr omega)
+            ∙ by4 (at + 32) (inr omega)
+            ∙ by3 (at + 32) (inr omega)
+            ∙ by2 (at + 32) (inl omega)
+            ∙ load-stored 8 (at + 32) e memory
+            ∙ omega only le;
+        six =
+            by6 (at + 32 + 8) (inr omega)
+            ∙ by5 (at + 32 + 8) (inr omega)
+            ∙ by4 (at + 32 + 8) (inr omega)
+            ∙ by3 (at + 32 + 8) (inr omega)
+            ∙ load-stored 8 (at + 32 + 8) f m1
+            ∙ omega only lf;
+      }
+
+-- What the routine must have again at its end is in its frame, or still in its register.
+pub record Framed (start : Registers) (core : Core) : Type 0 where
+  pub sp : core.sp + 48 ≡ start.sp
+  pub x : (i : ℕ) → 23 ≤ i → i ≤ 28 → core.x i ≡ start.x i
+  pub saved :
+      Six core.sp
+        (start.x 19)
+        (start.x 20)
+        (start.x 21)
+        (start.x 22)
+        (start.x 29)
+        (start.x 30)
+        core.bytes
+
+-- Back in the caller, with an answer.
+pub record Restores (caller : Registers) (answer : ℕ) (after : Core) : Type 0 where
+  pub x : (i : ℕ) → 19 ≤ i → i ≤ 29 → after.x i ≡ caller.x i
+  pub sp : after.sp ≡ caller.sp
+  pub gives : after.x 0 ≡ answer
+
+-- What the routine keeps across its requests.
+pub record Holds (o e l b : ℕ) (x : ℕ → ℕ) : Type 0 where
+  pub origin : x 19 ≡ o
+  pub extra : x 20 ≡ e
+  pub length : x 21 ≡ l
+  pub image : x 22 ≡ b
+
+mod _ {link : Loaded} {stack : Range} {start : State (cpu link)} {Goal : State (cpu link) → Type 0}
+    ⦃carries : Carries link stack Goal⦄ where
+  abbrev regs : Registers
+  regs = start.cpu.registers
+
+  mod _ (at : ℕ) (is_at : at + 48 ≡ regs.sp) (aligned : regs.sp % 16 ≡ 0)
+      (words : WordsWellFormed regs)
+      (own : (address : ℕ)
+        → at ≤ address
+        → address + 8 ≤ at + 48
+        → Own link stack start address) where
+    saves : {pc : ℕ}
+        → (after : Core) × Straight link stack start Goal spawn_saves pc (core_of start.cpu) after
+          × Framed regs after
+          × (after.x 19 ≡ regs.x 0)
+          × (after.x 20 ≡ regs.x 1)
+          × (after.x 2 ≡ regs.x 2)
+    saves =
+        let x = regs.x in
+        let w = words.0 in
+        (_,
+          joins
+            (joins (lowers_sp 16 (at + 32) omega omega) (
+              puts_pair 29 30 0 (at + 32) omega omega omega omega
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) omega
+                (omega only (is_at, words.1)) (own (at + 32) omega omega)
+                (own (at + 32 + 8) omega omega)))
+            (joins (lowers_sp 32 at omega omega) (
+              joins
+                (puts_pair 19 20 0 at omega omega omega omega
+                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) omega
+                  (omega only (is_at, words.1)) (own at omega omega) (own (at + 8) omega omega))
+                (joins
+                  (puts_pair 21 22 2 (at + 16) omega omega omega omega
+                    (λ w enc. rw (← some-injective _ w enc) (omega, refl)) omega
+                    (omega only (is_at, words.1)) (own (at + 16) omega omega)
+                    (own (at + 16 + 8) omega omega))
+                  (joins (copies 19 0 (x 0) omega omega refl)
+                    (copies 20 1 (x 1) omega omega refl))))),
+          record {
+            sp = is_at;
+            x = λ i lo hi. grind_qf only (lo, hi);
+            saved =
+                six_kept at (x 19) (x 20) (x 21) (x 22) (x 29) (x 30) start.cpu.bytes (w 19 omega)
+                  (w 20 omega) (w 21 omega) (w 22 omega) (w 29 omega) (w 30 omega);
+          },
+          refl, refl, refl)
+
+    -- Up to its request for the region.
+    pub asks_memory : (asked here : ℕ) {pc : ℕ}
+        → regs.x 2 ≡ asked
+        → locals_bytes link.hints.sizes < 2 ^ 47
+        → pc ≡ base link + here
+        → past (spawn_asks_memory link.hints.sizes here usual_config.stack_size) pc < 2 ^ 47
+        → let size = region_size link.hints.sizes asked in
+          (after : Core) × Straight link stack start Goal
+            (spawn_asks_memory link.hints.sizes here usual_config.stack_size)
+            pc
+            (core_of start.cpu)
+            after
+          × Framed regs after
+          × Holds (regs.x 0) (regs.x 1) size (base link) after.x
+          × ((after.x 0 ≡ 0)
+              × (after.x 1 ≡ size)
+              × (after.x 2 ≡ 3)
+              × (after.x 3 ≡ 0x1002)
+              × (after.x 4 ≡ 2 ^ 64 - 1)
+              × (after.x 5 ≡ 0))
+    asks_memory asked here {pc} is few at_pc below =
+        let sizes = link.hints.sizes in
+        let size = region_size sizes asked in
+        let (_, saving, framed, first, second, third) = saves {pc = pc} in
+        let (_, sizing, sized) =
+          sizes_region link stack start asked {pc = past spawn_saves pc} (third ∙ is)
+            (rw (← is) (words.0 2 omega)) few in
+        let head = spawn_saves ++ region_size_code sizes usual_config.stack_size in
+        let at_head : past head pc ≡ base link + (here + size_of head) = omega only at_pc in
+        let rest =
+          image_base_at 22 17 (here + size_of head)
+          ++ emit (mov_wide true movz 0 0 0)
+          ++ mov_reg 1 21
+          ++ emit (mov_wide true movz 0 3 2)
+          ++ emit (mov_wide true movz 0 0x1002 3)
+          ++ mov64_fixed 4 (2 ^ 64 - 1)
+          ++ emit (mov_wide true movz 0 0 5) in
+        let head_below : past head pc < 2 ^ 47 =
+          omega only (subst (λ n. n < 2 ^ 47) (past-join head rest pc) below) in
+        let kept = λ (i : ℕ) (a : ¬ (i ≡ 2)) (b : ¬ (i ≡ 16)) (c : ¬ (i ≡ 21)). sized.x i a b c in
+        (_,
+          joins (joins saving sizing) (
+            joins (finds_base (here + size_of head) at_head head_below) (
+              joins (small 0 0 omega omega) (
+                joins (copies 1 21 size omega omega sized.size) (
+                  joins (small 2 3 omega omega) (
+                    joins (small 3 0x1002 omega omega)
+                      (joins (constant 4 (2 ^ 64 - 1) omega omega) (small 5 0 omega omega))))))),
+          record {
+            sp = rw sized.sp framed.sp;
+            x = λ i lo hi.
+                let same = kept i omega omega omega in
+                grind_qf only (lo, hi, same, framed.x i lo hi);
+            saved = rw (sized.sp, sized.bytes) framed.saved;
+          },
+          record {
+            origin = kept 19 omega omega omega ∙ first;
+            extra = kept 20 omega omega omega ∙ second;
+            length = sized.size;
+            image = refl;
+          },
+          (refl, refl, refl, refl, refl, refl))
+
+  pub returns : (caller : Registers) (answer : ℕ) {pc : ℕ} {core : Core}
+      → answer < 2 ^ 16
+      → caller.sp % 16 ≡ 0
+      → WordsWellFormed caller
+      → Framed caller core
+      → ((address : ℕ)
+          → core.sp ≤ address
+          → address + 8 ≤ core.sp + 48
+          → Own link stack start address)
+      → (after : Core) × Reaches link stack start Goal
+          (spawn_returns answer)
+          pc core
+          (caller.x 30)
+          after
+        × Restores caller answer after
+  returns caller answer {core = core} few aligned words framed own =
+      let sp = core.sp in
+      let kept = framed.saved in
+      let fits : sp + 48 < 2 ^ 64 = omega only (framed.sp, words.1) in
+      let x = caller.x in
+      (_,
+        ends_with (small 0 answer omega few) (
+          ends_with
+            (gets_pair 19 20 0 sp (x 19) (x 20) omega omega omega omega
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+              (omega only (framed.sp, aligned)) (omega only fits) (own sp omega omega)
+              (own (sp + 8) omega omega) kept.one kept.two)
+            (ends_with
+              (gets_pair 21 22 2 (sp + 16) (x 21) (x 22) omega omega omega omega
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+                (omega only (framed.sp, aligned)) (omega only fits) (own (sp + 16) omega omega)
+                (own (sp + 16 + 8) omega omega) kept.three kept.four)
+              (ends_with (raises_sp 32 (sp + 32) omega refl (omega only fits)) (
+                ends_with
+                  (gets_pair 29 30 0 (sp + 32) (x 29) (x 30) omega omega omega omega
+                    (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+                    (omega only (framed.sp, aligned)) (omega only fits) (own (sp + 32) omega omega)
+                    (own (sp + 32 + 8) omega omega) kept.five kept.six)
+                  (ends_with (raises_sp 16 caller.sp omega (omega only framed.sp) words.1)
+                    (goes_back (x 30) refl)))))),
+        record { x = λ i lo hi. grind_qf only (lo, hi, framed.x i); sp = refl; gives = refl })
+
+  -- `address` is the new region's start, and the message goes below its thread locals.
+  pub finds_message : (address size message : ℕ) {pc : ℕ} {core : Core}
+      → core.x 0 ≡ address
+      → core.x 21 ≡ size
+      → locals_bytes link.hints.sizes < 2 ^ 47
+      → message + (locals_bytes link.hints.sizes + message_size) ≡ address + size
+      → address + size < 2 ^ 64
+      → Straight link stack start Goal (spawn_finds_message link.hints.sizes) pc core (
+          put 3 message
+            (put 16 (locals_bytes link.hints.sizes + message_size) (put 3 (address + size) core)))
+  finds_message address size message at sized few is fits =
+      joins (adds 3 0 21 (address + size) omega omega omega (omega only (at, sized, fits))) (
+        joins (constant 16 (locals_bytes link.hints.sizes + message_size) omega (omega only few))
+          (subtracts 3 3 16 message omega omega omega (omega only (is, fits, few))))
+
+  -- X3 already holds the message's address.
+  pub asks_thread : (address child cell : ℕ) {pc : ℕ} {core : Core}
+      → let distance = distance_to_child link.hints.sizes in
+        core.x 0 ≡ address
+        → core.x 22 ≡ base link
+        → pc + 4 + distance ≡ child
+        → child < 2 ^ 47
+        → base link + start_of link.hints.sizes Tables ≡ cell
+        → cell < 2 ^ 64
+        → (after : Core) × Straight link stack start Goal
+            (spawn_asks_thread link.hints.sizes distance)
+            pc core after
+          × ((after.x 0 ≡ cell) × (after.x 1 ≡ 0) × (after.x 2 ≡ child) × (after.x 19 ≡ address))
+          × ((i : ℕ) → 3 ≤ i → ¬ (i ≡ 19) → after.x i ≡ core.x i)
+          × (after.sp ≡ core.sp)
+          × (after.bytes ≡ core.bytes)
+  asks_thread address child cell {pc} at based there low is_cell fits =
+      let sizes = link.hints.sizes in
+      let distance = distance_to_child sizes in
+      let four : size_of (mov_reg 19 0) ≡ 4 = size_of_emit_some _ _ refl in
+      (_,
+        joins (copies 19 0 address omega omega at) (
+          joins
+            (gets_pc 2 distance omega (omega only (there, low, four))
+              λ w. rt_adr distance 2 w (near_child sizes) omega)
+            (joins (small 1 0 omega omega) (
+              joins (constant 0 (start_of sizes Tables) omega (omega only (is_cell, fits)))
+                (adds 0 0 22 cell omega omega omega (omega only (is_cell, fits, based)))))),
+        (refl, refl, omega only (there, four), refl), λ i from other. grind_qf only (from, other),
+        refl, refl)
+
+pub framed_with :
+    {caller : Registers} {core : Core} {sp : ℕ} {x : ℕ → ℕ} {flags : Flags} {bytes : ℕ → ℕ}
+    → Framed caller core
+    → sp ≡ core.sp
+    → ((i : ℕ) → 23 ≤ i → i ≤ 28 → x i ≡ core.x i)
+    → ((a : ℕ) → core.sp ≤ a → a < core.sp + 48 → bytes a ≡ core.bytes a)
+    → Framed caller (record { x = x; sp = sp; flags = flags; bytes = bytes })
+framed_with {core = core} {bytes = bytes} framed at same kept =
+    let was = framed.saved in
+    let word = λ (address : ℕ) (low : core.sp ≤ address) (high : address + 8 ≤ core.sp + 48).
+      load_cong 8 address address core.bytes bytes
+        λ i few. ap (λ n. n % 256) (kept (address + i) (omega only low) (omega only (few, high))) in
+    record {
+      sp = rw at framed.sp;
+      x = λ i lo hi. same i lo hi ∙ framed.x i lo hi;
+      saved = rw at (record {
+        one = word core.sp omega omega ∙ was.one;
+        two = word (core.sp + 8) omega omega ∙ was.two;
+        three = word (core.sp + 16) omega omega ∙ was.three;
+        four = word (core.sp + 16 + 8) omega omega ∙ was.four;
+        five = word (core.sp + 32) omega omega ∙ was.five;
+        six = word (core.sp + 32 + 8) omega omega ∙ was.six;
+      });
+    }
+
+pub locals_are_few : (link : Loaded) → locals_bytes link.hints.sizes < 2 ^ 47
+locals_are_few link = let small = link.small in grind_qf only small
+
+pub size_of_returns_mod4 : (answer : ℕ) → size_of (spawn_returns answer) % 4 ≡ 0
+size_of_returns_mod4 _ = omega (size_of-join, size_of_emit_mod4)
+
+pub size_of_answers_mod4 : (sizes : Sizes) → size_of (spawn_answers sizes) % 4 ≡ 0
+unfolding call_got_x22
+size_of_answers_mod4 sizes = omega (size_of-join, size_of_emit_mod4, size_of_jump_if_mod4,
+    size_of_returns_mod4, size_of_call_mod4 sizes 1)
+
+pub size_of_creates_mod4 :
+    (sizes : Sizes) (distance : ℕ) → size_of (spawn_creates sizes distance) % 4 ≡ 0
+unfolding call_got_x22
+size_of_creates_mod4 sizes _ =
+    omega (size_of-join, size_of_emit_mod4, size_of_mov64_fixed_mod4, size_of_call_mod4 sizes 11)
+
+pub size_of_asks_mod4 : (sizes : Sizes) (here stack_size : ℕ)
+    → size_of (spawn_asks_memory sizes here stack_size) % 4 ≡ 0
+unfolding image_base_at
+size_of_asks_mod4 _ _ _ = omega (size_of-join, size_of_emit_mod4, size_of_mov64_fixed_mod4)
+
+pub size_of_finds_mod4 : (sizes : Sizes) → size_of (spawn_finds_message sizes) % 4 ≡ 0
+size_of_finds_mod4 sizes = omega (size_of-join, size_of_emit_mod4,
+    size_of_mov64_fixed_mod4 16 (locals_bytes sizes + message_size))
+
+pub size_of_parent_mod4 :
+    (sizes : Sizes) (here stack_size : ℕ) → size_of (parent_code sizes here stack_size) % 4 ≡ 0
+unfolding call_got_x22 store_at
+size_of_parent_mod4 sizes here stack_size =
+    size_of_join_mod4 _ _ (size_of_asks_mod4 sizes here stack_size) (
+      size_of_join_mod4 _ _ (size_of_call_mod4 sizes 0) (
+        size_of_join_mod4 _ _ (size_of_emit_mod4 _) (
+          size_of_join_mod4 _ _ (size_of_jump_if_mod4 _ _) (
+            size_of_join_mod4 _ _ (size_of_returns_mod4 0) (
+              size_of_join_mod4 _ _ (size_of_finds_mod4 sizes) (
+                size_of_join_mod4 _ _ (size_of_emit_mod4 _) (
+                  size_of_join_mod4 _ _ (size_of_emit_mod4 _) (
+                    size_of_join_mod4 _ _ (size_of_emit_mod4 _) (
+                      size_of_join_mod4 _ _ (size_of_creates_mod4 sizes (distance_to_child sizes))
+                        (size_of_answers_mod4 sizes))))))))))

@@ -1,0 +1,1035 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Code without branches, by the registers and bytes that it leaves. A routine that saves registers of
+-- its own, or that has no caller, runs as a chain of these.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.String use String
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from RattleArm64.Decode use decode, encode
+from RattleArm64.Step use Registers, all_read, all_write, exec_instr, is_stxr_fail
+from RattleArm64.Syntax use
+    Instr, a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, branch_reg, cond_select, csel,
+    load_store, load_store_pair, load_u, mov_wide, movz, pair_offset, ret, store_m, ubfm,
+    unsigned_off
+from RattleArm64.Words use
+    Condition, Flags, add_with_carry, cond_holds, lsl, ne, sub_with_borrow, trunc, ubfm_op
+from RattleDarwinProcess.Dyld use LibSysSym, is_valid_libsys_sym, lookup_libsys_name
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleFunction.Agreement use is_private
+from RattleFunction.Processor use Cpu, Rights, Setting
+from RattleFunction.Simulation use State, plain_rights
+from RattleLanguage.Bytes use Range
+from RattleLanguage.Options use is_some
+from RattleMini.Code use Code, size_of, ◌++◌
+from RattleMiniArm64.Code use emit, jump_if, mov64_fixed, mov_reg
+from RattleMiniArm64.Directory use Sizes, calls_made
+from RattleMiniArm64.MachO use bound_imports, got_slot_index, got_slot_offset, import_names
+from RattleMiniArm64.Runtime use call_got_x22, load_slot
+from RattleMiniArm64.Statements.Calls use image_base_at
+from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_mov64_fixed_mod4
+from RattleMiniArm64Proof.A64.State use WordsWellFormed, all_read_of_in, all_write_of_in
+from RattleMiniArm64Proof.Decode use
+    rt_add_sub_imm, rt_add_sub_shift64, rt_load_u_uoff, rt_movz, rt_store_uoff, rt_ubfm64
+from RattleMiniArm64Proof.Host use mini_abi
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, file, host
+from RattleMiniArm64Proof.Placed use
+    AtArm64, ends_low_arm64, jump_if_at, size_of_emit_mod4, size_of_emit_some, size_of_emit_valid,
+    size_of_join_mod4, split_arm64
+from RattleMiniArm64Proof.Services use Carries, moves, setting_with, slot_holds, stepped
+from RattleMiniArm64Proof.Step use
+    SameMeta, emit_runs, jump_if_runs, mov64_fixed_runs, mov_reg_runs, read_le_eq_load,
+    same_meta_trans, step_det, write_le_eq_stored
+from RattleMiniProof.Machine.Placed use past, past-join, size_of-join
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use cond, false, true, true≢false
+from std.Option use some, some-injective
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What such code changes, besides the program counter.
+pub record Core : Type 0 where
+  pub x : ℕ → ℕ
+  pub sp : ℕ
+  pub flags : Flags
+  pub bytes : ℕ → ℕ
+
+abbrev pub put : (rd value : ℕ) → Core → Core
+put rd value core = record core { x = λ i. cond (eqb i rd) value (core.x i) }
+
+-- One of the functions that every program imports.
+pub record Import (link : Loaded) (idx : ℕ) (symbol : LibSysSym) : Type 0 where
+  pub name : String
+  pub fits : 8 * (idx + 1) ≤ darwin_page_size
+  pub enabled : get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true
+  pub named : get_elem? import_names idx ≡ some name
+  pub found : lookup_libsys_name name ≡ some symbol
+  pub is_valid : is_valid_libsys_sym symbol ≡ true
+
+pub imported : {link : Loaded} (idx : ℕ) {name : String} {symbol : LibSysSym}
+    → 8 * (idx + 1) ≤ darwin_page_size
+    → get_elem? (bound_imports (calls_made link.hints)) idx ≡ some true
+    → get_elem? import_names idx ≡ some name
+    → lookup_libsys_name name ≡ some symbol
+    → is_valid_libsys_sym symbol ≡ true
+    → Import link idx symbol
+imported _ {name} fits enabled named found valid = record {
+  name = name;
+  fits = fits;
+  enabled = enabled;
+  named = named;
+  found = found;
+  is_valid = valid;
+}
+
+pub size_of_call_mod4 :
+    (sizes : Sizes) (idx : ℕ) → size_of (load_slot sizes 22 idx ++ emit (branch_reg blr 16)) % 4 ≡ 0
+size_of_call_mod4 sizes idx =
+    omega (size_of-join, size_of_emit_mod4, size_of_mov64_fixed_mod4 17 (got_slot_offset sizes idx))
+
+pub size_of_named_mod4 : (sizes : Sizes) (name : String) {idx : ℕ}
+    → got_slot_index name ≡ some idx
+    → size_of (call_got_x22 sizes name) % 4 ≡ 0
+unfolding call_got_x22
+size_of_named_mod4 sizes _ {idx} is = rw is (size_of_call_mod4 sizes idx)
+
+mod _ (link : Loaded) where
+  abbrev pub target : LibSysSym → ℕ
+  target symbol = link.launch.table.addr_of symbol
+
+  abbrev pub cell : (idx : ℕ) → ℕ
+  cell idx = link.launch.slide + (file link).data_const.vmaddr + 8 * idx
+
+  -- After loading a function's address from its slot.
+  abbrev pub with_slot : (idx : ℕ) → LibSysSym → Core → Core
+  with_slot idx symbol core =
+      put 16 (target symbol)
+        (put 16 (cell idx) (put 17 (got_slot_offset link.hints.sizes idx) core))
+
+-- What an assembled instruction decodes to.
+abbrev pub Decodes : Instr → Type 0
+Decodes instr = (w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some instr)
+
+-- ## Words in memory
+
+mod _ (rights : Rights) (cpu : Cpu Registers) (index address pc : ℕ) (at_pc : cpu.registers.pc ≡ pc)
+    (below : pc + 4 < 2 ^ 47) (fits : address + 16 < 2 ^ 64) where
+  load_one : (rd rn : ℕ)
+      → rd < 31
+      → rn < 31
+      → cpu.registers.x rn + index * 8 ≡ address
+      → all_read rights address 8 ≡ true
+      → exec_instr rights (load_store a8 load_u (unsigned_off index) rn rd) cpu
+        ≡ some (record cpu {
+          registers = record cpu.registers {
+            x = λ i. cond (eqb i rd) (load 8 address cpu.bytes) (cpu.registers.x i);
+            pc = pc + 4;
+          };
+        })
+  load_one rd rn low n is may =
+      let got = read_le_eq_load 8 address cpu.bytes in
+      let small = load-lt 8 address cpu.bytes in
+      grind_qf only (at_pc, below, fits, low, n, is, may, got, small)
+
+  pub store_one : (rs rn : ℕ)
+      → rs < 31
+      → rn < 31
+      → cpu.registers.x rn + index * 8 ≡ address
+      → cpu.registers.x rs < 2 ^ 64
+      → all_write rights address 8 ≡ true
+      → exec_instr rights (load_store a8 store_m (unsigned_off index) rn rs) cpu
+        ≡ some (record {
+          registers = record cpu.registers { pc = pc + 4 };
+          bytes = stored 8 address (cpu.registers.x rs) cpu.bytes;
+        })
+  store_one rs rn s n is small may =
+      let put = write_le_eq_stored 8 (cpu.registers.x rs) address cpu.bytes in
+      grind_qf only (at_pc, below, fits, s, n, is, small, may, put)
+
+  mod _ (a b : ℕ) (few : index < 64) (aligned : cpu.registers.sp % 16 ≡ 0)
+      (is : cpu.registers.sp + index * 8 ≡ address) (la : a < 31) (lb : b < 31) where
+    load_two :
+        all_read rights address 8 ≡ true
+        → all_read rights (address + 8) 8 ≡ true
+        → exec_instr rights (load_store_pair false true false 8 pair_offset index 31 a b) cpu
+          ≡ some (record cpu {
+            registers = record cpu.registers {
+              x = λ i.
+                  cond
+                    (eqb i b)
+                    (load 8 (address + 8) cpu.bytes)
+                    (cond (eqb i a) (load 8 address cpu.bytes) (cpu.registers.x i));
+              pc = pc + 4;
+            };
+          })
+    load_two one two =
+        let first = read_le_eq_load 8 address cpu.bytes in
+        let second = read_le_eq_load 8 (address + 8) cpu.bytes in
+        let small = load-lt 8 address cpu.bytes in
+        let small' = load-lt 8 (address + 8) cpu.bytes in
+        grind_qf only
+          (at_pc, below, fits, few, aligned, is, la, lb, one, two, first, second, small, small')
+
+    store_two :
+        cpu.registers.x a < 2 ^ 64
+        → cpu.registers.x b < 2 ^ 64
+        → all_write rights address 8 ≡ true
+        → all_write rights (address + 8) 8 ≡ true
+        → exec_instr rights (load_store_pair false false false 8 pair_offset index 31 a b) cpu
+          ≡ some (record {
+            registers = record cpu.registers { pc = pc + 4 };
+            bytes =
+                stored 8
+                  (address + 8)
+                  (cpu.registers.x b)
+                  (stored 8 address (cpu.registers.x a) cpu.bytes);
+          })
+    store_two small small' one two =
+        let x = cpu.registers.x in
+        let first = write_le_eq_stored 8 (x a) address cpu.bytes in
+        let second = write_le_eq_stored 8 (x b) (address + 8) (stored 8 address (x a) cpu.bytes) in
+        grind_qf only
+          (at_pc, below, fits, few, aligned, is, la, lb, one, two, first, second, small, small')
+
+-- What a step leaves of the processor.
+record Becomes (after : Core) (to : ℕ) (old new : Cpu Registers) : Type 0 where
+  at : new.registers.pc ≡ to
+  x : (i : ℕ) → i < 31 → (new.registers.x i ≡ after.x i) × (after.x i < 2 ^ 64)
+  sp : (new.registers.sp ≡ after.sp) × (after.sp < 2 ^ 64)
+  flags : new.registers.nzcv ≡ after.flags
+  bytes : new.bytes ≡ after.bytes
+  v : new.registers.v ≡ old.registers.v
+  tpidrro : new.registers.tpidrro ≡ old.registers.tpidrro
+
+mod _ (link : Loaded) (stack : Range) (start : State (cpu link)) where
+  abbrev pub setting : Setting
+  setting = setting_with link stack
+
+  pub record Stage (core : Core) (pc : ℕ) (now : State (cpu link)) : Type 0 where
+    pub meta : SameMeta start now
+    pub at : now.cpu.registers.pc ≡ pc
+    pub x : (i : ℕ) → i < 31 → now.cpu.registers.x i ≡ core.x i
+    pub sp : now.cpu.registers.sp ≡ core.sp
+    pub flags : now.cpu.registers.nzcv ≡ core.flags
+    pub bytes : now.cpu.bytes ≡ core.bytes
+    pub words : WordsWellFormed now.cpu.registers
+    pub v : now.cpu.registers.v ≡ start.cpu.registers.v
+    pub tpidrro : now.cpu.registers.tpidrro ≡ start.cpu.registers.tpidrro
+
+  -- With this code at `pc`, what holds after it holds before it.
+  pub record Straight (Goal : State (cpu link) → Type 0) (code : Code) (pc : ℕ)
+      (before after : Core) : Type 0 where
+    pub is_whole : size_of code % 4 ≡ 0
+    pub runs :
+        AtArm64 setting.image code pc
+        → (now : State (cpu link)) → Stage before pc now
+        → ((later : State (cpu link)) → Stage after (past code pc) later → Goal later)
+        → Goal now
+
+  -- The same of code that goes elsewhere at its end.
+  pub record Reaches (Goal : State (cpu link) → Type 0) (code : Code) (pc : ℕ) (before : Core)
+      (to : ℕ) (after : Core) : Type 0 where
+    pub reaches :
+        AtArm64 setting.image code pc
+        → (now : State (cpu link)) → Stage before pc now
+        → ((later : State (cpu link)) → Stage after to later → Goal later)
+        → Goal now
+
+  -- The routine's own word on the stack.
+  abbrev pub Own : (address : ℕ) → Type 0
+  Own address = (a : ℕ) → address ≤ a → a < address + 8 → is_private setting start.memory a ≡ true
+
+mod _ {link : Loaded} {stack : Range} {start : State (cpu link)} where
+  lands : {core after : Core} {pc to : ℕ} {now later : State (cpu link)}
+      → Stage link stack start core pc now
+      → SameMeta now later
+      → Becomes after to now.cpu later.cpu
+      → Stage link stack start after to later
+  lands stage meta new = record {
+    meta = same_meta_trans stage.meta meta;
+    at = new.at;
+    x = λ i low. (new.x i low).0;
+    sp = new.sp.0;
+    flags = new.flags;
+    bytes = new.bytes;
+    words = (λ i low. rw (new.x i low).0 (new.x i low).1, rw new.sp.0 new.sp.1);
+    v = new.v ∙ stage.v;
+    tpidrro = new.tpidrro ∙ stage.tpidrro;
+  }
+
+  -- A jump changes only the program counter.
+  jumped : {core : Core} {pc to : ℕ} {now later : State (cpu link)}
+      → Stage link stack start core pc now
+      → SameMeta now later
+      → later.cpu.bytes ≡ now.cpu.bytes
+      → later.cpu.registers ≡ record now.cpu.registers { pc = to }
+      → Stage link stack start core to later
+  jumped stage meta bytes regs = record {
+    meta = same_meta_trans stage.meta meta;
+    at = rw regs refl;
+    x = λ i low. rw regs (stage.x i low);
+    sp = rw regs stage.sp;
+    flags = rw regs stage.flags;
+    bytes = bytes ∙ stage.bytes;
+    words = rw regs stage.words;
+    v = rw regs stage.v;
+    tpidrro = rw regs stage.tpidrro;
+  }
+
+  own_read : {core : Core} {pc address : ℕ} {now : State (cpu link)}
+      → Stage link stack start core pc now
+      → Own link stack start address
+      → all_read (plain_rights (cpu link) (setting link stack start) now) address 8 ≡ true
+  own_read {address} {now} stage own =
+      all_read_of_in {abi = mini_abi (host link)} {setting = setting link stack start} {now = now}
+        address 8 λ a low high. rw (stage.meta.memory, own a low high) refl
+
+  own_write : {core : Core} {pc address : ℕ} {now : State (cpu link)}
+      → Stage link stack start core pc now
+      → Own link stack start address
+      → all_write (plain_rights (cpu link) (setting link stack start) now) address 8 ≡ true
+  own_write {address} {now} stage own =
+      all_write_of_in {abi = mini_abi (host link)} {setting = setting link stack start} {now = now}
+        address 8 λ a low high. rw (stage.meta.memory, own a low high) refl
+
+  mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
+    pub joins : {a b : Code} {pc : ℕ} {before mid after : Core}
+        → Straight link stack start Goal a pc before mid
+        → Straight link stack start Goal b (past a pc) mid after
+        → Straight link stack start Goal (a ++ b) pc before after
+    joins {a} {b} {pc} {after = after} first second = record {
+      is_whole = size_of_join_mod4 a b first.is_whole second.is_whole;
+      runs = λ placed now stage next.
+          let (a_at, b_at) = split_arm64 a b first.is_whole placed in
+          first.runs a_at now stage λ mid between. second.runs b_at mid between λ later last.
+            next later
+              (subst (λ pc. Stage link stack start after pc later) (sym (past-join a b pc)) last);
+    }
+
+    one : (instr : Instr) {pc : ℕ} {core after : Core}
+        → Decodes instr
+        → ((now b : Cpu Registers) → is_stxr_fail instr now b → ⊥)
+        → ((now : State (cpu link))
+            → Stage link stack start core pc now
+            → pc + 4 < 2 ^ 47
+            → (new : Cpu Registers) × (exec_instr
+                  (plain_rights (cpu link) (setting link stack start) now)
+                  instr now.cpu
+                ≡ some new)
+              × Becomes after (pc + 4) now.cpu new)
+        → Straight link stack start Goal (emit instr) pc core after
+    one instr {pc} {after = after} back no_fail does = record {
+      is_whole = size_of_emit_mod4 instr;
+      runs = λ placed now stage next.
+          let used = size_of_emit_valid instr placed.placed.is_valid in
+          let (new, step, becomes) = does now stage (omega only (ends_low_arm64 placed, used)) in
+          let end : pc + 4 ≡ past (emit instr) pc = omega only used in
+          emit_runs {Holds = Goal} ⦃moves = moves link stack⦄ instr pc now new placed back
+            (no_fail now.cpu) step becomes.at stage.at
+            λ later meta at same. next later (
+              subst (λ to. Stage link stack start after to later) end
+                (lands stage meta (rw same becomes)));
+    }
+
+    -- An instruction that only writes one register.
+    sets : (instr : Instr) (rd value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → Decodes instr
+        → ((now b : Cpu Registers) → is_stxr_fail instr now b → ⊥)
+        → ((now : State (cpu link))
+            → Stage link stack start core pc now
+            → pc + 4 < 2 ^ 47
+            → (value < 2 ^ 64)
+              × (exec_instr (plain_rights (cpu link) (setting link stack start) now) instr now.cpu
+                  ≡ some (record now.cpu {
+                    registers = record now.cpu.registers {
+                      x = λ i. cond (eqb i rd) value (now.cpu.registers.x i);
+                      pc = pc + 4;
+                    };
+                  })))
+        → Straight link stack start Goal (emit instr) pc core (put rd value core)
+    sets instr rd value {pc} low back no_fail does = one instr back no_fail λ now stage below.
+        let (fits, step) = does now stage below in
+        (record now.cpu {
+          registers = record now.cpu.registers {
+            x = λ i. cond (eqb i rd) value (now.cpu.registers.x i);
+            pc = pc + 4;
+          };
+        },
+          step,
+          record {
+            at = refl;
+            x = λ i lt. (grind_qf only (stage.x i lt),
+                grind_qf only (fits, stage.x i lt, stage.words.0 i lt));
+            sp = (stage.sp, rw (← stage.sp) stage.words.1);
+            flags = stage.flags;
+            bytes = stage.bytes;
+            v = refl;
+            tpidrro = refl;
+          })
+
+    pub small : (rd value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → value < 2 ^ 16
+        → Straight link stack start Goal
+            (emit (mov_wide true movz 0 value rd))
+            pc core
+            (put rd value core)
+    small rd value low fits =
+        sets (mov_wide true movz 0 value rd) rd value low (rt_movz 0 value rd) (λ _ _ never. never)
+          λ _ stage below. (omega only fits, grind_qf only (stage.at, below, low, fits))
+
+    pub adds : (rd rn rm value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → rm < 31
+        → (core.x rn + core.x rm) % 2 ^ 64 ≡ value
+        → Straight link stack start Goal
+            (emit (add_sub_shift true false false lsl rm 0 rn rd))
+            pc core
+            (put rd value core)
+    adds rd rn rm value low n m is =
+        sets (add_sub_shift true false false lsl rm 0 rn rd) rd value low
+          (rt_add_sub_shift64 false false rm rn rd) (λ _ _ never. never)
+          λ _ stage below. (omega only is,
+            grind_qf only (stage.at, below, low, n, m, is, stage.x rn n, stage.x rm m,
+              stage.words.0 rn n, stage.words.0 rm m))
+
+    pub subtracts : (rd rn rm value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → rm < 31
+        → (core.x rn + (2 ^ 64 - core.x rm)) % 2 ^ 64 ≡ value
+        → Straight link stack start Goal
+            (emit (add_sub_shift true true false lsl rm 0 rn rd))
+            pc core
+            (put rd value core)
+    subtracts rd rn rm value low n m is =
+        sets (add_sub_shift true true false lsl rm 0 rn rd) rd value low
+          (rt_add_sub_shift64 true false rm rn rd) (λ _ _ never. never)
+          λ _ stage below. (omega only is,
+            grind_qf only (stage.at, below, low, n, m, is, stage.x rn n, stage.x rm m,
+              stage.words.0 rn n, stage.words.0 rm m))
+
+    pub adds_small : (rd rn imm value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → imm < 4096
+        → core.x rn + imm ≡ value
+        → value < 2 ^ 64
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 0 0 0 imm rn rd))
+            pc core
+            (put rd value core)
+    adds_small rd rn imm value low n few is fits =
+        sets (add_sub_imm 1 0 0 0 imm rn rd) rd value low (rt_add_sub_imm 1 0 0 0 imm rn rd)
+          (λ _ _ never. never)
+          λ _ stage below.
+            (fits, grind_qf only (stage.at, below, low, n, few, is, fits, stage.x rn n))
+
+    pub takes_small : (rd rn imm value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → imm < 4096
+        → value + imm ≡ core.x rn
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 1 0 0 imm rn rd))
+            pc core
+            (put rd value core)
+    takes_small rd rn imm value low n few is =
+        sets (add_sub_imm 1 1 0 0 imm rn rd) rd value low (rt_add_sub_imm 1 1 0 0 imm rn rd)
+          (λ _ _ never. never)
+          λ _ stage below.
+            let whole = stage.words.0 rn n in
+            (omega only (is, whole, stage.x rn n),
+              grind_qf only (stage.at, below, low, n, few, is, whole, stage.x rn n))
+
+    pub from_sp : (rd : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 0 0 0 0 31 rd))
+            pc core
+            (put rd core.sp core)
+    from_sp rd low =
+        sets (add_sub_imm 1 0 0 0 0 31 rd) rd _ low (rt_add_sub_imm 1 0 0 0 0 31 rd)
+          (λ _ _ never. never)
+          λ _ stage below. (rw (← stage.sp) stage.words.1,
+            grind_qf only (stage.at, below, low, stage.sp, stage.words.1))
+
+    pub shifts : (rd rn immr imms value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → ubfm_op 64 (core.x rn) immr imms ≡ value
+        → value < 2 ^ 64
+        → Straight link stack start Goal
+            (emit (bitfield true ubfm immr imms rn rd))
+            pc core
+            (put rd value core)
+    shifts rd rn immr imms value low n is fits =
+        sets (bitfield true ubfm immr imms rn rd) rd value low (rt_ubfm64 immr imms rn rd)
+          (λ _ _ never. never)
+          λ _ stage below. (fits,
+            grind_qf only (stage.at, below, low, n, is, fits, stage.x rn n, stage.words.0 rn n))
+
+    pub selects : (rd rn rm : ℕ) (c : Condition) (value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → rm < 31
+        → Decodes (cond_select true csel rm c rn rd)
+        → cond (cond_holds c core.flags) (core.x rn) (core.x rm) ≡ value
+        → Straight link stack start Goal
+            (emit (cond_select true csel rm c rn rd))
+            pc core
+            (put rd value core)
+    selects rd rn rm c value low n m back is =
+        sets (cond_select true csel rm c rn rd) rd value low back (λ _ _ never. never)
+          λ _ stage below.
+            (grind_qf only (is, stage.x rn n, stage.x rm m, stage.words.0 rn n, stage.words.0 rm m),
+              grind_qf only (stage.at, stage.flags, below, low, n, m, is, stage.x rn n,
+                stage.x rm m, stage.words.0 rn n, stage.words.0 rm m))
+
+    pub gets_pc : (rd distance : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → pc + distance < 2 ^ 64
+        → Decodes (adr false distance rd)
+        → Straight link stack start Goal
+            (emit (adr false distance rd))
+            pc core
+            (put rd (pc + distance) core)
+    gets_pc rd distance low fits back =
+        sets (adr false distance rd) rd _ low back (λ _ _ never. never)
+          λ _ stage below. (fits, grind_qf only (stage.at, below, low, fits))
+
+    -- A word of the image or of the stack, by what the caller knows of it.
+    pub gets : (rd rn index address : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → core.x rn + index * 8 ≡ address
+        → address + 16 < 2 ^ 64
+        → Own link stack start address
+        → Straight link stack start Goal
+            (emit (load_store a8 load_u (unsigned_off index) rn rd))
+            pc core
+            (put rd (load 8 address core.bytes) core)
+    gets rd rn index address {pc} {core} low n at fits own =
+        sets (load_store a8 load_u (unsigned_off index) rn rd) rd _ low
+          (rt_load_u_uoff a8 index rn rd) (λ _ _ never. never)
+          λ now stage below.
+            let is : now.cpu.registers.x rn + index * 8 ≡ address = omega only (stage.x rn n, at) in
+            let step =
+              load_one (plain_rights (cpu link) (setting link stack start) now) now.cpu index
+                address pc stage.at below fits rd rn low n is (own_read stage own) in
+            (load-lt 8 address core.bytes, rw (← stage.bytes) step)
+
+    pub constant : (rd value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → value < 2 ^ 64
+        → Straight link stack start Goal (mov64_fixed rd value) pc core (put rd value core)
+    constant rd value {pc} low fits = record {
+      is_whole = size_of_mov64_fixed_mod4 rd value;
+      runs = λ placed now stage next.
+          mov64_fixed_runs {Holds = Goal} ⦃moves = moves link stack⦄ rd value pc now low placed
+            stage.at
+            λ later meta at (bytes, same). next later (
+              lands stage meta (record {
+                at = at;
+                x = λ i lt. (rw same (grind_qf only (low, fits, stage.x i lt)),
+                    grind_qf only (fits, stage.x i lt, stage.words.0 i lt));
+                sp = (rw same (grind_qf only (low, stage.sp)), rw (← stage.sp) stage.words.1);
+                flags = rw same (grind_qf only (low, stage.flags));
+                bytes = bytes ∙ stage.bytes;
+                v = rw same (grind_qf only low);
+                tpidrro = rw same (grind_qf only low);
+              }));
+    }
+
+    pub copies : (rd rn value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → core.x rn ≡ value
+        → Straight link stack start Goal (mov_reg rd rn) pc core (put rd value core)
+    copies rd rn value {pc} low n is = record {
+      is_whole = size_of_emit_mod4 _;
+      runs = λ placed now stage next.
+          mov_reg_runs {Holds = Goal} ⦃moves = moves link stack⦄ rd rn pc now (omega only low)
+            (omega only n) placed stage.at
+            λ later meta at (bytes, same).
+              let from = stage.words.0 rn n in
+              next later (
+                lands stage meta (record {
+                  at = at;
+                  x = λ i lt.
+                      (rw same (grind_qf only (low, n, is, from, stage.x i lt, stage.x rn n)),
+                        grind_qf only (is, stage.x i lt, stage.words.0 i lt, stage.x rn n, from));
+                  sp = (rw same (grind_qf only (low, stage.sp)), rw (← stage.sp) stage.words.1);
+                  flags = rw same (grind_qf only (low, stage.flags));
+                  bytes = bytes ∙ stage.bytes;
+                  v = rw same (grind_qf only low);
+                  tpidrro = rw same (grind_qf only low);
+                }));
+    }
+
+    -- The image's address, from the code's own place in it.
+    pub finds_base : (here : ℕ) {pc : ℕ} {core : Core}
+        → pc ≡ base link + here
+        → pc < 2 ^ 47
+        → Straight link stack start Goal
+            (image_base_at 22 17 here)
+            pc core
+            (put 22 (base link) (put 17 here (put 22 (pc + 0) core)))
+    unfolding image_base_at
+    finds_base here at below =
+        joins (gets_pc 22 0 omega omega λ w enc. rw (← some-injective _ w enc) (omega, refl)) (
+          joins (constant 17 here omega (omega only (at, below)))
+            (subtracts 22 22 17 (base link) omega omega omega (omega only (at, below))))
+
+    -- ## Instructions that write something else
+
+    -- An instruction that keeps the general registers.
+    keeps_x : (instr : Instr) {pc : ℕ} {core after : Core}
+        → Decodes instr
+        → ((now b : Cpu Registers) → is_stxr_fail instr now b → ⊥)
+        → (after.x ≡ core.x)
+        → ((now : State (cpu link))
+            → Stage link stack start core pc now
+            → pc + 4 < 2 ^ 47
+            → (after.sp < 2 ^ 64)
+              × (exec_instr (plain_rights (cpu link) (setting link stack start) now) instr now.cpu
+                  ≡ some (record {
+                    registers = record now.cpu.registers {
+                      pc = pc + 4;
+                      sp = after.sp;
+                      nzcv = after.flags;
+                    };
+                    bytes = after.bytes;
+                  })))
+        → Straight link stack start Goal (emit instr) pc core after
+    keeps_x instr {pc} {after = after} back no_fail same does =
+        one instr back no_fail λ now stage below.
+          let (fits, step) = does now stage below in
+          (record {
+            registers = record now.cpu.registers { pc = pc + 4; sp = after.sp; nzcv = after.flags };
+            bytes = after.bytes;
+          },
+            step,
+            record {
+              at = refl;
+              x = λ i lt. (grind_qf only (same, stage.x i lt),
+                  grind_qf only (same, stage.x i lt, stage.words.0 i lt));
+              sp = (refl, fits);
+              flags = refl;
+              bytes = refl;
+              v = refl;
+              tpidrro = refl;
+            })
+
+    pub lowers_sp : (imm to : ℕ) {pc : ℕ} {core : Core}
+        → imm < 4096
+        → to + imm ≡ core.sp
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 1 0 0 imm 31 31))
+            pc core
+            (record core { sp = to })
+    lowers_sp imm to few is =
+        keeps_x (add_sub_imm 1 1 0 0 imm 31 31) (rt_add_sub_imm 1 1 0 0 imm 31 31)
+          (λ _ _ never. never) refl
+          λ _ stage below. (omega only (is, stage.sp, stage.words.1),
+            grind_qf only
+              (stage.at, stage.bytes, stage.flags, below, few, is, stage.sp, stage.words.1))
+
+    pub raises_sp : (imm to : ℕ) {pc : ℕ} {core : Core}
+        → imm < 4096
+        → core.sp + imm ≡ to
+        → to < 2 ^ 64
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 0 0 0 imm 31 31))
+            pc core
+            (record core { sp = to })
+    raises_sp imm to few is fits =
+        keeps_x (add_sub_imm 1 0 0 0 imm 31 31) (rt_add_sub_imm 1 0 0 0 imm 31 31)
+          (λ _ _ never. never) refl
+          λ _ stage below. (fits,
+            grind_qf only (stage.at, stage.bytes, stage.flags, below, few, is, stage.sp, fits))
+
+    pub to_sp : (rn to : ℕ) {pc : ℕ} {core : Core}
+        → rn < 31
+        → core.x rn ≡ to
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 0 0 0 0 rn 31))
+            pc core
+            (record core { sp = to })
+    to_sp rn to n is =
+        keeps_x (add_sub_imm 1 0 0 0 0 rn 31) (rt_add_sub_imm 1 0 0 0 0 rn 31) (λ _ _ never. never)
+          refl
+          λ _ stage below. (rw (← is, ← stage.x rn n) (stage.words.0 rn n),
+            grind_qf only
+              (stage.at, stage.bytes, stage.flags, below, n, is, stage.x rn n, stage.words.0 rn n))
+
+    pub tests_minus : (rn imm : ℕ) {pc : ℕ} {core : Core}
+        → rn < 31
+        → imm < 4096
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 1 1 0 imm rn 31))
+            pc core
+            (record core { flags = (sub_with_borrow 64 (core.x rn) imm true).1 })
+    tests_minus rn imm n few =
+        keeps_x (add_sub_imm 1 1 1 0 imm rn 31) (rt_add_sub_imm 1 1 1 0 imm rn 31)
+          (λ _ _ never. never) refl
+          λ _ stage below. (rw (← stage.sp) stage.words.1,
+            grind_qf only (stage.at, stage.bytes, stage.sp, below, n, few, stage.x rn n))
+
+    -- The same of the register's low half.
+    pub tests_word : (rn imm : ℕ) {pc : ℕ} {core : Core}
+        → rn < 31
+        → imm < 4096
+        → Straight link stack start Goal
+            (emit (add_sub_imm 0 1 1 0 imm rn 31))
+            pc core
+            (record core { flags = (sub_with_borrow 32 (trunc 32 (core.x rn)) imm true).1 })
+    tests_word rn imm n few =
+        keeps_x (add_sub_imm 0 1 1 0 imm rn 31) (rt_add_sub_imm 0 1 1 0 imm rn 31)
+          (λ _ _ never. never) refl
+          λ _ stage below. (rw (← stage.sp) stage.words.1,
+            grind_qf only (stage.at, stage.bytes, stage.sp, below, n, few, stage.x rn n))
+
+    pub tests_plus : (rn imm : ℕ) {pc : ℕ} {core : Core}
+        → rn < 31
+        → imm < 4096
+        → Straight link stack start Goal
+            (emit (add_sub_imm 1 0 1 0 imm rn 31))
+            pc core
+            (record core { flags = (add_with_carry 64 (core.x rn) imm false).1 })
+    tests_plus rn imm n few =
+        keeps_x (add_sub_imm 1 0 1 0 imm rn 31) (rt_add_sub_imm 1 0 1 0 imm rn 31)
+          (λ _ _ never. never) refl
+          λ _ stage below. (rw (← stage.sp) stage.words.1,
+            grind_qf only (stage.at, stage.bytes, stage.sp, below, n, few, stage.x rn n))
+
+    pub compares : (rn rm : ℕ) {pc : ℕ} {core : Core}
+        → rn < 31
+        → rm < 31
+        → Straight link stack start Goal
+            (emit (add_sub_shift true true true lsl rm 0 rn 31))
+            pc core
+            (record core { flags = (sub_with_borrow 64 (core.x rn) (core.x rm) true).1 })
+    compares rn rm n m =
+        keeps_x (add_sub_shift true true true lsl rm 0 rn 31)
+          (rt_add_sub_shift64 true true rm rn 31) (λ _ _ never. never) refl
+          λ _ stage below. (rw (← stage.sp) stage.words.1,
+            grind_qf only
+              (stage.at, stage.bytes, stage.sp, below, n, m, stage.x rn n, stage.x rm m))
+
+    pub puts : (rs rn index address : ℕ) {pc : ℕ} {core : Core}
+        → rs < 31
+        → rn < 31
+        → core.x rn + index * 8 ≡ address
+        → address + 16 < 2 ^ 64
+        → Own link stack start address
+        → Straight link stack start Goal
+            (emit (load_store a8 store_m (unsigned_off index) rn rs))
+            pc core
+            (record core { bytes = stored 8 address (core.x rs) core.bytes })
+    puts rs rn index address {pc} {core} s n at fits own =
+        keeps_x (load_store a8 store_m (unsigned_off index) rn rs) (rt_store_uoff a8 index rn rs)
+          (λ _ _ never. never) refl
+          λ now stage below.
+            let is : now.cpu.registers.x rn + index * 8 ≡ address = omega only (stage.x rn n, at) in
+            let step =
+              store_one (plain_rights (cpu link) (setting link stack start) now) now.cpu index
+                address pc stage.at below fits rs rn s n is (stage.words.0 rs s)
+                (own_write stage own) in
+            (rw (← stage.sp) stage.words.1,
+              rw (← stage.bytes, ← stage.x rs s, ← stage.sp, ← stage.flags) step)
+
+    -- ## Pairs of words above the stack pointer
+
+    pub puts_pair : (a b index address : ℕ) {pc : ℕ} {core : Core}
+        → a < 31
+        → b < 31
+        → index < 64
+        → core.sp + index * 8 ≡ address
+        → Decodes (load_store_pair false false false 8 pair_offset index 31 a b)
+        → core.sp % 16 ≡ 0
+        → address + 16 < 2 ^ 64
+        → Own link stack start address
+        → Own link stack start (address + 8)
+        → Straight link stack start Goal
+            (emit (load_store_pair false false false 8 pair_offset index 31 a b))
+            pc core
+            (record core {
+              bytes = stored 8 (address + 8) (core.x b) (stored 8 address (core.x a) core.bytes);
+            })
+    puts_pair a b index address {pc} {core} la lb few at back aligned fits own own' =
+        keeps_x (load_store_pair false false false 8 pair_offset index 31 a b) back
+          (λ _ _ never. never) refl
+          λ now stage below.
+            let is : now.cpu.registers.sp + index * 8 ≡ address = omega only (stage.sp, at) in
+            let step =
+              store_two (plain_rights (cpu link) (setting link stack start) now) now.cpu index
+                address pc stage.at below fits a b few (rw stage.sp aligned) is la lb
+                (stage.words.0 a la) (stage.words.0 b lb) (own_write stage own)
+                (own_write stage own') in
+            (rw (← stage.sp) stage.words.1,
+              step ∙ grind_qf only (stage.bytes, stage.x a la, stage.x b lb, stage.sp, stage.flags))
+
+    pub gets_pair : (a b index address x y : ℕ) {pc : ℕ} {core : Core}
+        → a < 31
+        → b < 31
+        → index < 64
+        → core.sp + index * 8 ≡ address
+        → Decodes (load_store_pair false true false 8 pair_offset index 31 a b)
+        → core.sp % 16 ≡ 0
+        → address + 16 < 2 ^ 64
+        → Own link stack start address
+        → Own link stack start (address + 8)
+        → load 8 address core.bytes ≡ x
+        → load 8 (address + 8) core.bytes ≡ y
+        → Straight link stack start Goal
+            (emit (load_store_pair false true false 8 pair_offset index 31 a b))
+            pc core
+            (put b y (put a x core))
+    gets_pair a b index address x y {pc} {core} la lb few at back aligned fits own own' is_x is_y =
+        let small_x : x < 2 ^ 64 = rw (← is_x) (load-lt 8 address core.bytes) in
+        let small_y : y < 2 ^ 64 = rw (← is_y) (load-lt 8 (address + 8) core.bytes) in
+        one (load_store_pair false true false 8 pair_offset index 31 a b) back (λ _ _ never. never)
+          λ now stage below.
+            (record now.cpu {
+              registers = record now.cpu.registers {
+                x = λ i. cond (eqb i b) y (cond (eqb i a) x (now.cpu.registers.x i));
+                pc = pc + 4;
+              };
+            },
+              rw (← is_x, ← is_y, ← stage.bytes)
+                (load_two (plain_rights (cpu link) (setting link stack start) now) now.cpu index
+                  address pc stage.at below fits a b few (rw stage.sp aligned)
+                  (omega only (stage.sp, at)) la lb (own_read stage own) (own_read stage own')),
+              record {
+                at = refl;
+                x = λ i lt. (grind_qf only (stage.x i lt),
+                    grind_qf only (small_x, small_y, stage.x i lt, stage.words.0 i lt));
+                sp = (stage.sp, rw (← stage.sp) stage.words.1);
+                flags = stage.flags;
+                bytes = stage.bytes;
+                v = refl;
+                tpidrro = refl;
+              })
+
+    -- A word that the image holds.
+    pub gets_fixed : (rd rn index address value : ℕ) {pc : ℕ} {core : Core}
+        → rd < 31
+        → rn < 31
+        → core.x rn + index * 8 ≡ address
+        → address + 16 < 2 ^ 64
+        → ((a : ℕ)
+            → address ≤ a
+            → a < address + 8
+            → is_some ((setting link stack start).image.bytes a) ≡ true)
+        → ((bytes : ℕ → ℕ)
+            → ((a n : ℕ) → (setting link stack start).image.bytes a ≡ some n → bytes a ≡ n)
+            → load 8 address bytes ≡ value)
+        → Straight link stack start Goal
+            (emit (load_store a8 load_u (unsigned_off index) rn rd))
+            pc core
+            (put rd value core)
+    gets_fixed rd rn index address value {pc} {core} low n at fits visible holds =
+        let load_it = load_store a8 load_u (unsigned_off index) rn rd in
+        record {
+          is_whole = size_of_emit_mod4 load_it;
+          runs = λ placed now stage next. carries.by_image λ image.
+              let word : load 8 address core.bytes ≡ value =
+                holds core.bytes λ a n has. rw (← stage.bytes) (image a n has) in
+              (sets load_it rd value low (rt_load_u_uoff a8 index rn rd) (λ _ _ never. never)
+                  λ then stage below.
+                    let may =
+                      all_read_of_in {abi = mini_abi (host link)}
+                        {setting = setting link stack start} {now = then} address 8
+                        λ a from to. grind_qf only (visible a from to) in
+                    let is : then.cpu.registers.x rn + index * 8 ≡ address =
+                      omega only (stage.x rn n, at) in
+                    let step =
+                      load_one (plain_rights (cpu link) (setting link stack start) then) then.cpu
+                        index address pc stage.at below fits rd rn low n is may in
+                    (rw (← word) (load-lt 8 address core.bytes),
+                      rw (← word, ← stage.bytes) step)).runs
+                placed now stage next;
+        }
+
+    -- ## Calls of libSystem, with the image's address in X22
+
+    pub gets_slot : {idx : ℕ} {symbol : LibSysSym} {pc : ℕ} {core : Core}
+        → Import link idx symbol
+        → core.x 22 ≡ base link
+        → Straight link stack start Goal
+            (load_slot link.hints.sizes 22 idx)
+            pc core
+            (with_slot link idx symbol core)
+    gets_slot {idx} {symbol} import based =
+        let offset = got_slot_offset link.hints.sizes idx in
+        let at = cell link idx in
+        let is_near : (offset < 2 ^ 64) × ((base link + offset) % 2 ^ 64 ≡ at) =
+          grind_qf only (link.valid, import.fits) in
+        let held =
+          λ (bytes : ℕ → ℕ)
+              (image : (a n : ℕ) → (setting link stack start).image.bytes a ≡ some n → bytes a ≡ n).
+            slot_holds link stack idx import.name symbol bytes import.fits import.enabled
+              import.named import.found import.is_valid image in
+        joins (constant 17 offset omega is_near.0) (
+          joins (adds 16 22 17 at omega omega omega (rw based is_near.1)) (
+            gets_fixed 16 16 0 at (target link symbol) omega omega omega
+              (grind_qf only (link.valid, import.fits))
+              (λ a from to. grind_qf only (link.valid, import.fits, from, to))
+              λ bytes image. sym (read_le_eq_load 8 at bytes) ∙ (held bytes image).0))
+
+    -- ## Code that ends elsewhere
+
+    pub ends_with : {a b : Code} {pc to : ℕ} {before mid after : Core}
+        → Straight link stack start Goal a pc before mid
+        → Reaches link stack start Goal b (past a pc) mid to after
+        → Reaches link stack start Goal (a ++ b) pc before to after
+    ends_with {a} {b} first second = record {
+      reaches = λ placed now stage next.
+          let (a_at, b_at) = split_arm64 a b first.is_whole placed in
+          first.runs a_at now stage λ mid between. second.reaches b_at mid between next;
+    }
+
+    -- Code after the end isn't run.
+    pub stops : {a b : Code} {pc : ℕ} {before after : Core}
+        → Straight link stack start Goal a pc before after
+        → Reaches link stack start Goal (a ++ b) pc before (past a pc) after
+    stops {a} {b} code = record {
+      reaches = λ placed. code.runs (split_arm64 a b code.is_whole placed).0;
+    }
+
+    pub before_rest : {a b : Code} {pc to : ℕ} {before after : Core}
+        → size_of a % 4 ≡ 0
+        → Reaches link stack start Goal a pc before to after
+        → Reaches link stack start Goal (a ++ b) pc before to after
+    before_rest {a} {b} whole code = record {
+      reaches = λ placed. code.reaches (split_arm64 a b whole placed).0;
+    }
+
+    pub calls_at : (rn to : ℕ) {pc : ℕ} {core : Core}
+        → Decodes (branch_reg blr rn)
+        → rn < 31
+        → core.x rn ≡ to
+        → Reaches link stack start Goal (emit (branch_reg blr rn)) pc core to (put 30 (pc + 4) core)
+    calls_at rn to {pc} {core} back n is = record {
+      reaches = λ placed now stage next.
+          let instr = branch_reg blr rn in
+          let used = size_of_emit_valid instr placed.placed.is_valid in
+          let low : pc + 4 < 2 ^ 47 = omega only (ends_low_arm64 placed, used) in
+          let regs = now.cpu.registers in
+          let new : Cpu Registers = record now.cpu {
+            registers = record regs { x = λ i. cond (eqb i 30) (pc + 4) (regs.x i); pc = to };
+          } in
+          let becomes : Becomes (put 30 (pc + 4) core) to now.cpu new = record {
+            at = refl;
+            x = λ i lt. (grind_qf only (stage.x i lt),
+                grind_qf only (low, stage.x i lt, stage.words.0 i lt));
+            sp = (stage.sp, rw (← stage.sp) stage.words.1);
+            flags = stage.flags;
+            bytes = stage.bytes;
+            v = refl;
+            tpidrro = refl;
+          } in
+          step_det {Holds = Goal} ⦃moves = moves link stack⦄ instr instr pc now new placed back
+            (λ _ never. never)
+            (grind_qf only (stage.at, low, n, is, stage.x rn n, stage.words.0 rn n)) stage.at
+            (next _ (lands stage (stepped link stack now new) becomes));
+    }
+
+    pub calls : {idx : ℕ} {symbol : LibSysSym} {pc : ℕ} {core : Core}
+        → Import link idx symbol
+        → core.x 22 ≡ base link
+        → let code = load_slot link.hints.sizes 22 idx ++ emit (branch_reg blr 16) in
+          Reaches link stack start Goal code pc core
+            (target link symbol)
+            (put 30 (past code pc) (with_slot link idx symbol core))
+    calls {idx} {symbol} {pc} {core} import based =
+        let code = load_slot link.hints.sizes 22 idx in
+        let end : past code pc + 4 ≡ past (code ++ emit (branch_reg blr 16)) pc =
+          omega only (past-join code (emit (branch_reg blr 16)) pc,
+            size_of_emit_some (branch_reg blr 16) _ refl) in
+        ends_with (gets_slot import based) (
+          subst
+            (λ back.
+              Reaches link stack start Goal (emit (branch_reg blr 16)) (past code pc)
+                (with_slot link idx symbol core) (target link symbol)
+                (put 30 back (with_slot link idx symbol core)))
+            end
+            (calls_at 16 (target link symbol) (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+              omega refl))
+
+    -- The same, by the function's name.
+    pub calls_named : (name : String) {idx : ℕ} {symbol : LibSysSym} {pc : ℕ} {core : Core}
+        → got_slot_index name ≡ some idx
+        → Import link idx symbol
+        → core.x 22 ≡ base link
+        → let code = call_got_x22 link.hints.sizes name in
+          Reaches link stack start Goal code pc core
+            (target link symbol)
+            (put 30 (past code pc) (with_slot link idx symbol core))
+    unfolding call_got_x22
+    calls_named _ is import based = rw is (calls import based)
+
+    pub goes_back : (to : ℕ) {pc : ℕ} {core : Core}
+        → core.x 30 ≡ to
+        → Reaches link stack start Goal (emit (branch_reg ret 30)) pc core to core
+    goes_back to {pc} is = record {
+      reaches = λ placed now stage next.
+          let instr = branch_reg ret 30 in
+          let regs = now.cpu.registers in
+          let new : Cpu Registers = record now.cpu { registers = record regs { pc = to } } in
+          step_det {Holds = Goal} ⦃moves = moves link stack⦄ instr instr pc now new placed
+            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+            (grind_qf only (is, stage.words.0 30 omega, stage.x 30 omega)) stage.at
+            (next _ (jumped stage (stepped link stack now new) refl refl));
+    }
+
+    -- ## A choice between two ends, by whether the last test found a difference
+
+    mod _ (a b : Code) {pc to : ℕ} {core after : Core} where
+      abbrev jump : Code
+      jump = jump_if ne (size_of a)
+
+      pub skips :
+          cond_holds ne core.flags ≡ true
+          → size_of a % 4 ≡ 0
+          → Reaches link stack start Goal b (past a (past jump pc)) core to after
+          → Reaches link stack start Goal (jump ++ (a ++ b)) pc core to after
+      skips holds whole rest = record {
+        reaches = λ placed now stage next.
+            let (jump_at, more) = split_arm64 jump (a ++ b) (size_of_jump_if_mod4 _ _) placed in
+            let (_, b_at) = split_arm64 a b whole more in
+            let (_, _, used, _, _) = jump_if_at ne (size_of a) jump_at in
+            jump_if_runs {Holds = Goal} ⦃moves = moves link stack⦄ ne (size_of a) pc now
+              (λ is. absurd (cc only is)) (λ is. absurd (cc only is)) jump_at stage.at
+              (λ _ later meta bytes regs.
+                rest.reaches b_at later
+                  (subst (λ at. Stage link stack start core at later) (omega only used)
+                    (jumped stage meta bytes regs))
+                  next)
+              λ not_taken. absurd (true≢false (sym holds ∙ rw (← stage.flags) not_taken));
+      }
+
+      pub falls :
+          cond_holds ne core.flags ≡ false
+          → size_of a % 4 ≡ 0
+          → Reaches link stack start Goal a (past jump pc) core to after
+          → Reaches link stack start Goal (jump ++ (a ++ b)) pc core to after
+      falls fails whole rest = record {
+        reaches = λ placed now stage next.
+            let (jump_at, more) = split_arm64 jump (a ++ b) (size_of_jump_if_mod4 _ _) placed in
+            let (a_at, _) = split_arm64 a b whole more in
+            let (_, _, used, _, _) = jump_if_at ne (size_of a) jump_at in
+            jump_if_runs {Holds = Goal} ⦃moves = moves link stack⦄ ne (size_of a) pc now
+              (λ is. absurd (cc only is)) (λ is. absurd (cc only is)) jump_at stage.at
+              (λ taken. absurd (true≢false (sym (rw (← stage.flags) taken) ∙ fails)))
+              λ _ later meta bytes regs.
+                rest.reaches a_at later
+                  (subst (λ at. Stage link stack start core at later) (omega only used)
+                    (jumped stage meta bytes regs))
+                  next;
+      }

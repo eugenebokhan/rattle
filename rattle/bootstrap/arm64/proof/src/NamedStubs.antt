@@ -20,7 +20,6 @@ from RattleDarwin.Rows use DarwinRow, darwin_rows
 from RattleDarwin.SystemCalls use darwin_calls, darwin_row, to_system_call
 from RattleDarwinProcess.Dyld use sym_exit, sym_posix_row
 from RattleDarwinProcess.LibSystem use preserves_aapcs64, words_at
-from RattleDarwinProcess.Process use ThreadEnv
 from RattleDarwinProcess.Services use RowAnswers, gone_back, on_the_way, past_failure, transfer_at
 from RattleDenotation.Operands use Kind, add_operands, keeps_apart, narrow
 from RattleDenotation.Operations use Builtin
@@ -47,7 +46,7 @@ from RattleMini.Control use routine_named
 from RattleMini.Item use routine_item
 from RattleMiniArm64.Directory use calls_made, places
 from RattleMiniArm64.Runtime use exit_syscall_code, posix_syscall_code, reserve
-from RattleMiniArm64Proof.Alone use goes_home, linked_build, there
+from RattleMiniArm64Proof.Alone use goes_home, linked_build, setup, there
 from RattleMiniArm64Proof.Host use HasArgumentArm64, HasArgumentsArm64
 from RattleMiniArm64Proof.Imports use own_slot
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu, image, system_call_placed
@@ -56,7 +55,7 @@ from RattleMiniArm64Proof.Routines use signature_of_routine
 use RattleMiniArm64Proof.RuntimeStubs
 from RattleMiniArm64Proof.Services use Framed, Room
 from RattleMiniArm64Proof.Step use SameMeta, read_le_eq_load, same_meta_trans
-from RattleMiniArm64Proof.SystemCalls use Named, calls_row, failure_size, is_plain, passed
+from RattleMiniArm64Proof.SystemCalls use Named, calls_row, is_plain, passed
 from RattleMiniArm64Proof.TargetBridge use holds_as_x86
 from RattleMiniArm64Proof.Waiting use Goals, SeenAs, answered, exits_slot
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
@@ -287,12 +286,12 @@ passed_six IsRoutine.calls_system = refl
 passed_six (IsRoutine.calls_system_with_six {operands = operands}) = same_front 6 operands
 passed_six _ = tt
 
-mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : Region)
-    (is_region : IsRegion (linked_build link main failure_size others) region)
+mod _ (link : Loaded) (others : Build (cpu link)) (region : Region)
+    (is_region : IsRegion (linked_build link others) region)
     (arm : others.source.program.declarations.target ≡ apple_arm64)
     (sees : link.sees_returns ≡ true) where
   abbrev build : Build (cpu link)
-  build = linked_build link main failure_size others
+  build = linked_build link others
 
   mod _ (signature : Signature) (is_own : ℕ → Bool) (known : Knowledge build)
       (start : Cpu Registers) (words : (i : ℕ) → i < 31 → start.registers.x i < 2 ^ 64) where
@@ -308,20 +307,18 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
             (words_taken count)
         → IsHeldAs known.memory (start.registers.x count) value
     is_held (int u32 (pos n)) count has_room has =
-        (RuntimeStubs.a_u32 link main failure_size others region is_region arm sees {known = known}
-          {n = n} (words count (grind_qf only has_room)) (rw has_room at has)).0
+        (RuntimeStubs.a_u32 link others region is_region arm sees {known = known} {n = n}
+          (words count (grind_qf only has_room)) (rw has_room at has)).0
     is_held (int u64 (pos n)) count has_room has =
-        RuntimeStubs.a_u64 link main failure_size others region is_region arm sees {known = known}
-          {n = n} (words count (grind_qf only has_room)) (rw has_room at has)
+        RuntimeStubs.a_u64 link others region is_region arm sees {known = known} {n = n}
+          (words count (grind_qf only has_room)) (rw has_room at has)
     is_held (ptr p) count has_room has =
         let (has_start, is_public) =
-          RuntimeStubs.a_pointer link main failure_size others region is_region arm sees
-            {known = known} {pointer = p} (words count (grind_qf only has_room))
-            (rw has_room at has) in
+          RuntimeStubs.a_pointer link others region is_region arm sees {known = known} {pointer = p}
+            (words count (grind_qf only has_room)) (rw has_room at has) in
         (has_start,
-          public_is_shared
-            (RuntimeStubs.stands link main failure_size others region is_region arm sees)
-            known.memory p is_public)
+          public_is_shared (RuntimeStubs.stands link others region is_region arm sees) known.memory
+            p is_public)
     is_held _ _ _ _ = tt
 
     are_held : (values : List Value) (count : ℕ)
@@ -357,9 +354,8 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
           (int i64 result)
           (word_bytes (modulo result (2 ^ 64)))
   an_i64_holds known result is_i64 = holds_as_x86 arm (
-      holds_of_represents
-        (RuntimeStubs.declarations link main failure_size others region is_region arm sees) refl
-        (RuntimeStubs.stands link main failure_size others region is_region arm sees) known.memory
+      holds_of_represents (RuntimeStubs.declarations link others region is_region arm sees) refl
+        (RuntimeStubs.stands link others region is_region arm sees) known.memory
         (modulo result (2 ^ 64)) (int i64 result) (is_i64, refl, tt))
 
   mod _ (known : Knowledge build) (row : DarwinRow) (operands values : List Value)
@@ -377,42 +373,30 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
     routine = Routine.system_call row.name
 
     abbrev first : State (cpu link)
-    first =
-        RuntimeStubs.first link main failure_size others region is_region arm sees {known = known}
-          does called
+    first = RuntimeStubs.first link others region is_region arm sees {known = known} does called
 
     abbrev stack : Range
-    stack =
-        RuntimeStubs.stack link main failure_size others region is_region arm sees {known = known}
-          does called
+    stack = RuntimeStubs.stack link others region is_region arm sees {known = known} does called
 
     abbrev Ending : Goals link stack
-    Ending =
-        RuntimeStubs.Ending link main failure_size others region is_region arm sees {known = known}
-          does called
+    Ending = RuntimeStubs.Ending link others region is_region arm sees {known = known} does called
 
     abbrev Alone_to : Condition build → State (cpu link) → Type 0
     Alone_to =
-        RuntimeStubs.Alone_to link main failure_size others region is_region arm sees
-          {known = known} does called
+        RuntimeStubs.Alone_to link others region is_region arm sees {known = known} does called
 
     bounds :
         (start.registers.sp ≤ (cpu link).frame_top (setting_of build region) routine values start)
         × ((cpu link).frame_top (setting_of build region) routine values start
             ≤ end_of region.stack)
-    bounds =
-        RuntimeStubs.is_below link main failure_size others region is_region arm sees
-          {known = known} does called
+    bounds = RuntimeStubs.is_below link others region is_region arm sees {known = known} does called
 
     room : region.stack.start + reserve ≤ start.registers.sp
-    room =
-        RuntimeStubs.has_room link main failure_size others region is_region arm sees
-          {known = known} does called
+    room = RuntimeStubs.has_room link others region is_region arm sees {known = known} does called
 
     alone_room : Room link stack first
     alone_room =
-        RuntimeStubs.alone_room link main failure_size others region is_region arm sees
-          {known = known} does called
+        RuntimeStubs.alone_room link others region is_region arm sees {known = known} does called
 
     holds_operands :
         take 6 values ≡ take 6 operands → HoldsFirst operands 6 known.memory start.registers.x
@@ -476,16 +460,15 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
 
       gives : (result : ℤ)
           → fits i64 result ≡ true
-          → RowAnswers link.launch.table main failure_size row now.cpu.registers result
-              after.registers
+          → RowAnswers link.launch.table (setup link) row now.cpu.registers result after.registers
           → ReturnsValue build region known routine values start (int i64 result) after
       gives (pos n) is_i64 (valid, saves, value) =
           let seen =
             raised_saves now.cpu.registers after.registers saves called_at.framed.words.1 in
           let framed =
             reframed (raised now.cpu.registers) true (refl, λ _ _ _. refl, refl, refl) seen in
-          RuntimeStubs.returns_with link main failure_size others region is_region arm sees
-            {known = known} does called {later = later} (int i64 (pos n)) n meta.memory meta.touched
+          RuntimeStubs.returns_with link others region is_region arm sees {known = known} does
+            called {later = later} (int i64 (pos n)) n meta.memory meta.touched
             (called_at.succeeds n first later alone_room meta framed
               (grind_qf only (saves, called_at.framed.words.0 30 omega)) valid value)
             λ known_later _.
@@ -496,11 +479,11 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                 (grind_qf only is_i64) (an_i64_holds known_later (pos n) is_i64)
       gives (negsuc n) is_i64 (_, saves, value) =
           let framed =
-            reframed (past_failure link.launch.table main failure_size row now.cpu.registers) false
+            reframed (past_failure link.launch.table (setup link) row now.cpu.registers) false
               (refl, λ i low high. grind_qf only (low, high), refl, refl) saves in
-          RuntimeStubs.returns_with link main failure_size others region is_region arm sees
-            {known = known} does called {later = later} (int i64 (negsuc n)) (after.registers.x 0)
-            meta.memory meta.touched
+          RuntimeStubs.returns_with link others region is_region arm sees {known = known} does
+            called {later = later} (int i64 (negsuc n)) (after.registers.x 0) meta.memory
+            meta.touched
             (called_at.fails first later alone_room meta framed
               (grind_qf only (saves, called_at.returns_low)))
             λ known_later _.
@@ -515,7 +498,9 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
         → (after : Cpu Registers) → ((a : ℕ) → scratch a ≡ true → after.bytes a ≡ now.cpu.bytes a)
         → (result : ℤ) → fits i64 result ≡ true
         → on_the_way ≤ after.registers.pc
-        → RowAnswers link.launch.table main failure_size row now.cpu.registers result
+        → RowAnswers link.launch.table
+            (setup link)
+            row now.cpu.registers result
             (gone_back after.registers)
         → ReturnsValue build region known routine values start (int i64 result) after
     gives_result {now = now} called_at after same result is_i64 high answers =
@@ -525,7 +510,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
             × (after.registers.sp ≤ (raised now.cpu.registers).sp) =
           elim result
               as (λ it.
-                RowAnswers link.launch.table main failure_size row now.cpu.registers it
+                RowAnswers link.launch.table (setup link) row now.cpu.registers it
                   (gone_back after.registers)
                 → (now.cpu.registers.sp ≤ after.registers.sp)
                   × (after.registers.sp ≤ (raised now.cpu.registers).sp)) [
@@ -533,7 +518,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                     | negsuc _ ↦ λ it. grind_qf only it.1
                   ]
             answers in
-        goes_home link main failure_size others region
+        goes_home link others region
           ((cpu link).frame_top (setting_of build region) routine values start) fits
           (omega only is_region.has_stack) after sees high (grind_qf only (near, sp, room))
           (grind_qf only (near, sp, above))
@@ -541,7 +526,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
             gives called_at last
               (λ a from is_scratch. keeps a (omega only (near, from)) ∙ same a is_scratch) result
               is_i64
-              (subst (RowAnswers link.launch.table main failure_size row now.cpu.registers result)
+              (subst (RowAnswers link.launch.table (setup link) row now.cpu.registers result)
                 (sym is_back) answers)
 
     -- Where the wrapper puts a variadic argument.
@@ -609,14 +594,13 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                   unshown = length slots;
                 }))
                 (no_more row.last_is_variadic),
-          RuntimeStubs.runs link main failure_size others region is_region arm sees {known = known}
-            does called
-            (calls_row link stack {Goal = Alone_to Answers}
-              ⦃carries = RuntimeStubs.carrying link main failure_size others region is_region arm
-                sees {known = known} does called⦄
+          RuntimeStubs.runs link others region is_region arm sees {known = known} does called (
+            calls_row link stack {Goal = Alone_to Answers}
+              ⦃carries = RuntimeStubs.carrying link others region is_region arm sees {known = known}
+                does called⦄
               first k offset row
-              (RuntimeStubs.ending link main failure_size others region is_region arm sees
-                {known = known} does called)
+              (RuntimeStubs.ending link others region is_region arm sees {known = known} does
+                called)
               (own_slot (calls_made link.hints) k row small is_row returns made) small
               (grind_qf only usual) alone_room placed (some-injective _ _ (sym at))
               λ now called_at.
@@ -629,10 +613,8 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                 let finder = same_finder row r x slot usual called_at.holds at_slot in
                 let asks_for_it : build.host.kernel.service_at r
                     ≡ some (finds_transfer (find_from row x slot)) =
-                  rw
-                    (RuntimeStubs.symbol_is_low link main failure_size others region is_region arm
-                        sees {r = r} resolved,
-                      resolved, is_row, returns)
+                  rw (RuntimeStubs.symbol_is_low link others {r = r} resolved, resolved, is_row,
+                      returns)
                     (ap (λ find. some (finds_transfer find)) finder) in
                 let holds_it : HasBuilt (slot_of row slot) slot_bytes now.cpu.bytes = λ a inside.
                   by_test row.last_is_variadic
@@ -640,9 +622,9 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                       let own = rw (at_slot is) at (called_at.slot is) in
                       own a (grind_qf only (rw is at inside)))
                     λ is_not. absurd (grind_qf only (rw is_not at inside)) in
-                there link main failure_size others region
-                  (RuntimeStubs.top link main failure_size others region is_region arm sees
-                    {known = known} does called)
+                there link others region
+                  (RuntimeStubs.top link others region is_region arm sees {known = known} does
+                    called)
                   {now = now} (asks_for_it, (holds_it, tt,
                     λ result is_i64 after (high, answers) same_bytes.
                       gives_result called_at after (λ a inside. same_bytes a (grind_qf only inside))
@@ -672,26 +654,23 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
             exits (system_call_placed link row offset listed found) in
         let word = holds_operands same 0 (int u32 (pos code)) omega held in
         (rw (exits, one) refl, code, is_code,
-          RuntimeStubs.runs link main failure_size others region is_region arm sees {known = known}
-            does called
-            (exits_slot link stack
+          RuntimeStubs.runs link others region is_region arm sees {known = known} does called (
+            exits_slot link stack
               {Goal = Alone_to λ cpu.
                 (build.host.kernel.service_at cpu.registers
                   ≡ some (ends_process (exited (code % 256))))
                 × Unit {0}}
-              ⦃carries = RuntimeStubs.carrying link main failure_size others region is_region arm
-                sees {known = known} does called⦄
+              ⦃carries = RuntimeStubs.carrying link others region is_region arm sees {known = known}
+                does called⦄
               offset first (called.1).words placed (some-injective _ _ (sym at))
               λ now _ is_at is_byte.
                 let resolved : link.launch.table.resolve now.cpu.registers.pc ≡ some sym_exit =
                   rw is_at (link.launch.table.round_trip sym_exit refl) in
-                there link main failure_size others region
-                  (RuntimeStubs.top link main failure_size others region is_region arm sees
-                    {known = known} does called)
+                there link others region
+                  (RuntimeStubs.top link others region is_region arm sees {known = known} does
+                    called)
                   {now = now}
-                  (rw
-                      (RuntimeStubs.symbol_is_low link main failure_size others region is_region arm
-                          sees {r = now.cpu.registers} resolved,
+                  (rw (RuntimeStubs.symbol_is_low link others {r = now.cpu.registers} resolved,
                         resolved)
                       (ap (λ byte. some (ends_process (exited byte)))
                         (grind_qf only (is_byte, word))),
@@ -713,7 +692,7 @@ mod _ (link : Loaded) (main : ThreadEnv) (others : Build (cpu link)) (region : R
                 does_transfer k footprint header list small is_row listed returns (passed_six does)
                   is_defined)))
 
-  does_named :
+  pub does_named :
       (known : Knowledge build) (name : String) (operands values : List Value)
       (start : Cpu Registers)
       → others.source.program.system_calls ≡ darwin_calls

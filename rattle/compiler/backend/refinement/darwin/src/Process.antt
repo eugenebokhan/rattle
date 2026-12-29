@@ -78,6 +78,7 @@ pub record DarwinLaunch : Type 0 where
   pub strings_addr : ℕ
   pub sp_init : ℕ
   pub table : TrampolineTable
+  pub handle_of : (thread_pointer : ℕ) → ℕ  -- libpthread keeps a thread's id with what that points to
   pub open_fds : ℕ → Bool
 
 abbrev pub inputs_of_launch : DarwinLaunch → Inputs
@@ -148,6 +149,7 @@ is_valid_launch dest f launch =
     && eqb (launch.errno_addr % 4) 0
     && leb (2 ^ 32) launch.errno_addr
     && leb (launch.errno_addr + 4) (2 ^ 47 - darwin_page_size)
+    && ltb (launch.handle_of launch.tls_base) (2 ^ 64)
 
 -- ## Per-thread tasks and process state
 
@@ -219,7 +221,7 @@ init_process f launch =
       stack = loaded.stack;
       tls_base = launch.tls_base;
       errno_addr = launch.errno_addr;
-      handle = 1;
+      handle = launch.handle_of launch.tls_base;
     } in
     let main_regs =
       main_registers loaded (length launch.args) launch.argv_addr launch.envp_addr launch.sp_init in
