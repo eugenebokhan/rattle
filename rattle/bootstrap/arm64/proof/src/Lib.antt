@@ -5,6 +5,7 @@ pub mod TargetBridge
 pub mod Placed
 pub mod Linker
 pub mod Tables
+pub mod OneRun
 pub mod RelocationLoop
 pub mod Bindings
 pub mod Startup
@@ -24,6 +25,7 @@ pub mod StaticBytes
 pub mod Main
 pub mod Services
 pub mod Waiting
+pub mod Walk
 pub mod Mapping
 pub mod Execution
 pub mod Decode

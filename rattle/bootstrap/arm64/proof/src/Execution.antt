@@ -48,7 +48,7 @@ from RattleInstances.Proofs.ToMir use thread_step
 from RattleLanguage.Bytes use Range, in_range, range, read_number
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, map_pages, unmap_pages
 from RattleLanguage.Options use any, bind
-from RattleLanguage.Syntax use AbortKind, Ty, stack_overflow, table_overflow, u64, user_abort
+from RattleLanguage.Syntax use AbortKind, stack_overflow, table_overflow, u64, user_abort
 from RattleLanguage.Target use Target, apple_arm64
 from RattleLanguage.Value use Pointer, Provenance, Value, ptr, unit
 use RattleMachine.History
@@ -79,18 +79,18 @@ from RattleMiniArm64Proof.Mapping use
     Unmapping, asked_pages, at_least_one, maps_with, or_null, unmaps_with
 from RattleMiniArm64Proof.MemoryMap use
     Mapped, covers, covers_with_errno, forbids_image, outside_errno, real_byte, whole, without_errno
+from RattleMiniArm64Proof.OneRun use advances, continue_from, count_from, resume
 use RattleMiniArm64Proof.Pages
 from RattleMiniArm64Proof.Pages use
     Remade, agrees_after_unmapping, agrees_with_mapping, cut_is_writable, mapping_is_real,
     remade_by_mapping, remade_by_unmapping, with_mapping
-from RattleMiniArm64Proof.RelocationLoop use resume
 from RattleMiniArm64Proof.Relocations use first_world
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Services use
     Finished, Framed, Room, reaches_carries, refuses, returned as gives_back, room, started,
     whole_stack
 from RattleMiniArm64Proof.Stack use overflow_step, panic_step
-from RattleMiniArm64Proof.Startup use StackRoom, advances, continue_from, count_from
+from RattleMiniArm64Proof.Startup use StackRoom
 from RattleMiniArm64Proof.StaticBytes use image_off_errno
 from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86

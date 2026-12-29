@@ -8,8 +8,7 @@ from RattleArm64.Words use read_le
 from RattleDarwinInputs.Inputs use input_bytes, is_string, pointer_vector, terminated
 from RattleDarwinProcess.MachO use Destination, MachOFile
 from RattleDarwinProcess.Process use
-    DarwinLaunch, DarwinProcess, argv_word, envp_word, init_process, inputs_of_launch,
-    is_valid_launch, string_byte
+    DarwinLaunch, argv_word, envp_word, init_process, inputs_of_launch, is_valid_launch, string_byte
 from RattleLemmas.Proofs.Quantifiers use All-tail, All_of_all, All_split
 from RattleLemmas.Quantifiers use All
 from native.Bool use ltb
@@ -148,7 +147,7 @@ abbrev Choice : (value fallback result : ℕ) → Type 0
 Choice value fallback result =
     ((value ≡ 0) × (fallback ≡ result)) ⊎ ((0 < result) × (value ≡ result))
 
-pub record Inputs (l : DarwinLaunch) (p : DarwinProcess) : Type 0 where
+pub record Inputs (l : DarwinLaunch) (ram : ℕ → ℕ) : Type 0 where
   pub low : (0 < l.sp_init) × (l.sp_init ≤ l.argv_addr)
   pub pointers :
       (l.argv_addr + 8 * (length l.args + 1) ≡ l.envp_addr) × (vectors_end l ≤ l.strings_addr)
@@ -157,37 +156,36 @@ pub record Inputs (l : DarwinLaunch) (p : DarwinProcess) : Type 0 where
       × (past l ≤ l.stack_top)
       × (l.stack_top < 2 ^ 47)
   pub arg_fits : arg_last l < 2 ^ 47
-  pub readable : (a : ℕ) → l.sp_init ≤ a → a < l.stack_top → (p.perms a).readable ≡ true
-  pub args : Vector p.mem.ram l.argv_addr l.strings_addr l.args
-  pub env : Vector p.mem.ram l.envp_addr (env_start l) l.env
-  pub first_arg : Choice (read_le 8 p.mem.ram l.argv_addr) (middle l) (strings l)
-  pub first_env : Choice (read_le 8 p.mem.ram l.envp_addr) (past l) (middle l)
+  pub args : Vector ram l.argv_addr l.strings_addr l.args
+  pub env : Vector ram l.envp_addr (env_start l) l.env
+  pub first_arg : Choice (read_le 8 ram l.argv_addr) (middle l) (strings l)
+  pub first_env : Choice (read_le 8 ram l.envp_addr) (past l) (middle l)
   pub tail :
       ((last l ≡ 0) × (vectors_end l ≡ past l))
-      ⊎ ((l.strings_addr ≤ last l) × FinalString p.mem.ram (last l) (past l))
+      ⊎ ((l.strings_addr ≤ last l) × FinalString ram (last l) (past l))
 
-mod _ (l : DarwinLaunch) (p : DarwinProcess) where
+mod _ (l : DarwinLaunch) (ram : ℕ → ℕ) where
   inputs : (args env : List (List ℕ))
       → l.args ≡ args
       → l.env ≡ env
       → 0 < l.strings_addr
       → All (λ s. is_string s ≡ true) args
       → All (λ s. is_string s ≡ true) env
-      → Vector p.mem.ram l.argv_addr l.strings_addr args
-      → Vector p.mem.ram l.envp_addr (env_start l) env
+      → Vector ram l.argv_addr l.strings_addr args
+      → Vector ram l.envp_addr (env_start l) env
       → ((i : ℕ)
           → i < length (input_bytes (inputs_of_launch l))
-          → p.mem.ram (l.strings_addr + i) ≡ get_or (input_bytes (inputs_of_launch l)) i 0)
-      → (Choice (read_le 8 p.mem.ram l.argv_addr) (middle l) (strings l))
-        × (Choice (read_le 8 p.mem.ram l.envp_addr) (past l) (middle l))
+          → ram (l.strings_addr + i) ≡ get_or (input_bytes (inputs_of_launch l)) i 0)
+      → (Choice (read_le 8 ram l.argv_addr) (middle l) (strings l))
+        × (Choice (read_le 8 ram l.envp_addr) (past l) (middle l))
         × (((last l ≡ 0) × (vectors_end l ≡ past l))
-            ⊎ ((l.strings_addr ≤ last l) × FinalString p.mem.ram (last l) (past l)))
+            ⊎ ((l.strings_addr ≤ last l) × FinalString ram (last l) (past l)))
   inputs [] [] a b _ _ _ av ev _ =
       rw (a, b) (inl (av, omega only), inl (ev, omega only), inl (refl, omega only))
   inputs (x ∷ xs) [] a b pos valid _ av ev read =
       let okay = rw (a, b) at read in
       let finish =
-        final_string p.mem.ram l.strings_addr 0 (x ∷ xs) pos (omega only) valid
+        final_string ram l.strings_addr 0 (x ∷ xs) pos (omega only) valid
           (rw (← append-nil (terminated (x ∷ xs))) okay) in
       rw (a, b) (inr (pos, av.0), inl (ev, omega only),
           inr (last_inside l.strings_addr 0 (x ∷ xs) (omega only),
@@ -198,53 +196,57 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) where
       let n = length front in
       let bytes = rw b at read in
       let finish =
-        final_string p.mem.ram (env_start l) (arg_last l) (x ∷ xs) (omega only pos) (omega only)
-          valid
+        final_string ram (env_start l) (arg_last l) (x ∷ xs) (omega only pos) (omega only) valid
           λ i inside.
             let j = n + i in
             let diff : j - n ≡ i = omega only in
-            ap p.mem.ram (omega only)
+            ap ram (omega only)
             ∙ bytes j (omega only (inside, length-append front tail))
             ∙ get_or-append_right front tail 0 j (omega only)
             ∙ ap (λ k. get_or tail k 0) diff in
-      let first : Choice (read_le 8 p.mem.ram l.argv_addr) (env_start l) l.strings_addr =
+      let first : Choice (read_le 8 ram l.argv_addr) (env_start l) l.strings_addr =
         choice args a av in
       rw b (first, inr (omega only pos, ev.0),
         inr (omega only (last_inside (env_start l) (arg_last l) (x ∷ xs) (omega only)), finish))
     where
       choice : (ss : List (List ℕ))
           → l.args ≡ ss
-          → Vector p.mem.ram l.argv_addr l.strings_addr ss
-          → Choice (read_le 8 p.mem.ram l.argv_addr) (env_start l) l.strings_addr
+          → Vector ram l.argv_addr l.strings_addr ss
+          → Choice (read_le 8 ram l.argv_addr) (env_start l) l.strings_addr
       choice [] empty ptr = inl (ptr, rw empty (omega only))
       choice (_ ∷ _) _ ptr = inr (pos, ptr.0)
 
+pub may_read_inputs : (dest : Destination) (file : MachOFile) (l : DarwinLaunch)
+    → is_valid_launch dest file l ≡ true
+    → (a : ℕ) → l.sp_init ≤ a
+    → a < l.stack_top
+    → ((init_process file l).perms a).readable ≡ true
+may_read_inputs _ _ _ valid _ lo hi = grind_qf only (valid, lo, hi)
+
 pub loaded_inputs : (dest : Destination) (file : MachOFile) (l : DarwinLaunch)
     → is_valid_launch dest file l ≡ true
-    → Inputs l (init_process file l)
+    → Inputs l (init_process file l).mem.ram
 loaded_inputs dest file l valid =
-    let p = init_process file l in
+    let ram = (init_process file l).mem.ram in
     let size = length-append (terminated l.args) (terminated l.env) in
     let pos : 0 < l.strings_addr = grind_qf only valid in
     let args =
-      vector p.mem.ram l.strings_addr 0 l.argv_addr l.args (grind_qf only (size, valid))
+      vector ram l.strings_addr 0 l.argv_addr l.args (grind_qf only (size, valid))
         (argv_word dest file l valid) in
-    let av : Vector p.mem.ram l.argv_addr l.strings_addr l.args =
-      rw (add-zero l.strings_addr) at args in
+    let av : Vector ram l.argv_addr l.strings_addr l.args = rw (add-zero l.strings_addr) at args in
     let ev =
-      vector p.mem.ram l.strings_addr (length (terminated l.args)) l.envp_addr l.env
+      vector ram l.strings_addr (length (terminated l.args)) l.envp_addr l.env
         (grind_qf only (size, valid)) (envp_word dest file l valid) in
     let (as_ok, es_ok) =
       All_split (λ s. is_string s ≡ true) l.args l.env
         (All_of_all is_string (l.args ++ l.env) (grind_qf only valid)) in
     let (a, b, tail) =
-      inputs l p l.args l.env refl refl pos as_ok es_ok av ev (string_byte dest file l valid) in
+      inputs l ram l.args l.env refl refl pos as_ok es_ok av ev (string_byte dest file l valid) in
     record {
       low = grind_qf only valid;
       pointers = grind_qf only valid;
       high = grind_qf only (valid, size, tail);
       arg_fits = last_below l.strings_addr 0 (2 ^ 47) l.args (grind_qf only (valid, size)) omega;
-      readable = λ _ lo hi. grind_qf only (valid, lo, hi);
       args = av;
       env = ev;
       first_arg = a;

@@ -6,8 +6,6 @@
 
 from Prim.Native.Nat use bit_or-bitwise, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.object.specs.Code use little_endian
-from RattleArm64.Decode use decode
-from RattleArm64.Memory use empty_arm64_memory, plain_store
 from RattleArm64.Step use Registers, advance, read_xzr, write_xzr
 from RattleArm64.Syntax use
     a1, a8, add_sub_imm, add_sub_shift, branch_cond, branch_imm, cond_select, csel, load_store,
@@ -15,8 +13,8 @@ from RattleArm64.Syntax use
 from RattleArm64.Words use lsl, ne, read_congr, read_le, sub_with_borrow, write_le, write_le_outside
 from RattleDarwinInputs.Inputs use terminated
 from RattleDarwinProcess.MachO use darwin_page_size
-from RattleDarwinProcess.Process use
-    DarwinLaunch, DarwinProcess, Reachable, image_of_process, stays, step_then
+from RattleDarwinProcess.Process use DarwinLaunch
+from RattleFunction.Processor use Cpu
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use end_of
 from RattleMini.Code use bytes_before
@@ -25,9 +23,9 @@ from RattleMiniArm64.Runtime use input_bounds
 from RattleMiniArm64Proof.InputBounds use
     FinalString, Inputs, Vector, arg_last, env_start, last, last_argument, last_start, middle, past,
     strings, vectors_end
-from RattleMiniArm64Proof.RelocationLoop use
-    Kept, Located, Same, at_regs, execute, flush, kept_then, next, opcode
-from RattleMiniArm64Proof.Startup use continue_from
+from RattleMiniArm64Proof.RelocationLoop use Kept, kept_then
+from RattleMiniArm64Proof.Walk use
+    Located, Same, Site, Walk, at, next, opcode, ordinary, stands, walks, walks_on, writes
 from native.Bool use all_below, all_below_of_forall, eqb, ltb
 from native.List use length, length-append, length-eq-zero_iff
 from std.Bool use cond, false, true
@@ -37,10 +35,10 @@ from std.Option use some
 from std.Path use refl, ◌∙◌, ◌≡◌
 
 -- The GOT occupies the first page after the code.
-abbrev pub Intact : DarwinLaunch → DarwinProcess → (ℕ → ℕ) → Type 0
-Intact l p bytes =
-    Same p (end_of (image_of_process p).code + darwin_page_size) bytes
-    × ((a : ℕ) → l.sp_init ≤ a → a < l.stack_top → bytes a ≡ p.mem.ram a)
+abbrev pub Intact : DarwinLaunch → Site → (ℕ → ℕ) → Type 0
+Intact l site bytes =
+    Same site (end_of site.image.code + darwin_page_size) bytes
+    × ((a : ℕ) → l.sp_init ≤ a → a < l.stack_top → bytes a ≡ site.ram a)
 
 abbrev pub recorded : DarwinLaunch → (address : ℕ) → (ℕ → ℕ) → ℕ → ℕ
 recorded l address bytes =
@@ -55,28 +53,29 @@ pub outside_bounds : (l : DarwinLaunch) (address : ℕ) (bytes : ℕ → ℕ) (a
     → recorded l address bytes a ≡ bytes a
 outside_bounds l address bytes a outside = grind_qf only outside
 
-pub record Slot (l : DarwinLaunch) (p : DarwinProcess) (address : ℕ) : Type 0 where
-  pub low : end_of (image_of_process p).code + darwin_page_size ≤ address
+pub record Slot (l : DarwinLaunch) (site : Site) (address : ℕ) : Type 0 where
+  pub low : end_of site.image.code + darwin_page_size ≤ address
   pub high : address + 48 < 2 ^ 47
   pub apart : (address + 48 ≤ l.sp_init) ⊎ (l.stack_top ≤ address)
-  pub writable : (a : ℕ) → address ≤ a → a < address + 48 → (p.perms a).writable ≡ true
+  pub writable : (a : ℕ) → address ≤ a → a < address + 48 → site.writable a ≡ true
 
-mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
-    (code : Located p pc input_bounds 148) where
-  abbrev At : Registers → (ℕ → ℕ) → DarwinProcess
-  At = at_regs p
+mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
+    (may_read : (a : ℕ) → l.sp_init ≤ a → a < l.stack_top → site.readable a ≡ true)
+    (code : Located site pc input_bounds 148) where
+  abbrev At : Registers → (ℕ → ℕ) → Cpu Registers
+  At = at
 
-  mod _ (bytes : ℕ → ℕ) (kept : Intact l p bytes) where
+  mod _ (bytes : ℕ → ℕ) (kept : Intact l site bytes) where
     read_word : (a : ℕ)
         → l.sp_init ≤ a
         → a + 8 ≤ l.stack_top
-        → (read_le 8 bytes a ≡ read_le 8 p.mem.ram a)
-          × (all_below 8 (λ i. (p.perms (a + i)).readable) ≡ true)
+        → (read_le 8 bytes a ≡ read_le 8 site.ram a)
+          × (all_below 8 (λ i. site.readable (a + i)) ≡ true)
     read_word a lo hi =
-        (read_congr 8 a bytes p.mem.ram
+        (read_congr 8 a bytes site.ram
             λ i inside. kept.1 _ (omega only lo) (omega only (inside, hi)),
-          all_below_of_forall 8 (λ i. (p.perms (a + i)).readable)
-            λ i inside. inputs.readable _ (omega only lo) (omega only (inside, hi)))
+          all_below_of_forall 8 (λ i. site.readable (a + i))
+            λ i inside. may_read _ (omega only lo) (omega only (inside, hi)))
 
     abbrev tested : Registers → ℕ → Registers
     tested r value =
@@ -92,8 +91,8 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         → r.x 24 + 8 ≤ l.stack_top
         → value < 2 ^ 47
         → r.x 25 < 2 ^ 47
-        → read_le 8 p.mem.ram (r.x 24) ≡ value
-        → Reachable (At r bytes) (At (tested r value) bytes)
+        → read_le 8 site.ram (r.x 24) ≡ value
+        → Walk site (At r bytes) (At (tested r value) bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -104,22 +103,21 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let flags = (sub_with_borrow 64 value 0 true).1 in
         let cmp = record inc { pc = pc + 52; nzcv = flags } in
         let read =
-          next (omega only) code bytes kept.0 r 40 (load_store a8 load_u (unsigned_off 0) 24 16) ptr
-            here refl omega refl (grind_qf only (hi, inputs.high, may, same, has)) refl in
+          next code bytes r 40 (load_store a8 load_u (unsigned_off 0) 24 16) ptr here refl omega
+            refl (grind_qf only (hi, inputs.high, may, same, has)) refl in
         let move =
-          next (omega only) code bytes kept.0 ptr 44 (add_sub_imm 1 0 0 0 8 24 24) inc
-            (omega only (here, code.low)) refl omega refl (grind_qf only (hi, inputs.high)) refl in
+          next code bytes ptr 44 (add_sub_imm 1 0 0 0 8 24 24) inc (omega only (here, code.low))
+            refl omega refl (grind_qf only (hi, inputs.high)) refl in
         let test =
-          next (omega only) code bytes kept.0 inc 48 (add_sub_imm 1 1 1 0 0 16 31) cmp
-            (omega only (here, code.low)) refl omega refl (grind_qf only (here, code.low, small))
-            refl in
+          next code bytes inc 48 (add_sub_imm 1 1 1 0 0 16 31) cmp (omega only (here, code.low))
+            refl omega refl (grind_qf only (here, code.low, small)) refl in
         let keep =
-          next (omega only) code bytes kept.0 cmp 52 (cond_select true csel 25 ne 16 25)
-            (tested r value) refl refl omega refl (grind_qf only (small, prev)) refl in
-        step_then read (step_then move (step_then test (step_then keep stays)))
+          next code bytes cmp 52 (cond_select true csel 25 ne 16 25) (tested r value) refl refl
+            omega refl (grind_qf only (small, prev)) refl in
+        walks read (walks move (walks test (walks keep stands)))
 
     scan_env : (xs : List (List ℕ)) (start cursor previous : ℕ) (r : Registers)
-        → Vector p.mem.ram cursor start xs
+        → Vector site.ram cursor start xs
         → l.sp_init ≤ cursor
         → cursor + 8 * (length xs + 1) ≤ l.stack_top
         → 0 < start
@@ -133,7 +131,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           × (s.x 23 ≡ r.x 23)
           × (s.x 24 ≡ cursor + 8 * (length xs + 1))
           × (s.x 25 ≡ last_start start previous xs)
-          × Reachable (At r bytes) (At s bytes)
+          × Walk site (At r bytes) (At s bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -145,14 +143,14 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           probe r 0 here (omega only (at, lo)) (omega only (at, hi)) omega
             (omega only (last, small)) (rw at vector) in
         let exit =
-          next (omega only) code bytes kept.0 t 56 (branch_cond 2 ne) branch (omega only code.low)
-            refl omega refl (grind_qf only code.low) refl in
+          next code bytes t 56 (branch_cond 2 ne) branch (omega only code.low) refl omega refl
+            (grind_qf only code.low) refl in
         let skip =
-          next (omega only) code bytes kept.0 branch 60 (branch_imm false 2) s refl refl omega refl
+          next code bytes branch 60 (branch_imm false 2) s refl refl omega refl
             (grind_qf only code.low) refl in
         (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
           grind_qf only (inputs.high, at, hi), grind_qf only (last, small),
-          continue_from read (step_then exit (step_then skip stays)))
+          walks_on read (walks exit (walks skip stands)))
     scan_env (x ∷ xs) start cursor prev r vector lo hi pos stops small here at last =
         let t = tested r start in
         let branch = record t { pc = pc + 64 } in
@@ -161,11 +159,11 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           probe r start here (omega only (at, lo)) (omega only (at, hi))
             (omega only (inputs.high, stops)) (omega only (last, small)) (rw at vector.0) in
         let taken =
-          next (omega only) code bytes kept.0 t 56 (branch_cond 2 ne) branch (omega only code.low)
-            refl omega refl (grind_qf only (code.low, pos, stops, inputs.high)) refl in
+          next code bytes t 56 (branch_cond 2 ne) branch (omega only code.low) refl omega refl
+            (grind_qf only (code.low, pos, stops, inputs.high)) refl in
         let back =
-          next (omega only) code bytes kept.0 branch 64 (branch_imm false (2 ^ 64 - 6)) s refl refl
-            omega refl (grind_qf only code.low) refl in
+          next code bytes branch 64 (branch_imm false (2 ^ 64 - 6)) s refl refl omega refl
+            (grind_qf only code.low) refl in
         let (out, done, regs, bound, ends, value, more) =
           scan_env xs (start + length x + 1) (cursor + 8) start s vector.1 (omega only lo)
             (omega only hi) (omega only pos)
@@ -173,7 +171,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
             (omega only (stops, inputs.high)) refl (grind_qf only (at, hi, inputs.high))
             (grind_qf only (pos, stops, inputs.high)) in
         (out, done, kept_then r s out (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
-          bound, omega only ends, value, continue_from read (step_then taken (step_then back more)))
+          bound, omega only ends, value, walks_on read (walks taken (walks back more)))
 
     abbrev byte_test : Registers → ℕ → Registers
     byte_test r value =
@@ -185,9 +183,9 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         → r.pc ≡ pc + 88
         → l.sp_init ≤ r.x 25
         → r.x 25 < l.stack_top
-        → p.mem.ram (r.x 25) ≡ value
+        → site.ram (r.x 25) ≡ value
         → value < 256
-        → Reachable (At r bytes) (At (byte_test r value) bytes)
+        → Walk site (At r bytes) (At (byte_test r value) bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -195,21 +193,21 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let ptr = advance (write_xzr true 16 value r) in
         let inc = advance (write_xzr true 25 (r.x 25 + 1) ptr) in
         let same = kept.1 _ lo hi ∙ has in
-        let may = inputs.readable _ lo hi in
+        let may = may_read _ lo hi in
         let read =
-          next (omega only) code bytes kept.0 r 88 (load_store a1 load_u (unsigned_off 0) 25 16) ptr
-            here refl omega refl (grind_qf only (hi, inputs.high, may, same, small)) refl in
+          next code bytes r 88 (load_store a1 load_u (unsigned_off 0) 25 16) ptr here refl omega
+            refl (grind_qf only (hi, inputs.high, may, same, small)) refl in
         let move =
-          next (omega only) code bytes kept.0 ptr 92 (add_sub_imm 1 0 0 0 1 25 25) inc
-            (omega only (here, code.low)) refl omega refl (grind_qf only (hi, inputs.high)) refl in
+          next code bytes ptr 92 (add_sub_imm 1 0 0 0 1 25 25) inc (omega only (here, code.low))
+            refl omega refl (grind_qf only (hi, inputs.high)) refl in
         let test =
-          next (omega only) code bytes kept.0 inc 96 (add_sub_imm 1 1 1 0 0 16 31)
-            (byte_test r value) (omega only (here, code.low)) refl omega refl
-            (grind_qf only (here, code.low, small)) refl in
-        step_then read (step_then move (step_then test stays))
+          next code bytes inc 96 (add_sub_imm 1 1 1 0 0 16 31) (byte_test r value)
+            (omega only (here, code.low)) refl omega refl (grind_qf only (here, code.low, small))
+            refl in
+        walks read (walks move (walks test stands))
 
     scan_string : (left : ℕ) (r : Registers)
-        → FinalString p.mem.ram (last l) (past l)
+        → FinalString site.ram (last l) (past l)
         → l.sp_init ≤ last l
         → r.pc ≡ pc + 88
         → last l ≤ r.x 25
@@ -219,7 +217,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           × Kept r s
           × (s.x 23 ≡ r.x 23)
           × (s.x 25 ≡ past l)
-          × Reachable (At r bytes) (At s bytes)
+          × Walk site (At r bytes) (At s bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -227,7 +225,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
     scan_string (suc n) r valid lo here first inside len =
         by_test (ltb (r.x 25 + 1) (past l))
           (λ more.
-            let value = p.mem.ram (r.x 25) in
+            let value = site.ram (r.x 25) in
             let small = valid.3 _ first (grind_qf only more) in
             let t = byte_test r value in
             let branch = record t { pc = pc + 108 } in
@@ -236,18 +234,18 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
               probe_byte r value here (omega only (lo, first)) (omega only (inside, inputs.high))
                 refl small.1 in
             let through =
-              next (omega only) code bytes kept.0 t 100 (branch_cond 2 ne) branch refl refl omega
-                refl (grind_qf only (code.low, small)) refl in
+              next code bytes t 100 (branch_cond 2 ne) branch refl refl omega refl
+                (grind_qf only (code.low, small)) refl in
             let back =
-              next (omega only) code bytes kept.0 branch 108 (branch_imm false (2 ^ 64 - 5)) again
-                refl refl omega refl (grind_qf only code.low) refl in
+              next code bytes branch 108 (branch_imm false (2 ^ 64 - 5)) again refl refl omega refl
+                (grind_qf only code.low) refl in
             let at : again.x 25 ≡ r.x 25 + 1 = grind_qf only (inside, inputs.high) in
             let (s, pc_s, regs, slot, end, rest) =
               scan_string n again valid lo refl (omega only (at, first)) (grind_qf only (at, more))
                 (omega only (at, len)) in
             (s, pc_s,
               kept_then r again s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
-              slot, end, continue_from read (step_then through (step_then back rest))))
+              slot, end, walks_on read (walks through (walks back rest))))
           λ stop.
             let t = byte_test r 0 in
             let branch = record t { pc = pc + 104 } in
@@ -256,14 +254,14 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
               probe_byte r 0 here (omega only (lo, first)) (omega only (inside, inputs.high))
                 (grind_qf only (stop, inside, valid.2)) (omega only) in
             let fall =
-              next (omega only) code bytes kept.0 t 100 (branch_cond 2 ne) branch refl refl omega
-                refl (grind_qf only code.low) refl in
+              next code bytes t 100 (branch_cond 2 ne) branch refl refl omega refl
+                (grind_qf only code.low) refl in
             let exit =
-              next (omega only) code bytes kept.0 branch 104 (branch_imm false 2) s refl refl omega
-                refl (grind_qf only code.low) refl in
+              next code bytes branch 104 (branch_imm false 2) s refl refl omega refl
+                (grind_qf only code.low) refl in
             (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
               grind_qf only (inside, inputs.high, stop),
-              continue_from read (step_then fall (step_then exit stays)))
+              walks_on read (walks fall (walks exit stands)))
 
     find_end : (r : Registers)
         → r.pc ≡ pc + 72
@@ -273,7 +271,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           × Kept r s
           × (s.x 23 ≡ r.x 23)
           × (s.x 25 ≡ past l)
-          × Reachable (At r bytes) (At s bytes)
+          × Walk site (At r bytes) (At s bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -283,31 +281,29 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           advance (write_xzr true 25 (cond (eqb (last l) 0) (vectors_end l) (last l)) test) in
         let bounded : last l < 2 ^ 47 = omega only (inputs.high, inputs.tail) in
         let cmp =
-          next (omega only) code bytes kept.0 r 72 (add_sub_imm 1 1 1 0 0 25 31) test here refl
-            omega refl (grind_qf only (here, string, code.low, bounded)) refl in
+          next code bytes r 72 (add_sub_imm 1 1 1 0 0 25 31) test here refl omega refl
+            (grind_qf only (here, string, code.low, bounded)) refl in
         let pick =
-          next (omega only) code bytes kept.0 test 76 (cond_select true csel 24 ne 25 25) select
-            refl refl omega refl
+          next code bytes test 76 (cond_select true csel 24 ne 25 25) select refl refl omega refl
             (grind_qf only (string, bounded, table, inputs.high, inputs.pointers)) refl in
         elim inputs.tail [
           | inl (empty, ends) ↦
               let branch = record select { pc = pc + 84 } in
               let s = record select { pc = pc + 112 } in
               let fall =
-                next (omega only) code bytes kept.0 select 80 (branch_cond 2 ne) branch
-                  (omega only code.low) refl omega refl (grind_qf only (empty, code.low)) refl in
+                next code bytes select 80 (branch_cond 2 ne) branch (omega only code.low) refl omega
+                  refl (grind_qf only (empty, code.low)) refl in
               let jump =
-                next (omega only) code bytes kept.0 branch 84 (branch_imm false 7) s refl refl omega
-                  refl (grind_qf only code.low) refl in
+                next code bytes branch 84 (branch_imm false 7) s refl refl omega refl
+                  (grind_qf only code.low) refl in
               (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
                 grind_qf only (empty, ends, inputs.high),
-                step_then cmp (step_then pick (step_then fall (step_then jump stays))))
+                walks cmp (walks pick (walks fall (walks jump stands))))
           | inr (lo, valid) ↦
               let branch = record select { pc = pc + 88 } in
               let taken =
-                next (omega only) code bytes kept.0 select 80 (branch_cond 2 ne) branch
-                  (omega only code.low) refl omega refl (grind_qf only (valid.0, bounded, code.low))
-                  refl in
+                next code bytes select 80 (branch_cond 2 ne) branch (omega only code.low) refl omega
+                  refl (grind_qf only (valid.0, bounded, code.low)) refl in
               let at : branch.x 25 ≡ last l = grind_qf only (valid.0, bounded) in
               let (s, done, regs, bound, end, more) =
                 scan_string (past l - last l) branch valid
@@ -315,7 +311,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
                   (omega only (at, valid.1)) (omega only (at, valid.1)) in
               (s, done,
                 kept_then r branch s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
-                bound, end, step_then cmp (step_then pick (step_then taken more)))
+                bound, end, walks cmp (walks pick (walks taken more)))
         ]
 
     -- envp[-2] is the last argument only when argc is nonzero.
@@ -327,7 +323,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           × Kept r s
           × (s.x 23 ≡ r.x 23)
           × (s.x 25 ≡ arg_last l)
-          × Reachable (At r bytes) (At s bytes)
+          × Walk site (At r bytes) (At s bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -336,52 +332,49 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let flags = (sub_with_borrow 64 (length l.args) 0 true).1 in
         let cmp = record empty { pc = pc + 20; nzcv = flags } in
         let clear =
-          next (omega only) code bytes kept.0 r 12 (mov_wide true movz 0 0 25) empty here refl omega
-            refl refl refl in
+          next code bytes r 12 (mov_wide true movz 0 0 25) empty here refl omega refl refl refl in
         let test =
-          next (omega only) code bytes kept.0 empty 16 (add_sub_imm 1 1 1 0 0 19 31) cmp
-            (omega only (here, code.low)) refl omega refl
-            (grind_qf only (here, code.low, count, inputs.pointers, inputs.high)) refl in
+          next code bytes empty 16 (add_sub_imm 1 1 1 0 0 19 31) cmp (omega only (here, code.low))
+            refl omega refl (grind_qf only (here, code.low, count, inputs.pointers, inputs.high))
+            refl in
         by_test (eqb (length l.args) 0)
           (λ none.
             let no_args = (length-eq-zero_iff l.args).0 (grind_qf only none) in
             let fall = record cmp { pc = pc + 24 } in
             let s = record cmp { pc = pc + 36 } in
             let passed =
-              next (omega only) code bytes kept.0 cmp 20 (branch_cond 2 ne) fall refl refl omega
-                refl (grind_qf only (none, code.low)) refl in
+              next code bytes cmp 20 (branch_cond 2 ne) fall refl refl omega refl
+                (grind_qf only (none, code.low)) refl in
             let jump =
-              next (omega only) code bytes kept.0 fall 24 (branch_imm false 3) s refl refl omega
-                refl (grind_qf only code.low) refl in
+              next code bytes fall 24 (branch_imm false 3) s refl refl omega refl
+                (grind_qf only code.low) refl in
             (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
-              rw no_args refl,
-              step_then clear (step_then test (step_then passed (step_then jump stays)))))
+              rw no_args refl, walks clear (walks test (walks passed (walks jump stands)))))
           λ present.
             let has : 0 < length l.args = grind_qf only present in
             let at = l.envp_addr - 16 in
             let branch = record cmp { pc = pc + 28 } in
             let addr = advance (write_xzr true 25 at branch) in
             let s = advance (write_xzr true 25 (arg_last l) addr) in
-            let pointer : read_le 8 p.mem.ram at ≡ arg_last l =
+            let pointer : read_le 8 site.ram at ≡ arg_last l =
               rw (← inputs.pointers.0)
-                (last_argument p.mem.ram l.argv_addr l.strings_addr l.args inputs.args has) in
+                (last_argument site.ram l.argv_addr l.strings_addr l.args inputs.args has) in
             let (read, may) =
               read_word at (omega only (inputs.pointers, has, inputs.low))
                 (omega only (inputs.pointers, inputs.high)) in
             let taken =
-              next (omega only) code bytes kept.0 cmp 20 (branch_cond 2 ne) branch refl refl omega
-                refl (grind_qf only (has, inputs.high, inputs.pointers, code.low)) refl in
+              next code bytes cmp 20 (branch_cond 2 ne) branch refl refl omega refl
+                (grind_qf only (has, inputs.high, inputs.pointers, code.low)) refl in
             let sub =
-              next (omega only) code bytes kept.0 branch 28 (add_sub_imm 1 1 0 0 16 21 25) addr refl
-                refl omega refl (grind_qf only (ptr, has, inputs.high, inputs.pointers)) refl in
+              next code bytes branch 28 (add_sub_imm 1 1 0 0 16 21 25) addr refl refl omega refl
+                (grind_qf only (ptr, has, inputs.high, inputs.pointers)) refl in
             let load =
-              next (omega only) code bytes kept.0 addr 32
-                (load_store a8 load_u (unsigned_off 0) 25 25) s (omega only code.low) refl omega
-                refl (grind_qf only (inputs.high, inputs.pointers, read, pointer, may)) refl in
+              next code bytes addr 32 (load_store a8 load_u (unsigned_off 0) 25 25) s
+                (omega only code.low) refl omega refl
+                (grind_qf only (inputs.high, inputs.pointers, read, pointer, may)) refl in
             (s, omega only code.low, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
               grind_qf only inputs.arg_fits,
-              step_then clear
-                (step_then test (step_then taken (step_then sub (step_then load stays)))))
+              walks clear (walks test (walks taken (walks sub (walks load stands)))))
 
     find_vectors : (r : Registers)
         → r.pc ≡ pc + 12
@@ -392,7 +385,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           × (s.x 23 ≡ r.x 23)
           × (s.x 24 ≡ vectors_end l)
           × (s.x 25 ≡ last l)
-          × Reachable (At r bytes) (At s bytes)
+          × Walk site (At r bytes) (At s bytes)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -400,8 +393,8 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let (a, at, kept_a, table, ptr, first) = final_arg r here count address in
         let b = advance (write_xzr true 24 (read_xzr a 21) a) in
         let move =
-          next (omega only) code bytes kept.0 a 36 (logical_shift true op_orr false lsl 21 0 31 24)
-            b at refl omega refl (grind_qf only (bit_or-bitwise 0 (read_xzr a 21))) refl in
+          next code bytes a 36 (logical_shift true op_orr false lsl 21 0 31 24) b at refl omega refl
+            (grind_qf only (bit_or-bitwise 0 (read_xzr a 21))) refl in
         let (s, done, kept_s, slot, limit, last, more) =
           scan_env l.env (env_start l) l.envp_addr (arg_last l) b inputs.env
             (omega only (inputs.pointers, inputs.low)) (omega only (inputs.pointers, inputs.high))
@@ -411,11 +404,11 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         (s, done, (kept_s.0 ∙ kept_a.0, kept_s.1 ∙ kept_a.1, kept_s.2 ∙ kept_a.2,
             kept_s.3 ∙ kept_a.3, kept_s.4 ∙ kept_a.4,
             λ i ok. kept_s.5 i (grind_qf only (kept_a.5 i ok))),
-          slot ∙ table, limit, last, continue_from first (step_then move more))
+          slot ∙ table, limit, last, walks_on first (walks move more))
 
-  mod _ (address : ℕ) (slot : Slot l p address) where
+  mod _ (address : ℕ) (slot : Slot l site address) where
     put : (bytes : ℕ → ℕ) (r : Registers) (i word reg value : ℕ)
-        → Intact l p bytes
+        → Intact l site bytes
         → r.pc ≡ pc + i
         → i % 4 ≡ 0
         → i < 148
@@ -424,32 +417,31 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         → r.x 23 ≡ address
         → r.x reg ≡ value
         → value < 2 ^ 47
-        → decode (opcode input_bounds i) ≡ some (load_store a8 store_m (unsigned_off word) 23 reg)
+        → ordinary (opcode input_bounds i) ≡ some (load_store a8 store_m (unsigned_off word) 23 reg)
         → let changed = write_le 8 value (address + word * 8) bytes in
-          Intact l p changed × Reachable (At r bytes) (At (advance r) changed)
-    put bytes r i word reg value old at aligned within inside valid pointer writes small decoded =
+          Intact l site changed × Walk site (At r bytes) (At (advance r) changed)
+    put bytes r i word reg value old here aligned within inside valid pointer holds small decoded =
         let place = address + word * 8 in
         let changed = write_le 8 value place bytes in
         let may =
-          all_below_of_forall 8 (λ j. (p.perms (place + j)).writable)
+          all_below_of_forall 8 (λ j. site.writable (place + j))
             λ j low. slot.writable _ (omega only) (omega only (inside, low)) in
         let step =
-          execute (omega only) code bytes old.0 r i
-            (load_store a8 store_m (unsigned_off word) 23 reg) (advance r) changed
-            (plain_store (empty_arm64_memory bytes) 0 place 8 value) at aligned within decoded
-            (grind_qf only (slot.high, valid, inside, pointer, writes, small, may))
-            (grind_qf only (slot.high, valid, inside, pointer, writes, small)) in
+          writes code bytes r i (load_store a8 store_m (unsigned_off word) 23 reg) (advance r) here
+            aligned within decoded place value (omega only slot.low)
+            (grind_qf only (slot.high, valid, inside, pointer, holds, small, may))
+            (grind_qf only (slot.high, valid, inside, pointer, holds, small)) in
         ((λ a low.
               write_le_outside 8 value place a bytes (inl (omega only (slot.low, low)))
               ∙ old.0 a low,
             λ a lo hi.
               write_le_outside 8 value place a bytes (omega only (lo, hi, slot.apart, inside))
               ∙ old.1 a lo hi),
-          step_then step (step_then (flush p code.live (advance r) bytes place value) stays))
+          walks step stands)
 
     -- A null first pointer means that the empty range begins at its end.
     strings_at : (bytes : ℕ → ℕ) (r : Registers)
-        → Intact l p bytes
+        → Intact l site bytes
         → r.pc ≡ pc + 116
         → r.x 20 ≡ l.argv_addr
         → r.x 21 ≡ l.envp_addr
@@ -459,14 +451,14 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
           let final = write_le 8 (strings l) (address + 0) changed in
           (s : Registers) × (s.pc ≡ pc + 148)
           × Kept r s
-          × Intact l p final
-          × Reachable (At r bytes) (At s final)
+          × Intact l site final
+          × Walk site (At r bytes) (At s final)
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
     strings_at bytes r intact here argv envp table end =
-        let env = read_le 8 p.mem.ram l.envp_addr in
-        let arg = read_le 8 p.mem.ram l.argv_addr in
+        let env = read_le 8 site.ram l.envp_addr in
+        let arg = read_le 8 site.ram l.argv_addr in
         let lo = code.low in
         let (same, may) =
           read_word bytes intact l.envp_addr (omega only (inputs.low, inputs.pointers))
@@ -475,16 +467,14 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let r2 = record r1 { pc = pc + 124; nzcv = (sub_with_borrow 64 env 0 true).1 } in
         let r3 = advance (write_xzr true 16 (middle l) r2) in
         let load_env =
-          next (omega only) code bytes intact.0 r 116 (load_store a8 load_u (unsigned_off 0) 21 16)
-            r1 here refl omega refl (grind_qf only (may, same, envp, inputs.pointers, inputs.high))
-            refl in
+          next code bytes r 116 (load_store a8 load_u (unsigned_off 0) 21 16) r1 here refl omega
+            refl (grind_qf only (may, same, envp, inputs.pointers, inputs.high)) refl in
         let cmp_env =
-          next (omega only) code bytes intact.0 r1 120 (add_sub_imm 1 1 1 0 0 16 31) r2
-            (omega only (here, lo)) refl omega refl
-            (grind_qf only (here, lo, inputs.first_env, inputs.high)) refl in
+          next code bytes r1 120 (add_sub_imm 1 1 1 0 0 16 31) r2 (omega only (here, lo)) refl omega
+            refl (grind_qf only (here, lo, inputs.first_env, inputs.high)) refl in
         let pick_env =
-          next (omega only) code bytes intact.0 r2 124 (cond_select true csel 25 ne 16 16) r3 refl
-            refl omega refl (grind_qf only (inputs.first_env, inputs.high, end)) refl in
+          next code bytes r2 124 (cond_select true csel 25 ne 16 16) r3 refl refl omega refl
+            (grind_qf only (inputs.first_env, inputs.high, end)) refl in
         let (protected, write_env) =
           put bytes r3 128 1 16 (middle l) intact (omega only lo) refl omega omega omega table
             (grind_qf only inputs.high) (omega only inputs.high) refl in
@@ -497,28 +487,25 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let r6 = record r5 { pc = pc + 140; nzcv = (sub_with_borrow 64 arg 0 true).1 } in
         let r7 = advance (write_xzr true 17 (strings l) r6) in
         let load_arg =
-          next (omega only) code changed protected.0 r4 132
-            (load_store a8 load_u (unsigned_off 0) 20 17) r5 (omega only lo) refl omega refl
-            (grind_qf only (can, read, argv, inputs.pointers, inputs.high)) refl in
+          next code changed r4 132 (load_store a8 load_u (unsigned_off 0) 20 17) r5 (omega only lo)
+            refl omega refl (grind_qf only (can, read, argv, inputs.pointers, inputs.high)) refl in
         let cmp_arg =
-          next (omega only) code changed protected.0 r5 136 (add_sub_imm 1 1 1 0 0 17 31) r6
-            (omega only lo) refl omega refl (grind_qf only (lo, inputs.first_arg, inputs.high))
-            refl in
+          next code changed r5 136 (add_sub_imm 1 1 1 0 0 17 31) r6 (omega only lo) refl omega refl
+            (grind_qf only (lo, inputs.first_arg, inputs.high)) refl in
         let pick_arg =
-          next (omega only) code changed protected.0 r6 140 (cond_select true csel 16 ne 17 17) r7
-            refl refl omega refl (grind_qf only (inputs.first_arg, inputs.high)) refl in
+          next code changed r6 140 (cond_select true csel 16 ne 17 17) r7 refl refl omega refl
+            (grind_qf only (inputs.first_arg, inputs.high)) refl in
         let (kept, write_arg) =
           put changed r7 144 0 17 (strings l) protected (omega only lo) refl omega omega omega table
             (grind_qf only inputs.high) (omega only inputs.high) refl in
         (advance r7, omega only lo, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), kept,
-          step_then load_env (
-            step_then cmp_env (
-              step_then pick_env (
-                continue_from write_env
-                  (step_then load_arg (step_then cmp_arg (step_then pick_arg write_arg)))))))
+          walks load_env (
+            walks cmp_env (
+              walks pick_env
+                (walks_on write_env (walks load_arg (walks cmp_arg (walks pick_arg write_arg)))))))
 
     pub run : (r : Registers) (bytes : ℕ → ℕ)
-        → Intact l p bytes
+        → Intact l site bytes
         → r.pc ≡ pc
         → r.x 19 ≡ length l.args
         → r.x 20 ≡ l.argv_addr
@@ -526,8 +513,8 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         → r.x 22 + r.x 23 ≡ address
         → (s : Registers) × (s.pc ≡ pc + 148)
           × Kept r s
-          × Intact l p (recorded l address bytes)
-          × Reachable (At r bytes) (At s (recorded l address bytes))
+          × Intact l site (recorded l address bytes)
+          × Walk site (At r bytes) (At s (recorded l address bytes))
     unfolding emit load_at store_at jump_if jump jump_back add_imm sub_imm bytes_before
         little_endian RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
         RattleMini.Code.given
@@ -537,8 +524,8 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         let top = inputs.high in
         let table : r1.x 23 ≡ address = grind_qf only slot.high in
         let add =
-          next (omega only) code bytes old.0 r 0 (add_sub_shift true false false lsl 22 0 23 23) r1
-            (omega only here) refl omega refl (grind_qf only (slot.high, start)) refl in
+          next code bytes r 0 (add_sub_shift true false false lsl 22 0 23 23) r1 (omega only here)
+            refl omega refl (grind_qf only (slot.high, start)) refl in
         let first = write_le 8 l.argv_addr (address + 24) bytes in
         let (holds1, store1) =
           put bytes r1 4 3 20 l.argv_addr old (omega only (here, low)) refl omega omega omega table
@@ -565,8 +552,7 @@ mod _ (l : DarwinLaunch) (p : DarwinProcess) (pc : ℕ) (inputs : Inputs l p)
         (s, latest, (sr.0 ∙ tr.0 ∙ vr.0, sr.1 ∙ tr.1 ∙ vr.1, sr.2 ∙ tr.2 ∙ vr.2, sr.3 ∙ tr.3 ∙ vr.3,
             sr.4 ∙ tr.4 ∙ vr.4, λ i ok. sr.5 i (tr.5 i (vr.5 i (grind_qf only ok)))),
           intact,
-          step_then add (
-            continue_from store1 (
-              continue_from store2 (
-                continue_from scan
-                  (continue_from store3 (continue_from ends (continue_from store4 writes)))))))
+          walks add (
+            walks_on store1 (
+              walks_on store2
+                (walks_on scan (walks_on store3 (walks_on ends (walks_on store4 writes)))))))

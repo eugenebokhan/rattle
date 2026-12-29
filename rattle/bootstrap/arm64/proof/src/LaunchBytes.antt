@@ -103,7 +103,7 @@ mod _ (link : Loaded) where
         (omega only (low, high, (bounds_slot link).apart))
       ∙ (intact link).1 a low high
 
-  info : Inputs l p
+  info : Inputs l p.mem.ram
   info = loaded_inputs link.dest (file link) l link.valid
 
   -- An empty input block can use the address after envp. Neither vector

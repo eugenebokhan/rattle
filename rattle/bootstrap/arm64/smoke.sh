@@ -66,14 +66,14 @@ check_image() {
   cat > "$work/src/$module.antt" <<SOURCE
 from Prim.Native.Nat use ℕ, ◌+◌
 from RattleDarwinProcess.MachO use $dest, MachOFile, darwin_page_size, matches_executable_bytes
-from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, DarwinStep, Reachable, image_of_process, init_process, is_valid_launch, with_inputs
+from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, DarwinStep, image_of_process, init_process, is_valid_launch, with_inputs
 from RattleDarwinProcessTests use Reached, run_calls, test_table
 from RattleLanguage.Proofs.Options use All
 from RattleMini.Code use Code, bytes_before, is_valid
 from RattleMiniArm64.Linker use bytes_from_pieces, bytes_from_words
 from RattleMiniArm64.MachO use linkedit_layout, payload
 from RattleMiniArm64Proof.Placed use AtArm64, loaded_functions
-from RattleMiniArm64Proof.Startup use StackRoom, after_args, save_arguments
+from RattleMiniArm64Proof.Startup use StackRoom
 from RattleMiniArm64Tests use
     MatchesMIR, Overflowed, actions, closed_stdout, constrained_stack, interrupted_dup, match_run,
     other_fd, query_stack, run_guard, run_to_overflow, short_stack, short_write, smoke_image,
@@ -108,10 +108,6 @@ pub placed : (launch : DarwinLaunch) → is_valid_launch $dest file launch ≡ t
         fn.1 (launch.slide + file.text.vmaddr + fn.0)) functions
 unfolding is_valid bytes_before replicate Rattle.object.specs.Code.little_endian
 placed launch valid = loaded_functions $dest file launch valid functions refl refl
-
-pub start : (launch : DarwinLaunch) → is_valid_launch $dest file launch ≡ true
-    → Reachable (init_process file launch) (after_args file launch)
-start = save_arguments $dest file omega refl refl refl
 
 pub one_slot_short : (is_valid_launch $dest file short_stack ≡ true) × ¬ StackRoom file short_stack
 unfolding test_table matches_executable_bytes linkedit_layout replicate Rattle.base.specs.Item.child_id

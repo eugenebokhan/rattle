@@ -27,9 +27,8 @@ from RattleMiniArm64.Runtime use call_got_x22, return_from_main
 from RattleMiniArm64Proof.Bindings use aligned, dispatch, via, visible as slot_visible
 from RattleMiniArm64Proof.Decode use rt_ubfm64
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu, file, host, main_site
+from RattleMiniArm64Proof.OneRun use Active, continue_from, resume, single
 from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, moved_arm64, split_arm64
-from RattleMiniArm64Proof.RelocationLoop use resume
-from RattleMiniArm64Proof.Startup use Active, continue_from, single
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_to_x86
 from RattleMiniProof.Host use Describes
 from std.Bool use Bool, true

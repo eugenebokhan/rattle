@@ -47,12 +47,11 @@ from RattleMiniArm64Proof.InitialMemory use Blocks, encode, launched, program
 from RattleMiniArm64Proof.Linker use Loaded, core, cpu, file, host, image, main_site, same_code
 from RattleMiniArm64Proof.MemoryMap use
     Mapped, covers, covers_with_errno, well_formed, without_errno
-from RattleMiniArm64Proof.RelocationLoop use at_regs, resume
-from RattleMiniArm64Proof.Relocations use
-    EntersMain, Starts, at_main, call_main, first_world, main_thread
+from RattleMiniArm64Proof.OneRun use
+    Active, advances, at_regs, continue_from, count_from, fetched_word, resume, starting
+from RattleMiniArm64Proof.Relocations use EntersMain, at_main, call_main, first_world, main_thread
 from RattleMiniArm64Proof.Stack use can_enter
-from RattleMiniArm64Proof.Startup use
-    Active, StackRoom, advances, continue_from, count_from, fetched_word, starting
+from RattleMiniArm64Proof.Startup use StackRoom
 from RattleMiniArm64Proof.StaticBytes use Agreement, MainMemory
 from RattleMiniArm64Proof.Statics use place
 from RattleThreads.Proofs.Sharing.Start use initially_unowned
@@ -63,7 +62,7 @@ from RattleTrees.Tree use pure
 from native.Bool use leb, of_all_below
 from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ∥∥₁_map
+from std.Logic use ∥∥₁_map
 from std.Option use none, none-ne-some, some
 from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 

@@ -272,7 +272,7 @@ mod _ (link : Loaded) where
   abbrev envp : List Constant
   envp = pointers_to (length (terminated l.args)) l.env
 
-  abbrev info : Inputs l (init_process (file link) l)
+  abbrev info : Inputs l (init_process (file link) l).mem.ram
   info = loaded_inputs link.dest (file link) l link.valid
 
   pub after_vectors : vectors_end l ≤ strings l

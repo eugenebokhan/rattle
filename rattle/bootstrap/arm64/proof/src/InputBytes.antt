@@ -24,7 +24,7 @@ from RattleMiniArm64.Directory use places
 from RattleMiniArm64Proof.InitialMemory use
     Blocks, Stored, after_vectors, all_real, array_layout_of, characters, encode, end_of_text,
     end_of_vectors, inputs, limits, loaded_count, program, text, vectors
-from RattleMiniArm64Proof.InputBounds use loaded_inputs, strings
+from RattleMiniArm64Proof.InputBounds use loaded_inputs, may_read_inputs, strings
 from RattleMiniArm64Proof.LaunchBytes use bound_bytes, text_bytes, vector_bytes
 from RattleMiniArm64Proof.Linker use Loaded, base, core, file, host, of_static, static_location
 from RattleMiniArm64Proof.Relocations use at_main, bounds_permission, input_address
@@ -121,16 +121,18 @@ mod _ (link : Loaded) where
             (array_matches (characters link) (text link) strings_at.2
                 (bytes_stand desc memory (program link) (place link) (text link)) (text_bytes link)
                 (λ a inside.
-                  info.readable a
+                  may_read_inputs link.dest (file link) l link.valid a
                     (grind_qf only (inside, info.low, info.pointers, after_vectors link))
                     (grind_qf only (inside, end_of_text link)))
                 a first,
               (array_matches (vectors link) (vector_words (strings l) l.args l.env) vectors_at.2
                 (vectors_stand desc memory (program link) (place link) strings_at l.args l.env)
                 (vector_bytes link)
-                (λ a inside. info.readable a (grind_qf only (inside, info.low)) (
-                  grind_qf only
-                    (inside, end_of_vectors link, after_vectors link, end_of_text link)))
+                (λ a inside.
+                  may_read_inputs link.dest (file link) l link.valid a
+                    (grind_qf only (inside, info.low))
+                    (grind_qf only
+                      (inside, end_of_vectors link, after_vectors link, end_of_text link)))
                 b second,
               (array_matches (limits link)
                 (bound_words (bounds_from (strings l) l.argv_addr l.args l.env)) address

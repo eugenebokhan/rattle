@@ -25,10 +25,9 @@ from RattleMiniArm64.MachO use bound_imports, got_slot_offset, got_slots_of, imp
 from RattleMiniArm64.Runtime use load_slot
 from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.Decode use rt_add_sub_shift64
+from RattleMiniArm64Proof.OneRun use Active, constant, resume, single
 from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, moved_arm64, size_of_mov64_fixed, split_arm64
-from RattleMiniArm64Proof.RelocationLoop use resume
-from RattleMiniArm64Proof.Startup use Active, constant, single
 from native.Bool use all_below_of_forall, eqb, leb
 from native.List use get_elem?
 from std.Bool use Bool, false, true, ◌||◌

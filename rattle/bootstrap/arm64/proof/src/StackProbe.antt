@@ -29,9 +29,11 @@ from RattleMiniArm64Proof.A64.State use WordsWellFormed, words_hold
 from RattleMiniArm64Proof.Bindings use aligned, dispatch, via, visible
 from RattleMiniArm64Proof.Decode use rt_add_sub_ext64, rt_add_sub_shift64
 from RattleMiniArm64Proof.Linker use Loaded, base, file
+from RattleMiniArm64Proof.OneRun use
+    Active, at_regs, boot, continue_from, fetched, single, site_of, starting
 from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, moved_arm64, split_arm64
-from RattleMiniArm64Proof.RelocationLoop use Same, at_regs, boot
-from RattleMiniArm64Proof.Startup use Active, StackRoom, continue_from, fetched, single, starting
+from RattleMiniArm64Proof.Startup use StackRoom
+from RattleMiniArm64Proof.Walk use Same
 from native.Bool use leb
 from native.List use get_elem?
 from std.Bool use false, true
@@ -77,7 +79,7 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
       ⊎ (¬ (StackRoom (file link) link.launch)
           × (s : Registers) × Reachable (At r) (record (At s) { ended = some overflowed }))
 
-  mod _ (same : Same p (end_of (image_of_process p).code + darwin_page_size) bytes) where
+  mod _ (same : Same (site_of p) (end_of (image_of_process p).code + darwin_page_size) bytes) where
     abbrev active : Active p (boot p bytes)
     active = starting p bytes refl λ a low. same a (omega only low)
 
