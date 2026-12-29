@@ -15,7 +15,7 @@ from RattleDarwinProcess.LibSystem use holds_words, preserves_aapcs64
 from RattleDarwinProcess.Services use call_room, gone_back, is_on_own_stack, on_the_way, spoils
 from RattleFunction.Processor use Cpu, atomic, writes
 from RattleFunction.Simulation use State
-from RattleLanguage.Bytes use end_of, range
+from RattleLanguage.Bytes use Range, end_of, range
 from RattleMini.Code use Code, ◌++◌
 from RattleMiniArm64.Code use emit
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
@@ -90,6 +90,22 @@ is_back {before} {after} low saves =
       answers = refl;
     }
 
+pub at_first : (link : Loaded) (others : Others) {stack : Range} {now : Cpu Registers}
+    → WordsWellFormed now.registers
+    → let first = beginning link others now in
+      Stage link stack first (core_of now) now.registers.pc first
+at_first _ _ words = record {
+  meta = same_meta_refl;
+  at = refl;
+  x = λ _ _. refl;
+  sp = refl;
+  flags = refl;
+  bytes = refl;
+  words = words;
+  v = refl;
+  tpidrro = refl;
+}
+
 mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ)
     (fits : top ≤ end_of region.stack) (low : end_of region.stack < 2 ^ 47) where
   abbrev build : Build (cpu link)
@@ -99,7 +115,7 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ)
   Within = RunsWithin build (stack_below build region top) λ _. false
 
   abbrev pub first : Cpu Registers → State (cpu link)
-  first = beginning link others region top
+  first = beginning link others
 
   -- Code from the registers and bytes that `now` has.
   abbrev pub Leading : Condition build → Cpu Registers → Code → (to : ℕ) → Core → Type 0
@@ -122,26 +138,6 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ)
       → Own link (own_stack link others region top) (first now) address
   in_stack above below a from to = grind_qf only (above, below, from, to)
 
-  at_first : {now : Cpu Registers}
-      → WordsWellFormed now.registers
-      → Stage link
-          (own_stack link others region top)
-          (first now)
-          (core_of now)
-          now.registers.pc
-          (first now)
-  at_first words = record {
-    meta = same_meta_refl;
-    at = refl;
-    x = λ _ _. refl;
-    sp = refl;
-    flags = refl;
-    bytes = refl;
-    words = words;
-    v = refl;
-    tpidrro = refl;
-  }
-
   pub walks : {Then : Condition build} {now : Cpu Registers} {code : Code} {to : ℕ} {after : Core}
       → WordsWellFormed now.registers
       → AtArm64 build.host.image code now.registers.pc
@@ -150,7 +146,7 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ)
       → Within Then now
   walks {now = now} words placed code next =
       runs_alone link others region top {now = first now} refl refl (
-        code.reaches placed (first now) (at_first words)
+        code.reaches placed (first now) (at_first link others words)
           λ later stage. there link others region top {now = later} (next _ (later, refl, stage)))
 
   -- At the entry of a libSystem function that `code` calls, with `rest` still to run.

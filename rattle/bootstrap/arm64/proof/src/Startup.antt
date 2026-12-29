@@ -68,6 +68,7 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
         × (s.x 19 ≡ saved.x 19)
         × (s.x 20 ≡ saved.x 20)
         × (s.x 21 ≡ saved.x 21)
+        × (s.tpidrro ≡ launch.tls_base)
         × WordsWellFormed s
         × Walk site (at (initial file launch) site.ram) (at s site.ram)
   unfolding image_base_at emit RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
@@ -125,7 +126,7 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
       let save = λ (index : ℕ).
         one (logical_shift true op_orr false lsl index 0 31 (19 + index)) (pc + 4 * index) in
       (total, r7, omega only (low, total), grind_qf only low, grind_qf only high,
-        grind_qf only high, refl, refl, refl, refl,
+        grind_qf only high, refl, refl, refl, refl, refl,
         (λ i _. grind_qf only (initial_words i), valid_inputs.3),
         save 0 r0 first (moved_arm64 (omega only) p0)
           (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl (omega only)

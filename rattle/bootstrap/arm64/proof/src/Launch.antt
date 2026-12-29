@@ -1,0 +1,216 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linked program starts as the proof about threads wants, from dyld's first instruction.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌
+from RattleArm64.Processor use code_bytes
+from RattleArm64.Step use Registers
+from RattleArm64.Syntax use mov_wide, movz
+from RattleBehavior.Behavior use Source
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDarwinProcess.Dyld use slid_range, sym_signal
+from RattleDarwinProcess.Process use
+    DarwinProcess, empty_ledger, image_of_process, init_process, initial_byte
+from RattleFunction.Cache use no_updates
+from RattleFunction.Processor use Cpu
+use RattleInstances.Behavior as Declared
+from RattleInstances.Declaring use plain_source
+from RattleInstances.Program use initial_memory
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleMemory.Result use done
+from RattleMini.Code use size_of, ◌++◌
+from RattleMiniArm64.Code use emit
+from RattleMiniArm64.Directory use Sizes
+from RattleMiniArm64.MachO use stack_size
+from RattleMiniArm64.Runtime use call_got_x22, enter_main, ignore_pipe, stack_probe
+from RattleMiniArm64Proof.Entry use
+    Preparing, Settled, first_host, first_others, gets_stack, preparing_carries, program_stays,
+    settled_asking, to_call, walk_on
+from RattleMiniArm64Proof.Footprint use segments_off_stack
+from RattleMiniArm64Proof.InitialMemory use Blocks, encode, launched
+from RattleMiniArm64Proof.Linker use Loaded, core, cpu, file, same_code
+from RattleMiniArm64Proof.MainMemory use is_loaded_now, statics_in
+from RattleMiniArm64Proof.MainThread use begins, main_build, main_region
+from RattleMiniArm64Proof.Placed use AtArm64, moved_arm64, size_of_emit_mod4, split_arm64
+from RattleMiniArm64Proof.Relocations use Relocates, prologue
+from RattleMiniArm64Proof.Requests use core_of
+from RattleMiniArm64Proof.RuntimeStubs use answers, asks_kernel, ordinary
+from RattleMiniArm64Proof.Services use Carries, whole_stack
+from RattleMiniArm64Proof.Startup use StackRoom, initial as initial_registers
+from RattleMiniArm64Proof.StaticBytes use Agreement
+from RattleMiniArm64Proof.Statics use place
+from RattleMiniArm64Proof.Straight use
+    calls_named, ends_with, imported, put, size_of_named_mod4, small
+from RattleMiniProof.Machine.Placed use At, past, size_of-join
+from RattleThreads.Machine use Host, Process, absent, ready
+from RattleThreads.Start use IsPreparedIn, IsStart, Layouts, Prepares, has_prepared, no_pages
+from std.Bool use false, true
+from std.List use []
+from std.Logic use inl
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+size_of_ignore_mod4 : (sizes : Sizes) → size_of (ignore_pipe sizes) % 4 ≡ 0
+size_of_ignore_mod4 sizes =
+    omega (size_of-join, size_of_emit_mod4, size_of_named_mod4 sizes "_signal" refl)
+
+mod _ (link : Loaded) (config : RuntimeConfig) where
+  abbrev source : Source
+  source = launched link config
+
+  -- Stage 0 makes no copies of generic functions.
+  abbrev pub declared : Declared.Source
+  declared = plain_source source
+
+  abbrev host_at_first : Host (cpu link)
+  host_at_first = first_host link source
+
+  -- The stack is always in the same place, and stage 0 has no table caches.
+  abbrev pub layouts : Layouts host_at_first declared
+  layouts = record {
+    Place = Unit;
+    pages = λ _. whole_stack link;
+    cache = λ _. (cpu link).cache source.program host_at_first.image;
+    build = λ _. main_build link config;
+    main_region = λ _. main_region link;
+    has_source = λ _. refl;
+    has_host = λ _. refl;
+    has_same_code =
+        λ _. record { bytes = refl; may_run = λ _ _ may. may; step = λ _ _ _ step. step };
+  }
+
+  abbrev Then : Range → Cpu Registers → Type 0
+  Then = IsPreparedIn host_at_first layouts
+
+  instance carried : Carries link (range 0 0) (Preparing link source Then (some (whole_stack link)))
+  carried = preparing_carries link source Then (some (whole_stack link))
+
+  abbrev process : DarwinProcess
+  process = init_process (file link) link.launch
+
+  abbrev registers : Registers
+  registers = initial_registers (file link) link.launch
+
+  abbrev pub first : Process (cpu link)
+  first = record {
+    tasks = λ id. elim id [ zero ↦ ready registers | suc _ ↦ absent ];
+    task_count = 1;
+    memory = record { ram = process.mem.ram; buffers = λ _. [] };
+    mapped = λ _. false;
+    leaving = λ _. false;
+    stable = λ _ _. false;
+    trace = [];
+    ledger = empty_ledger;
+    is_set_up = false;
+    has_stack = false;
+    main_stack = no_pages;
+    ended = none;
+  }
+
+  mod _ (sees : link.sees_returns ≡ true) (blocks : Blocks link (encode link))
+      (agreement : Agreement link blocks)
+      (start : initial_memory (Declared.as_loaded declared.config declared.program) (place link)
+        ≡ done (statics_in link blocks)) where
+    -- The entry code's last request is to ignore SIGPIPE.
+    ignores_pipe : {now : Cpu Registers}
+        → StackRoom (file link) link.launch
+        → Settled link source now
+        → AtArm64 host_at_first.image
+            (ignore_pipe link.hints.sizes ++ enter_main link.hints.sizes (core link).main)
+            now.registers.pc
+        → now.registers.x 27 ≡ link.launch.sp_init - stack_size
+        → Prepares host_at_first Then (some (whole_stack link)) now
+    ignores_pipe {now} room settled placed limit_at =
+        let sizes = link.hints.sizes in
+        let (asks_at, main_at) =
+          split_arm64 (ignore_pipe sizes) (enter_main sizes (core link).main)
+            (size_of_ignore_mod4 sizes) placed in
+        let given = some (whole_stack link) in
+        let pc = now.registers.pc in
+        let back =
+          past (call_got_x22 sizes "_signal")
+            (past (emit (mov_wide true movz 0 1 1)) (past (emit (mov_wide true movz 0 13 0)) pc)) in
+        let same : past (ignore_pipe sizes) pc ≡ back = omega size_of-join in
+        let main_at = moved_arm64 same main_at in
+        to_call link source Then given {after = put 1 1 (put 0 13 (core_of now))} {idx = 14}
+          {symbol = sym_signal} (program_stays link source agreement.well_formed.has_image settled)
+          settled.words asks_at
+          (ends_with (small 0 13 omega omega) (
+            ends_with (small 1 1 omega omega) (
+              calls_named "_signal" refl (imported 14 omega refl refl refl refl) settled.image_at)))
+          main_at refl
+          λ asking asks.
+            let others = first_others link source in
+            let asking_settled =
+              settled_asking link source settled
+                (record { sp = refl; image_at = refl; bytes = refl }) asks in
+            let x0 : asking.registers.x 0 ≡ 13 = asks.x 0 omega omega omega in
+            let x1 : asking.registers.x 1 ≡ 1 = asks.x 1 omega omega omega in
+            let limit = asks.x 27 omega omega omega ∙ limit_at in
+            has_prepared (range 0 0) (λ _ never. absurd (grind_qf only never))
+              (asks_kernel link others {r = asking.registers} asks.found refl (rw (x0, x1) refl))
+              λ after resumed.
+                let (high, saves, _) =
+                  answers link others {before = asking.registers} {after = after} asks.found refl
+                    resumed in
+                inl (refl, (tt, refl, place link, statics_in link blocks, start, (tt, no_updates,
+                  is_loaded_now link config blocks agreement asking_settled,
+                  begins link config sees room asking_settled limit
+                    (subst⁻¹ (AtArm64 host_at_first.image _) asks.back_at asks.placed) high saves)))
+
+    text_is_fixed : (a : ℕ)
+        → in_range (slid_range link.launch.slide (file link).text) a ≡ true
+        → (host_at_first.is_loaded a ≡ true) × (host_at_first.is_loaded_writable a ≡ false)
+    text_is_fixed a inside =
+        let off_stack = (segments_off_stack (file link) link.launch link.dest link.valid).0 in
+        (grind_qf only inside, grind_qf only (inside, off_stack, link.valid))
+
+    pub starts : Relocates link → IsStart host_at_first layouts first
+    starts relocated =
+        let (now, at, sp, image_at, area, words, _, code, walk) = prologue link relocated in
+        let kept = agreement.well_formed.has_bytes in
+        let run =
+          stack_probe link.hints.sizes stack_size
+          ++ (ignore_pipe link.hints.sizes ++ enter_main link.hints.sizes (core link).main) in
+        let placed : AtArm64 host_at_first.image run now.pc = record {
+          placed =
+              subst⁻¹ (λ (it : ℕ → Option ℕ). At it run now.pc) (same_code link)
+                (subst⁻¹ (At (code_bytes (image_of_process process)) run) at code.placed);
+          aligned = rw at code.aligned;
+        } in
+        record {
+          registers = registers;
+          is_new = record {
+            one_task = refl;
+            no_others = λ _. refl;
+            no_other_stores = λ _. refl;
+            no_trace = refl;
+            is_running = refl;
+            asks_nothing = λ _. refl;
+          };
+          is_ready = refl;
+          no_stores = refl;
+          has_no_stack = refl;
+          none_leaving = λ _. refl;
+          has_bytes = initial_byte link.dest (file link) link.launch link.valid;
+          has_code = λ a n found.
+              grind_qf only (ap (λ (it : ℕ → Option ℕ). it a) (sym (same_code link)) ∙ found);
+          code_is_fixed = λ a present. text_is_fixed a (grind_qf only present);
+          writable_is_loaded = λ a may. grind_qf only may;
+          requests_are_not_run = ordinary link (first_others link source);
+          placement = place link;
+          statics = statics_in link blocks;
+          is_initial = start;
+          prepares = walk_on link source Then none walk (
+              gets_stack link source sees agreement.well_formed.has_image
+                (record {
+                  words = words;
+                  sp = sp;
+                  image_at = image_at;
+                  tpidrro = area;
+                  are_bytes = kept;
+                  kept = λ _ _. refl;
+                })
+                placed λ room last settled placed limit. ignores_pipe room settled placed limit);
+        }

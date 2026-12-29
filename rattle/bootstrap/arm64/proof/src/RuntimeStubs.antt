@@ -38,6 +38,7 @@ from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Types use Declarations
 from RattleLanguage.Value use Pointer, Provenance, Value, bool, fits, ptr, unit
 from RattleMemory.Memory use pointer_into
+from RattleMiniArm64.Code use emit
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, reserve
 from RattleMiniArm64Proof.Alone use
@@ -48,11 +49,12 @@ from RattleMiniArm64Proof.Main use is_low, linked_word
 use RattleMiniArm64Proof.Mapping
 from RattleMiniArm64Proof.Mapping use
     asked_pages, at_least_one, given_pages, maps_with, or_null, unmaps_with
+from RattleMiniArm64Proof.Placed use AtArm64
 from RattleMiniArm64Proof.Requests use Back
 from RattleMiniArm64Proof.Routines use signature_of_routine
 from RattleMiniArm64Proof.Services use Carries, Finished, Room, refuses, whole_stack
 from RattleMiniArm64Proof.Stack use fetches
-from RattleMiniArm64Proof.Step use SameMeta, same_meta_trans
+from RattleMiniArm64Proof.Step use SameMeta, checked_opcode, same_meta_trans
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86, holds_to_x86
 use RattleMiniArm64Proof.Waiting
 from RattleMiniArm64Proof.Waiting use Calling, Ends, Goals, answered, wake_request
@@ -123,6 +125,16 @@ mod _ (link : Loaded) (others : Others) where
           may.fetched, may.decoded, not_a_trap rights may.instr now may.runs)
         refl
   ordinary _ _ (inr (_, (_, (high, _, _)))) = grind_qf only high
+
+  pub traps : {r : Registers}
+      → AtArm64 build.host.image (emit (trap brk 1)) r.pc
+      → build.host.kernel.service_at r ≡ some (ends_process overflowed)
+  traps {r} placed =
+      let stop = trap brk 1 in
+      let (word, fetched, decoded) =
+        checked_opcode stop stop placed λ w enc. rw (← some-injective _ w enc) (omega, refl) in
+      rw (is_low link r.pc word fetched, (linked_word link r.pc word fetched).0, fetched, decoded)
+        refl
 
   pub overflows : (r : Registers)
       → build.host.image.entry overflow ≡ some r.pc
@@ -230,7 +242,7 @@ mod _ (link : Loaded) (others : Others) where
       stack = own_stack link others region top
 
       abbrev pub first : State (cpu link)
-      first = beginning link others region top start
+      first = beginning link others start
 
       pub is_below : (start.registers.sp ≤ top) × (top ≤ end_of region.stack)
       is_below =

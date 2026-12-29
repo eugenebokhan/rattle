@@ -7,6 +7,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌�
 from RattleDarwinProcess.Dyld use slid_range
 from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size
 from RattleDarwinProcess.Process use DarwinLaunch, init_process, is_valid_launch
+from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from std.Bool use Bool, false, true, ◌||◌
 from std.Logic use ◌⊎◌
@@ -53,12 +54,22 @@ mod _ (f : MachOFile) (launch : DarwinLaunch) where
     pub may_read_loaded : (address : ℕ)
         → is_loaded address ≡ true
         → ((init_process f launch).perms address).readable ≡ true
-    may_read_loaded _ inside = grind_qf only (valid, inside)
+    may_read_loaded address inside =
+        by_test (in_range launched_area address) (λ given. grind_qf only (valid, given))
+          λ not_given. grind_qf only (valid, inside, not_given)
 
     pub may_write_loaded : (address : ℕ)
         → is_loaded_writable address ≡ true
         → ((init_process f launch).perms address).writable ≡ true
     may_write_loaded _ inside = grind_qf only (valid, inside)
+
+    pub loaded_may_be_written : (address : ℕ)
+        → is_loaded address ≡ true
+        → ((init_process f launch).perms address).writable ≡ true
+        → is_loaded_writable address ≡ true
+    loaded_may_be_written address inside may =
+        by_test (in_range launched_area address) (λ given. grind_qf only given)
+          λ not_given. grind_qf only (valid, inside, may, not_given)
 
     pub loaded_in_user_space : (address : ℕ)
         → is_loaded address ≡ true

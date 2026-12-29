@@ -111,6 +111,19 @@ no_code_there link pc high =
     by_option (fetch_word (host link).setting.image pc) (λ no. no)
       λ word found. absurd (grind_qf only (is_low link pc word found, high))
 
+-- What the lemmas about code see of it at its start.
+abbrev pub beginning : (link : Loaded) → Others → Cpu Registers → State (cpu link)
+beginning _ others start = record {
+  thread = new_thread others.source.main;
+  memory = [];
+  frames = [];
+  touched = [];
+  steps = 0;
+  cpu = start;
+  tables = tt;
+  instructions = 0;
+}
+
 mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
   abbrev build : Build (cpu link)
   build = linked_build link others
@@ -137,18 +150,6 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
 
   pub there : {Then : Condition build} {now : State (cpu link)} → Then now.cpu → Alone Then now
   there done _ _ _ _ _ _ _ same = has_run (same, done)
-
-  abbrev pub beginning : Cpu Registers → State (cpu link)
-  beginning start = record {
-    thread = new_thread build.source.main;
-    memory = [];
-    frames = [];
-    touched = [];
-    steps = 0;
-    cpu = start;
-    tables = tt;
-    instructions = 0;
-  }
 
   pub runs_alone : {Then : Condition build} {now : State (cpu link)}
       → now.memory ≡ []

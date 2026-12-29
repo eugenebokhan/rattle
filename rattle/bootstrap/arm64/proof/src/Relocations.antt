@@ -448,6 +448,7 @@ mod _ (link : Loaded) where
       × (s.x 20 ≡ link.launch.argv_addr % 2 ^ 64)
       × (s.x 21 ≡ link.launch.envp_addr % 2 ^ 64)
       × (s.x 22 ≡ base link)
+      × (s.tpidrro ≡ link.launch.tls_base)
       × WordsWellFormed s
       × Walk site (at starts_with process.mem.ram) (at s initialized)
 
@@ -461,7 +462,7 @@ mod _ (link : Loaded) where
           placed = first_of {a = prefix} {b = relocation_loop ++ rest} entry.placed;
           aligned = entry.aligned;
         } in
-      let (size, r, here, has_base, cursor, limit, stack, argc, argv, envp, wf, begins) =
+      let (size, r, here, has_base, cursor, limit, stack, argc, argv, envp, area, wf, begins) =
         setup link.dest (file link) link.launch link.valid site sizes code (omega only low) in
       let (s, done, kept, steps) =
         run site loop_pc (base link) end (omega only)
@@ -471,7 +472,8 @@ mod _ (link : Loaded) where
           has_base cursor (omega only limit) in
       (grind_qf only (size, link.valid), s, done, kept.0 ∙ stack, kept.1 ∙ argc ∙ (omega only),
         kept.2 ∙ argv ∙ (omega only), kept.3 ∙ envp ∙ (omega only), kept.4 ∙ has_base,
-        (λ i within. kept.5 i (wf.0 i within), rw kept.0 wf.1), walks_on begins steps)
+        kept.6 ∙ area, (λ i within. kept.5 i (wf.0 i within), rw kept.0 wf.1),
+        walks_on begins steps)
 
   abbrev input_offset : ℕ
   input_offset = loop_offset + 40 + 16
@@ -508,6 +510,7 @@ mod _ (link : Loaded) where
       (s : Registers) × (s.pc ≡ prologue_end)
       × (s.sp ≡ link.launch.sp_init)
       × (s.x 22 ≡ base link)
+      × (s.tpidrro ≡ link.launch.tls_base)
       × WordsWellFormed s
       × Intact link.launch site at_main
       × AtArm64 (image_of_process process) (probe ++ heeds ++ main_code) prologue_end
@@ -515,7 +518,7 @@ mod _ (link : Loaded) where
 
   pub prologue : Relocates → Prologue
   unfolding start_code
-  prologue (aligned, r, here, sp, argc, argv, envp, image, wf, begins) =
+  prologue (aligned, r, here, sp, argc, argv, envp, image, area, wf, begins) =
       let launch = link.launch in
       let tail = rest_of {a = prefix} {b = relocation_loop ++ rest} (start_placed link).placed in
       let after = rest_of {a = relocation_loop} {b = rest} tail in
@@ -550,7 +553,7 @@ mod _ (link : Loaded) where
           (grind_qf only (argv, inputs.high, inputs.pointers))
           (grind_qf only (envp, inputs.high, inputs.pointers))
           (grind_qf only (image, bounds_slot.high)) in
-      (u, next, kept.0 ∙ sp, kept.4 ∙ image,
+      (u, next, kept.0 ∙ sp, kept.4 ∙ image, kept.6 ∙ area,
         (λ i inside. kept.5 i (grind_qf only (wf.0 i inside)), rw kept.0 wf.1), stable,
         moved_arm64 (omega only (width, body_size)) calls, walks_on begins (walks_on fetch stores))
 
@@ -664,7 +667,7 @@ mod _ (link : Loaded) where
   startup relocated =
       let launch = link.launch in
       let f = file link in
-      let (u, next, sp, image, wf, stable, checked_call, begins) = prologue link relocated in
+      let (u, next, sp, image, _, wf, stable, checked_call, begins) = prologue link relocated in
       let (guard, quiets) =
         split_arm64 (probe link) (heeds link ++ main_code link) (multiple (sizes link))
           checked_call in

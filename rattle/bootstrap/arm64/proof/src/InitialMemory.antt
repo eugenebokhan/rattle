@@ -106,7 +106,7 @@ mod _ (link : Loaded) where
 
   abbrev OnStack : StaticId → Range → Type 0
   OnStack id r =
-      (l.sp_init ≤ r.start)
+      (l.sp_init < r.start)
       × (end_of r ≤ l.stack_top)
       × (((id ≡ input_pointers_id) × (end_of r ≤ vectors_end l))
           ⊎ ((id ≡ input_bytes_id) × (vectors_end l ≤ r.start)))

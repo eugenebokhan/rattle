@@ -11,8 +11,8 @@ from Rattle.assembler.specs.Machine use load, stored
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Step use Registers, all_read, all_write, exec_instr, is_stxr_fail
 from RattleArm64.Syntax use
-    Instr, a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, branch_reg, cond_select, csel,
-    load_store, load_store_pair, load_u, mov_wide, movz, pair_offset, ret, store_m, ubfm,
+    Instr, a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, branch_cond, branch_reg, cond_select,
+    csel, load_store, load_store_pair, load_u, mov_wide, movz, pair_offset, ret, store_m, ubfm,
     unsigned_off
 from RattleArm64.Words use
     Condition, Flags, add_with_carry, cond_holds, lsl, ne, sub_with_borrow, trunc, ubfm_op
@@ -334,7 +334,7 @@ mod _ {link : Loaded} {stack : Range} {start : State (cpu link)} where
     }
 
     -- An instruction that only writes one register.
-    sets : (instr : Instr) (rd value : ℕ) {pc : ℕ} {core : Core}
+    pub sets : (instr : Instr) (rd value : ℕ) {pc : ℕ} {core : Core}
         → rd < 31
         → Decodes instr
         → ((now b : Cpu Registers) → is_stxr_fail instr now b → ⊥)
@@ -985,6 +985,23 @@ mod _ {link : Loaded} {stack : Range} {start : State (cpu link)} where
           step_det {Holds = Goal} ⦃moves = moves link stack⦄ instr instr pc now new placed
             (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
             (grind_qf only (is, stage.words.0 30 omega, stage.x 30 omega)) stage.at
+            (next _ (jumped stage (stepped link stack now new) refl refl));
+    }
+
+    pub branches : (distance : ℕ) (c : Condition) (to : ℕ) {pc : ℕ} {core : Core}
+        → Decodes (branch_cond distance c)
+        → distance < 2 ^ 10
+        → cond (cond_holds c core.flags) (pc + 4 * distance) (pc + 4) ≡ to
+        → Reaches link stack start Goal (emit (branch_cond distance c)) pc core to core
+    branches distance c to {pc} {core} back near is = record {
+      reaches = λ placed now stage next.
+          let instr = branch_cond distance c in
+          let low = ends_low_arm64 placed in
+          let new : Cpu Registers = record now.cpu {
+            registers = record now.cpu.registers { pc = to };
+          } in
+          step_det {Holds = Goal} ⦃moves = moves link stack⦄ instr instr pc now new placed back
+            (λ _ never. never) (grind_qf only (stage.at, stage.flags, low, near, is)) stage.at
             (next _ (jumped stage (stepped link stack now new) refl refl));
     }
 

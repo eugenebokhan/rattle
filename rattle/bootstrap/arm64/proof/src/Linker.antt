@@ -6,9 +6,13 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Item use item_id
 from Rattle.link.specs.Internal.Bytes use HasAt
-from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.specs.Internal.Sections use same_section, section_of
+from Rattle.link.specs.Lemmas.Alignment use aligned_for_less
 from Rattle.link.specs.Lemmas.Bytes use HasAt-left, HasAt-move, HasAt-right, HasAt-self
-from Rattle.link.types use Bss, Data, Rodata, Text, ThreadLocals, section-Section as Section
+from Rattle.link.specs.Lemmas.Sections use is_thread_local-section
+from Rattle.link.specs.Link use is_thread_local
+from Rattle.link.types use
+    Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use little_endian
 from Rattle.object.specs.Contents use size_of as contents_size
 from Rattle.object.specs.Object use Definition, symbol_of
@@ -27,7 +31,7 @@ from RattleDarwinProcess.Process use
 from RattleFunction.Function use CallSite
 from RattleFunction.Processor use Image, Processor, function
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Bytes use in_range, range
 from RattleLanguage.Layout use Layout
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
@@ -46,7 +50,7 @@ from RattleLinuxInputs.Inputs use input_bounds_id, input_bytes_id, input_pointer
 from RattleMini.Chunks use Datum, contents_of
 from RattleMini.Code use Code, bytes_of, is_valid, size_of
 from RattleMini.Control use routine_named
-from RattleMini.Data use descriptor_datum, table_datum
+from RattleMini.Data use descriptor_datum, static_datum, table_datum
 from RattleMini.Item use
     Item, descriptor_item, function_item, local_item, routine_item, static_item, table_item
 from RattleMini.Linker use batches_in, is_placed, pack
@@ -76,7 +80,7 @@ from RattleMiniArm64Proof.InputBounds use strings
 from RattleMiniArm64Proof.Placed use AtArm64, loaded_code
 from RattleMiniProof.Control.Atomics.Spelling use some_found
 from RattleMiniProof.Data.Loaded use address_in, relocated
-from RattleMiniProof.Data.Statics use local_found
+from RattleMiniProof.Data.Statics use datum_is_shared, local_found
 from RattleMiniProof.Host use HasTables, item_for
 from RattleMiniProof.Link.Claim use bytes_in, file_from
 from RattleMiniProof.Link.Directory use placed_is_listed
@@ -919,6 +923,12 @@ mod _ (link : Loaded) where
         × (start_of link.hints.sizes ThreadLocals ≤ offset)
         × (offset + layout.size ≤ start_of link.hints.sizes ThreadLocals + link.hints.sizes.locals)
         × (offset % layout.align ≡ 0)
+        × (darwin_page_size % layout.align ≡ 0)
+        × (contents_at link.hints
+              (runtime_or_nothing link.source link.ids link.hints)
+              (define link.source link.ids (places link.hints))
+              (record { item = local_item id; offset = offset })
+            ≡ Kinds.ThreadLocal layout.size layout.align)
   unfolding definition_at define
   local_slot id offset layout found typed =
       let at : Entry = record { item = local_item id; offset = offset } in
@@ -937,7 +947,46 @@ mod _ (link : Loaded) where
         sym (ap (λ (d : Definition). d.contents) (some-injective _ _ named)) ∙ same in
       let section : laid.section ≡ ThreadLocals = laid.is_fine.in_section ∙ ap section_of shape in
       let range = rw (section, shape) at laid.is_within in
-      (has ∙ ap some same, range.0, range.1, rw shape at laid.is_fine.is_aligned.3)
+      let (positive, divides, small, aligned, _) = rw shape at laid.is_fine.is_aligned in
+      (has ∙ ap some same, range.0, range.1, aligned,
+        aligned_for_less darwin_page_size layout.align darwin_page_size (positive, divides)
+          (omega, refl) small refl,
+        shape)
+
+  -- What it means that the image offers a thread local.
+  pub record Offered (id : StaticId) (size align address : ℕ) : Type 0 where
+    pub offset : ℕ
+    pub is_placed : places link.hints (local_item id) ≡ some offset
+    pub is_at : address ≡ base + offset
+    pub has_size :
+        contents_size (entry_contents (record { item = local_item id; offset = offset })) ≡ size
+    pub is_inside :
+        (start_of link.hints.sizes ThreadLocals ≤ offset)
+        × (offset + size ≤ start_of link.hints.sizes ThreadLocals + link.hints.sizes.locals)
+    pub is_aligned : (offset % align ≡ 0) × (darwin_page_size % align ≡ 0)
+
+  pub offered : (id : StaticId) (size align address : ℕ)
+      → image.thread_local_offset id size align ≡ some address
+      → Offered id size align address
+  unfolding define
+  offered id size align address found =
+      let known = places link.hints in
+      let (offset, is_placed, more) = bind_found (known (local_item id)) _ found in
+      let (contents, made, more) =
+        bind_found (define link.source link.ids known (local_item id) offset) _ more in
+      let (layout, typed, kind) = local_found link.source.declarations id contents made in
+      let (same, at) = only_if_found _ _ (rw kind at more) in
+      let same_size : layout.size ≡ size = grind_qf only same in
+      let same_align : layout.align ≡ align = grind_qf only same in
+      let slot = rw (same_size, same_align) at (local_slot id offset layout is_placed typed) in
+      record {
+        offset = offset;
+        is_placed = is_placed;
+        is_at = sym at;
+        has_size = ap contents_size slot.5;
+        is_inside = (slot.1, slot.2);
+        is_aligned = (slot.3, slot.4);
+      }
 
   pub local_address : (id : StaticId) (offset : ℕ) (layout : Layout)
       → places link.hints (local_item id) ≡ some offset
@@ -1014,6 +1063,50 @@ mod _ (link : Loaded) where
           core.start.1).0 in
       let code = loaded_at core.start.0 _ core.start.2 in
       rw offset (record { placed = rw same_code at code.placed; aligned = code.aligned })
+
+  before_tables : (section : Section)
+      → HasItems section
+      → same_section ThreadLocals section ≡ false
+      → start_of link.hints.sizes section + size_in link.hints section
+        ≤ start_of link.hints.sizes Tables
+  before_tables Text _ _ = omega
+  before_tables Rodata _ _ = omega
+  before_tables Data _ _ = omega
+  before_tables Bss _ _ = omega
+  before_tables ThreadLocals _ never = absurd (grind_qf only never)
+  before_tables Pointers never _ = absurd never
+  before_tables Tables never _ = absurd never
+
+  -- What the tables and the thread locals take up holds no static.
+  pub static_before_tables : (id offset : ℕ)
+      → places link.hints (static_item id) ≡ some offset
+      → offset + contents_size (entry_contents (record { item = static_item id; offset = offset }))
+        ≤ start_of link.hints.sizes Tables
+  unfolding define
+  static_before_tables id offset found =
+      let known = places link.hints in
+      let at : Entry = record { item = static_item id; offset = offset } in
+      let laid = entry link.source link.ids link.hints link.dest checked at.item offset found in
+      let source =
+        origin link.hints (runtime_or_nothing link.source link.ids link.hints)
+          (define link.source link.ids known) at _ laid.is_fine.is_defined in
+      let is_shared : same_section ThreadLocals (section_of (entry_contents at)) ≡ false =
+        elim source [
+          | inl (taken, _) ↦
+              let is_bounds : id ≡ input_bounds_id = grind_qf only taken in
+              let is_there : offset ≡ core.bounds =
+                some-injective _ _ (sym found ∙ rw is_bounds core.has_bounds) in
+              rw (is_bounds, is_there, core.input_slot.2) refl
+          | inr (_, contents, made, same) ↦
+              let (_, _, more) = bind_found (only_if (is_among link.ids id) tt) _ made in
+              let (_, _, more) = bind_found (link.source.statics id) _ more in
+              let (datum, _, built) = bind_found (static_datum _ _ _ _) _ more in
+              sym (is_thread_local-section _)
+              ∙ ap (λ (d : Definition). is_thread_local d.contents) (sym same)
+              ∙ datum_is_shared known datum contents built
+        ] in
+      let shared = ap (same_section ThreadLocals) laid.is_fine.in_section ∙ is_shared in
+      omega only (laid.is_within, before_tables laid.section laid.has_items shared)
 
   pub main_address :
       image.entry (function (Program.main_callee link.source) (scalar (int u8)) 1)

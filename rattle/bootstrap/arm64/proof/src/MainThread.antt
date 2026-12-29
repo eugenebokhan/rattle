@@ -1,0 +1,227 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The main thread calls `main` on the stack that the entry code has claimed, and then exits.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.object.types use LocalsStart
+from Rattle.x64_refinement.specs.Lemmas.Values use holds_int
+from RattleArm64.Step use Registers
+from RattleArm64.Syntax use add_sub_shift, bitfield, blr, branch_reg, mov_wide, movz, ubfm
+from RattleArm64.Words use lsl
+from RattleBehavior.Behavior use Source
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDarwinProcess.Dyld use sym_exit
+from RattleDarwinProcess.LibSystem use preserves_aapcs64
+from RattleDarwinProcess.Services use gone_back, on_the_way
+from RattleFunction.Processor use Cpu, function
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use end_of, in_range
+from RattleLanguage.Syntax use Ty, u8
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, int
+from RattleMini.Item use function_item
+from RattleMiniArm64.Code use emit, mov64_fixed
+from RattleMiniArm64.Directory use marker_offset, places
+from RattleMiniArm64.MachO use stack_size
+from RattleMiniArm64.Program use main_callee
+from RattleMiniArm64.Runtime use call_got_x22, enter_main, return_from_main
+from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
+from RattleMiniArm64Proof.A64.State use WordsWellFormed
+from RattleMiniArm64Proof.Alone use Alone, Others, alone_carries, linked_build, own_stack
+from RattleMiniArm64Proof.Entry use Settled, first_others
+from RattleMiniArm64Proof.InitialMemory use launched
+from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, file, host, main_address, places_fit
+from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, size_of_emit_mod4, split_arm64
+from RattleMiniArm64Proof.Requests use comes_home, core_of, follows, walks, walks_to_call
+from RattleMiniArm64Proof.RuntimeStubs use asks_kernel
+from RattleMiniArm64Proof.Services use Carries, whole_stack
+from RattleMiniArm64Proof.Startup use StackRoom
+from RattleMiniArm64Proof.Straight use
+    adds, before_rest, calls_at, calls_named, constant, ends_with, imported, put, shifts,
+    size_of_named_mod4, small
+from RattleMiniArm64Proof.TargetBridge use as_x86, holds_to_x86
+from RattleMiniProof.Host use Describes
+from RattleThreads.Build use Build, Region, setting_of
+from RattleThreads.Start use no_pages
+from RattleThreads.Stubs use
+    Begins, Condition, Finishes, IsCalled, Knowledge, RunsWithin, encoding_in, stack_below
+from std.Bool use false, true, ◌||◌
+from std.List use []
+from std.Option use some, some-injective
+from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+-- The stack's pages count as loaded once the process has claimed them.
+abbrev pub main_others : Loaded → Source → Others
+main_others link source =
+    let first = first_others link source in
+    let pages = whole_stack link in
+    record first {
+      is_loaded = λ address. first.is_loaded address || in_range pages address;
+      is_loaded_writable = λ address. first.is_loaded_writable address || in_range pages address;
+      stack_room = no_pages;
+    }
+
+abbrev pub main_region : Loaded → Region
+main_region link =
+    let first_local = base link + marker_offset link.hints.sizes LocalsStart in
+    record { stack = whole_stack link; locals = first_local; first_local = first_local }
+
+abbrev pub main_build : (link : Loaded) → RuntimeConfig → Build (cpu link)
+main_build link config = linked_build link (main_others link (launched link config))
+
+mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ true) where
+  abbrev source : Source
+  source = launched link config
+
+  abbrev others : Others
+  others = main_others link source
+
+  abbrev build : Build (cpu link)
+  build = main_build link config
+
+  abbrev region : Region
+  region = main_region link
+
+  abbrev highest : ℕ
+  highest = end_of region.stack
+
+  low : highest < 2 ^ 47
+  low = grind_qf only link.valid
+
+  fits : highest ≤ end_of region.stack
+  fits = omega
+
+  instance carried : {Then : Condition build}
+      → Carries link (own_stack link others region highest) (Alone link others region highest Then)
+  carried = alone_carries link others region highest fits low
+
+  abbrev Within : Condition build → Condition build
+  Within = RunsWithin build (stack_below build region highest) λ _. false
+
+  -- Once `main` is back, its result is the process's exit code.
+  exits : {start last : Cpu Registers} {result : Value} {known : Knowledge build}
+      → last.registers.x 22 ≡ base link
+      → WordsWellFormed last.registers
+      → AtArm64 build.host.image (return_from_main link.hints.sizes) last.registers.pc
+      → ((code : ℕ) → result ≡ int u8 (pos code) → last.registers.x 0 % 256 ≡ code)
+      → Finishes build 0 region result last
+  exits {last = last} image_at words placed is_code code same =
+      let sizes = link.hints.sizes in
+      let named = size_of_named_mod4 sizes "__exit" refl in
+      let low_byte = last.registers.x 0 % 256 in
+      let (_, more) =
+        split_arm64 (emit (bitfield true ubfm 0 7 0 0)) _ (size_of_emit_mod4 _) placed in
+      let (_, trap_at) = split_arm64 (call_got_x22 sizes "__exit") _ named more in
+      walks_to_call link others region highest fits low {after = put 0 low_byte (core_of last)}
+        {idx = 7} {symbol = sym_exit} words placed
+        (ends_with (shifts 0 0 0 7 low_byte omega omega (grind_qf only tt) omega) (
+          before_rest named
+            (calls_named "__exit" refl (imported 7 omega refl refl refl refl) image_at)))
+        trap_at refl
+        λ asking made.
+          let (_, is_asking, stage) = made.reached in
+          let x0 : asking.registers.x 0 ≡ low_byte = rw (← is_asking) (stage.x 0 omega) in
+          (asks_kernel link others made.found refl
+              (rw (x0, is_code code same) (grind_qf only (is_code code same))),
+            tt)
+
+  -- The kernel has answered the entry code's last request. Its thread goes back and calls `main`.
+  pub begins : {asking : Cpu Registers} {answered : Registers} {known : Knowledge build}
+      → StackRoom (file link) link.launch
+      → Settled link source asking
+      → asking.registers.x 27 ≡ link.launch.sp_init - stack_size
+      → AtArm64 build.host.image
+          (enter_main link.hints.sizes (core link).main)
+          (asking.registers.x 30)
+      → on_the_way ≤ answered.pc
+      → preserves_aapcs64 asking.registers (gone_back answered) ≡ true
+      → Begins build 0 region known source.main (record asking { registers = answered })
+  begins {asking} {answered} {known} room settled limit_at placed high saves _ =
+      let sizes = link.hints.sizes in
+      let main_at = base link + (core link).main in
+      let offered = main_address link in
+      let near =
+        places_fit link (function_item (main_callee link.source)) (core link).main
+          (core link).has_main in
+      let bounds : (main_at < 2 ^ 47) × ((core link).main < 2 ^ 47) × (base link < 2 ^ 47) =
+        grind_qf only (near, link.valid) in
+      let after = record asking { registers = answered } in
+      (0, λ _. refl,
+        λ _ readable writable writes reads.
+          comes_home link others region highest fits low
+            {Then = λ start.
+              (way : ℕ) × let routine =
+                  function (main_callee link.source) (scalar (Ty.int u8)) way in
+                IsCalled build (setting_of build region) known routine [] start
+                × ((later : Knowledge build) (result : Value) (last : Cpu Registers)
+                    → (cpu link).Returns (setting_of build region) (encoding_in build later) routine
+                        [] start result last
+                    → Finishes build 0 region result last)}
+            asking after sees high saves (λ _ _. refl)
+            (grind_qf only (room, settled.sp, link.valid)) (grind_qf only (settled.sp, link.valid))
+            (λ home came _.
+              let image_at = came.x 22 omega omega ∙ settled.image_at in
+              let here : home.registers.pc ≡ asking.registers.x 30 =
+                came.at ∙ omega only (settled.words.0 30 omega) in
+              let at_home = subst⁻¹ (AtArm64 build.host.image _) here placed in
+              let (_, more) =
+                split_arm64 (emit (mov_wide true movz 0 0 28)) _ (size_of_emit_mod4 _) at_home in
+              let (_, more) =
+                split_arm64 (mov64_fixed 16 (core link).main) _
+                  (size_of_mov64_fixed_mod4 16 (core link).main) more in
+              let (_, call_at) =
+                split_arm64 (emit (add_sub_shift true false false lsl 22 0 16 16)) _
+                  (size_of_emit_mod4 _) more in
+              let (jump_at, ends_at) =
+                follows link others region highest fits low (branch_reg blr 16) call_at in
+              walks link others region highest fits low came.words at_home
+                (ends_with (small 28 0 omega omega) (
+                  ends_with (constant 16 (core link).main omega (omega only bounds)) (
+                    ends_with
+                      (adds 16 16 22 main_at omega omega omega (grind_qf only (image_at, bounds)))
+                      (before_rest (size_of_emit_mod4 (branch_reg blr 16)) (
+                        calls_at 16 main_at (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+                          omega refl)))))
+                λ start (_, is_start, stage).
+                  let words : WordsWellFormed start.registers = rw (← is_start) stage.words in
+                  let sp : start.registers.sp ≡ link.launch.sp_init =
+                    rw (← is_start) (stage.sp ∙ came.sp ∙ settled.sp) in
+                  let limit : start.registers.x 27 ≡ link.launch.sp_init - stack_size =
+                    rw (← is_start) (stage.x 27 omega ∙ came.x 27 omega omega ∙ limit_at) in
+                  let x22 : start.registers.x 22 ≡ base link =
+                    rw (← is_start) (stage.x 22 omega ∙ image_at) in
+                  let x28 : start.registers.x 28 ≡ 0 = rw (← is_start) (stage.x 28 omega) in
+                  let back =
+                    ap (λ (it : Cpu Registers). it.registers.x 30) (sym is_start)
+                    ∙ stage.x 30 omega in
+                  (1,
+                    ((offered ∙ ap some (rw (← is_start) (sym stage.at)),
+                      record {
+                        words = words;
+                        has_arguments = tt;
+                        has_result_place = record {
+                          is_above = grind_qf only (sp, link.valid);
+                          each = λ _ never. grind_qf only never;
+                        };
+                        can_return =
+                            rw back
+                              (omega only ends_at.aligned, omega only (ends_low_arm64 ends_at));
+                        is_aligned = grind_qf only (sp, link.valid);
+                        has_thread_pointer = grind_qf only (x28, bounds, link.small);
+                        has_limit = grind_qf only (limit, room);
+                        is_above_limit = grind_qf only (limit, sp);
+                      }),
+                    λ later result last returned.
+                      exits {start = start} {last = last} {result = result} {known = later}
+                        (returned.keeps_gpr 22 omega omega ∙ x22) returned.words
+                        (subst⁻¹ (AtArm64 build.host.image _) (returned.is_back.0 ∙ back) ends_at)
+                        λ code same.
+                          let is_result = rw same at returned.has_result in
+                          let facts =
+                            (holds_int (as_x86 source.program.declarations) refl
+                                (Describes (base link) (places link.hints)) later.memory u8
+                                (pos code) (last.registers.x 0)).0
+                              (holds_to_x86 (host link).is_for_arm64 is_result) in
+                          grind_qf only facts)))
+            readable writable writes λ a allowed. reads a (grind_qf only allowed))

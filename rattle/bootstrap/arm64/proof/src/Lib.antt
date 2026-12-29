@@ -17,6 +17,7 @@ pub mod InputLoop
 pub mod Statics
 pub mod InitialMemory
 pub mod Relocations
+pub mod Launch
 pub mod LaunchBytes
 pub mod InputBytes
 pub mod MemoryMap
@@ -24,10 +25,13 @@ pub mod Pages
 pub mod Local
 pub mod StaticBytes
 pub mod Main
+pub mod MainMemory
+pub mod MainThread
 pub mod Services
 pub mod Waiting
 pub mod Walk
 pub mod Mapping
+pub mod Entry
 pub mod Execution
 pub mod Decode
 pub mod Step

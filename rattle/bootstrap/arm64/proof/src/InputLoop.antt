@@ -148,7 +148,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
         let skip =
           next code bytes branch 60 (branch_imm false 2) s refl refl omega refl
             (grind_qf only code.low) refl in
-        (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
+        (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl), refl,
           grind_qf only (inputs.high, at, hi), grind_qf only (last, small),
           walks_on read (walks exit (walks skip stands)))
     scan_env (x ∷ xs) start cursor prev r vector lo hi pos stops small here at last =
@@ -170,7 +170,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
             (omega only (stops, length-append x (0 ∷ terminated xs)))
             (omega only (stops, inputs.high)) refl (grind_qf only (at, hi, inputs.high))
             (grind_qf only (pos, stops, inputs.high)) in
-        (out, done, kept_then r s out (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
+        (out, done,
+          kept_then r s out (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl) regs,
           bound, omega only ends, value, walks_on read (walks taken (walks back more)))
 
     abbrev byte_test : Registers → ℕ → Registers
@@ -244,7 +245,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
               scan_string n again valid lo refl (omega only (at, first)) (grind_qf only (at, more))
                 (omega only (at, len)) in
             (s, pc_s,
-              kept_then r again s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
+              kept_then r again s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl)
+                regs,
               slot, end, walks_on read (walks through (walks back rest))))
           λ stop.
             let t = byte_test r 0 in
@@ -259,7 +261,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
             let exit =
               next code bytes branch 104 (branch_imm false 2) s refl refl omega refl
                 (grind_qf only code.low) refl in
-            (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
+            (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl), refl,
               grind_qf only (inside, inputs.high, stop),
               walks_on read (walks fall (walks exit stands)))
 
@@ -296,7 +298,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
               let jump =
                 next code bytes branch 84 (branch_imm false 7) s refl refl omega refl
                   (grind_qf only code.low) refl in
-              (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
+              (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl), refl,
                 grind_qf only (empty, ends, inputs.high),
                 walks cmp (walks pick (walks fall (walks jump stands))))
           | inr (lo, valid) ↦
@@ -310,7 +312,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
                   (omega only (lo, inputs.low, inputs.pointers)) refl (omega only at)
                   (omega only (at, valid.1)) (omega only (at, valid.1)) in
               (s, done,
-                kept_then r branch s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok) regs,
+                kept_then r branch s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl)
+                  regs,
                 bound, end, walks cmp (walks pick (walks taken more)))
         ]
 
@@ -348,7 +351,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
             let jump =
               next code bytes fall 24 (branch_imm false 3) s refl refl omega refl
                 (grind_qf only code.low) refl in
-            (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
+            (s, refl, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl), refl,
               rw no_args refl, walks clear (walks test (walks passed (walks jump stands)))))
           λ present.
             let has : 0 < length l.args = grind_qf only present in
@@ -372,8 +375,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
               next code bytes addr 32 (load_store a8 load_u (unsigned_off 0) 25 25) s
                 (omega only code.low) refl omega refl
                 (grind_qf only (inputs.high, inputs.pointers, read, pointer, may)) refl in
-            (s, omega only code.low, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), refl,
-              grind_qf only inputs.arg_fits,
+            (s, omega only code.low, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl),
+              refl, grind_qf only inputs.arg_fits,
               walks clear (walks test (walks taken (walks sub (walks load stands)))))
 
     find_vectors : (r : Registers)
@@ -403,7 +406,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
             (grind_qf only (kept_a, address, inputs.high, inputs.pointers)) ptr in
         (s, done, (kept_s.0 ∙ kept_a.0, kept_s.1 ∙ kept_a.1, kept_s.2 ∙ kept_a.2,
             kept_s.3 ∙ kept_a.3, kept_s.4 ∙ kept_a.4,
-            λ i ok. kept_s.5 i (grind_qf only (kept_a.5 i ok))),
+            λ i ok. kept_s.5 i (grind_qf only (kept_a.5 i ok)), kept_s.6 ∙ kept_a.6),
           slot ∙ table, limit, last, walks_on first (walks move more))
 
   mod _ (address : ℕ) (slot : Slot l site address) where
@@ -480,7 +483,7 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
             (grind_qf only inputs.high) (omega only inputs.high) refl in
         let changed = write_le 8 (middle l) (address + 8) bytes in
         let (read, can) =
-          read_word changed protected l.argv_addr inputs.low.1
+          read_word changed protected l.argv_addr (omega only inputs.low.1)
             (omega only (inputs.pointers, inputs.high)) in
         let r4 = advance r3 in
         let r5 = advance (write_xzr true 17 arg r4) in
@@ -498,7 +501,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
         let (kept, write_arg) =
           put changed r7 144 0 17 (strings l) protected (omega only lo) refl omega omega omega table
             (grind_qf only inputs.high) (omega only inputs.high) refl in
-        (advance r7, omega only lo, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok), kept,
+        (advance r7, omega only lo, (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl),
+          kept,
           walks load_env (
             walks cmp_env (
               walks pick_env
@@ -550,7 +554,8 @@ mod _ (l : DarwinLaunch) (site : Site) (pc : ℕ) (inputs : Inputs l site.ram)
           strings_at fourth (advance t) holds4 (omega only (at, low)) (tr.2 ∙ vr.2 ∙ argv)
             (tr.3 ∙ vr.3 ∙ envp) (location ∙ addr ∙ table) text_end in
         (s, latest, (sr.0 ∙ tr.0 ∙ vr.0, sr.1 ∙ tr.1 ∙ vr.1, sr.2 ∙ tr.2 ∙ vr.2, sr.3 ∙ tr.3 ∙ vr.3,
-            sr.4 ∙ tr.4 ∙ vr.4, λ i ok. sr.5 i (tr.5 i (vr.5 i (grind_qf only ok)))),
+            sr.4 ∙ tr.4 ∙ vr.4, λ i ok. sr.5 i (tr.5 i (vr.5 i (grind_qf only ok))),
+            sr.6 ∙ tr.6 ∙ vr.6),
           intact,
           walks add (
             walks_on store1 (

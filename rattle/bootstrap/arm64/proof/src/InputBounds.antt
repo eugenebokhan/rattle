@@ -148,7 +148,7 @@ Choice value fallback result =
     ((value ≡ 0) × (fallback ≡ result)) ⊎ ((0 < result) × (value ≡ result))
 
 pub record Inputs (l : DarwinLaunch) (ram : ℕ → ℕ) : Type 0 where
-  pub low : (0 < l.sp_init) × (l.sp_init ≤ l.argv_addr)
+  pub low : (0 < l.sp_init) × (l.sp_init < l.argv_addr)
   pub pointers :
       (l.argv_addr + 8 * (length l.args + 1) ≡ l.envp_addr) × (vectors_end l ≤ l.strings_addr)
   pub high :

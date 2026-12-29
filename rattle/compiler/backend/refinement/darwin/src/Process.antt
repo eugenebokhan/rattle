@@ -118,6 +118,7 @@ with_inputs launch image addr =
         (cond (in_range (range launch.strings_addr (length strings)) addr)
           (get_or strings (addr - launch.strings_addr) 0) (image addr)))
 
+-- Dyld itself ran on this stack below SP just before, so at least a page is left there.
 abbrev pub is_valid_launch : Destination → MachOFile → DarwinLaunch → Bool
 is_valid_launch dest f launch =
     let stack_sz = align_up_16k launch.stack_size in
@@ -141,7 +142,7 @@ is_valid_launch dest f launch =
     && leb launch.stack_top (2 ^ 47 - darwin_page_size)
     && eqb (launch.stack_top % darwin_page_size) 0
     && eqb (launch.sp_init % 16) 0
-    && leb stack_base launch.sp_init
+    && leb (stack_base + darwin_page_size) launch.sp_init
     && leb launch.sp_init launch.stack_top
     && outside_image stack_r
     && outside_image guard_r
