@@ -24,11 +24,12 @@ from RattleMachine.World use World
 from RattleMemory.Memory use Memory, ThreadId
 from RattleThreads.Buffers use Log, Store, seen_by
 from RattleThreads.Kernel use
-    Service, changes_pages, claims_stack, ends_process, maps, reads_size, remaps, sets_up, transfers
+    Service, changes_pages, claims_stack, ends_process, maps, pauses, reads_size, remaps, sets_up,
+    transfers
 from RattleThreads.Machine use
     Host, MayBeAlone, Process, Task, absent, answered, copying, entered, executing, in_kernel,
     is_new, working
-from RattleThreads.Needs use IsNeeded, to_claim_stack, to_end, to_read_size, to_set_up
+from RattleThreads.Needs use IsNeeded, to_claim_stack, to_end, to_pause, to_read_size, to_set_up
 from RattleThreads.Proofs.Forward use Stretch, no_stretch, starts_with
 from RattleThreads.Proofs.Solo.Booting use
     IsBooting, MainIs, MayBoot, Outcome, are_within, given_is_mapped, in_given, is_alone, rights_in
@@ -144,6 +145,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
     main_is_busy (in_kernel _ (sets_up _) entered) _ = (refl, refl, λ _. refl)
     main_is_busy (in_kernel _ (sets_up _) _) _ = (refl, refl, λ _. refl)
     main_is_busy (in_kernel _ (reads_size _ _) _) _ = (refl, refl, λ _. refl)
+    main_is_busy (in_kernel _ pauses _) _ = (refl, refl, λ _. refl)
     main_is_busy (in_kernel _ (claims_stack _) _) _ = (refl, refl, λ _. refl)
     main_is_busy (in_kernel _ (ends_process _) _) _ = (refl, refl, λ _. refl)
     main_is_busy (in_kernel _ _ _) never = absurd never
@@ -202,6 +204,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
           (λ address pinned. boot.writable_is_loaded address (it.2.0 address pinned)) it.2.0
     main_is_quiet (in_kernel _ (reads_size _ _) (answered _)) _ = pins_nothing _ λ _. refl
     main_is_quiet (in_kernel _ (reads_size _ _) _) never = absurd never
+    main_is_quiet (in_kernel _ pauses _) _ = pins_nothing _ λ _. grind_qf only tt
     main_is_quiet (in_kernel _ (claims_stack _) _) _ = pins_nothing _ λ _. grind_qf only tt
     main_is_quiet (in_kernel _ (ends_process _) entered) _ = pins_nothing _ λ _. refl
     main_is_quiet (in_kernel _ _ _) never = absurd never
@@ -340,6 +343,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
         → AsksOnly (IsNeeded source) task
     main_asks_for_needs _ (in_kernel _ (sets_up _) entered) _ = to_set_up
     main_asks_for_needs _ (in_kernel _ (reads_size _ _) entered) _ = to_read_size
+    main_asks_for_needs _ (in_kernel _ pauses entered) _ = to_pause
     main_asks_for_needs _ (in_kernel _ (claims_stack _) entered) _ = to_claim_stack
     main_asks_for_needs _ (in_kernel _ (ends_process _) entered) _ = to_end
     main_asks_for_needs _ (in_kernel _ _ entered) never = absurd never

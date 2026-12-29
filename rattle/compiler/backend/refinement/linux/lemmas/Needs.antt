@@ -57,7 +57,7 @@ mod _ {source : Source} where
       inr (on_world (wait pointer expected true), reached, is_first same)
   needs_its_call _ (to_yield pointer expected reached) _ same =
       inr (on_world (wait pointer expected true), reached, ◌∈◌.tail (is_first same))
-  needs_its_call _ (to_pause _) _ never = absurd never
+  needs_its_call _ to_pause _ never = absurd never
   needs_its_call _ (to_wake {address} count reached) _ same =
       inr (on_world (wake address count), reached, same)
   needs_its_call _ (to_transfer {it} operands reached) _ same =

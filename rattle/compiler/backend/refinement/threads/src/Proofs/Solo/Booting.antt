@@ -17,14 +17,14 @@ from RattleThreads.Buffers use
     lets_write, loads, locks, no_patch, patched, read_by, replayed, seen_by, stores, through,
     written_by
 from RattleThreads.Kernel use
-    Service, Size, answer_at, claims_stack, ends_process, found_in, memory_size, reads_size,
+    Service, Size, answer_at, claims_stack, ends_process, found_in, memory_size, pauses, reads_size,
     sets_up, stack_limit, starts_thread
 from RattleThreads.Machine use
     Host, IsAnswer, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep,
     absent, acts, advancing, answered, begins, by_kernel, by_user, code_bytes, copies, copying,
-    ends, entered, enters, executing, flushes, flushes_early, grants_stack, has_copied, has_set_up,
-    has_told, in_kernel, leaves, long_at, other_step, ready, refuses_stack, resumes, retires,
-    set_up, stack_above, tells_size, with_action, with_bytes, with_task, working
+    ends, entered, enters, executing, flushes, flushes_early, grants_stack, has_copied, has_paused,
+    has_set_up, has_told, in_kernel, leaves, long_at, other_step, ready, refuses_stack, resumes,
+    retires, set_up, stack_above, tells_size, with_action, with_bytes, with_task, working
 from RattleThreads.Proofs.Solo.Buffer use
     buffered_after, covers, covers_leak, is_not_empty, not_main, others_after, seen_after,
     through_leak, through_new
@@ -33,7 +33,7 @@ from RattleThreads.Proofs.Solo.Systems use by_option
 from RattleThreads.Runs use is_advance_of, is_buffered
 from RattleThreads.Start use
     AreFree, AreWithin, HasAnswer, Prepares, WithStack, WritesOnly, asks_for_size, asks_for_stack,
-    gives_up, has_prepared, no_pages, prepares_more, prepares_within, rights_with
+    asks_of_itself, gives_up, has_prepared, no_pages, prepares_more, prepares_within, rights_with
 from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -88,6 +88,7 @@ pub data Move (processor : Processor) : Type 0 where
   entering resuming : Move processor
   stepping stepping_within : Rights → Cpu processor.Registers → Move processor
   telling : Size → (place : ℕ) → Cpu processor.Registers → Move processor
+  pausing : processor.Registers → Move processor
   claiming : (probe : ℕ) → processor.Registers → Move processor
 
 mod _ {processor : Processor} (host : Host processor) where
@@ -103,6 +104,8 @@ mod _ {processor : Processor} (host : Host processor) where
       (after : Cpu processor.Registers) × host.kernel.Resumes before.registers (pos 0)
         after.registers
       × HasAnswer host size place before.bytes after.bytes
+  Outcome (pausing before) =
+      (result : ℤ) × (after : processor.Registers) × host.kernel.Resumes before result after
   Outcome (claiming probe before) =
       (after : processor.Registers) × (host.kernel.Resumes before (negsuc 13) after
         ⊎ ((bytes : ℕ → ℕ) × AreFree host (stack_above host probe) bytes
@@ -160,6 +163,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
       above (stepping_within rights cpu) λ way. bound_of (next way.0 way.1 way.2)
   bound_of {cpu} (asks_for_size size place _ _ next) =
       above entering λ _. above (telling size place cpu) λ way. bound_of (next way.0 way.1 way.2)
+  bound_of {cpu} (asks_of_itself _ next) =
+      above entering λ _. above (pausing cpu.registers) λ way. bound_of (next way.0 way.1 way.2)
   bound_of {cpu} (asks_for_stack probe _ _ if_refused if_granted) = above entering λ _.
       above (claiming probe cpu.registers) λ way. elim way.1 [
         | inl refused ↦ bound_of (if_refused way.0 refused)
@@ -218,6 +223,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
     IsServed given _ _ view (reads_size size place) (copying wanted result) =
         IsAnswer host size place wanted × (pos 0 ≡ result) × GoesOnIfTold given view size place
     IsServed given _ _ view (reads_size _ _) (answered result) = GoesOn given view result
+    IsServed given _ _ view pauses entered = (result : ℤ) → GoesOn given view result
+    IsServed given _ _ view pauses (answered result) = GoesOn given view result
     IsServed given _ _ view (claims_stack probe) entered =
         (given ≡ none)
         × (is_inside (range probe 8) host.stack_room ≡ true)
@@ -256,6 +263,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
   after_flush _ (in_kernel _ (sets_up _) (answered _)) has_stores it =
       λ after went. learns (λ both. absurd (has_stores both.0)) (it after went)
   after_flush _ (in_kernel _ (reads_size _ _) entered) _ it = it
+  after_flush _ (in_kernel _ pauses entered) _ it = it
   after_flush _ (in_kernel _ (claims_stack _) entered) _ it = it
   after_flush _ (in_kernel _ (ends_process _) entered) _ it = it
   after_flush _ _ _ it = it
@@ -330,6 +338,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
       absurd (none-ne-some _ (sym no_service ∙ is_service))
   may_run_in (asks_for_size _ _ _ is_service _) no_service =
       absurd (none-ne-some _ (sym no_service ∙ is_service))
+  may_run_in (asks_of_itself is_service _) no_service =
+      absurd (none-ne-some _ (sym no_service ∙ is_service))
   may_run_in (asks_for_stack _ is_service _ _ _) no_service =
       absurd (none-ne-some _ (sym no_service ∙ is_service))
   may_run_in (gives_up is_service) no_service =
@@ -371,6 +381,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
       λ told has_answer after went.
         let cpu : Cpu processor.Registers = record { registers = after; bytes = told } in
         (next cpu went has_answer, ((cpu, went, has_answer), inl refl))))
+  on_entering (asks_of_itself own next) _ _ _ _ _ = (_, (tt, inl refl), pauses, own,
+      λ result after went. (next result after went, ((result, after, went), inl refl)))
   on_entering (asks_for_stack probe own fits if_refused if_granted) _ _ _ _ _ = (_, (tt, inl refl),
       claims_stack probe, own, (refl, fits,
       λ after went. (if_refused after went, ((after, inl went), inl refl)),
@@ -499,6 +511,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
     on_retiring (has_prepared _ _ is_service _) _ _ _ _ no_service _ _ _ _ _ _ =
         absurd (none-ne-some _ (sym no_service ∙ is_service))
     on_retiring (asks_for_size _ _ _ is_service _) _ _ _ _ no_service _ _ _ _ _ _ =
+        absurd (none-ne-some _ (sym no_service ∙ is_service))
+    on_retiring (asks_of_itself is_service _) _ _ _ _ no_service _ _ _ _ _ _ =
         absurd (none-ne-some _ (sym no_service ∙ is_service))
     on_retiring (asks_for_stack _ is_service _ _ _) _ _ _ _ no_service _ _ _ _ _ _ =
         absurd (none-ne-some _ (sym no_service ∙ is_service))
@@ -643,6 +657,9 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
                 keeps_rest = λ address outside.
                     has_answer.keeps_rest address outside ∙ grind_qf only (outside, within address);
               }))))
+    on_kernel_step {registers} (has_paused result) it = is_as_far refl (
+        booting_as (in_kernel registers pauses (answered result)) now.stable now.is_set_up bound
+          (it result))
     on_kernel_step {registers} (grants_stack {probe} bytes free) it = is_as_far refl (
         booting_granted (stack_above host probe) bytes _
           (in_kernel registers (claims_stack probe) (answered (negsuc 21))) it.0 free
@@ -661,6 +678,7 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
             booting.view result
     goes_on _ (sets_up _) _ it = it
     goes_on _ (reads_size _ _) _ it = λ after went. inr (it after went)
+    goes_on _ pauses _ it = λ after went. inr (it after went)
     goes_on _ (claims_stack _) _ it = λ after went. inr (it after went)
     goes_on _ _ _ never = absurd never
 

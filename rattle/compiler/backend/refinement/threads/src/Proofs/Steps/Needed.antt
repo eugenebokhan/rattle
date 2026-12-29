@@ -87,7 +87,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           by_equality (ghost.used new_threads) 0
             (λ none_yet. past.has_spawned (omega only (has_tried, has_one, none_yet)))
             λ some_did. past.has_tried (omega only some_did))
-    serves_a_need (for_pause is_child _) = to_pause (was_spawned is_child is_in.thread)
+    serves_a_need (for_pause _ _) = to_pause
     serves_a_need (for_end _ is_child _ _ _ _ _) =
         to_unmap_region (was_spawned is_child is_in.thread)
     serves_a_need _ = to_end

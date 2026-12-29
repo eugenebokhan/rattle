@@ -47,7 +47,7 @@ pub data IsNeeded (source : Source) : Service → Type 0 where
   to_yield : (pointer : Pointer) (expected : ℕ)
       → MayReach source (on_world (wait pointer expected true))
       → IsNeeded source yields
-  to_pause : MaySpawn source → IsNeeded source pauses
+  to_pause : IsNeeded source pauses
   to_wake : {address : ℕ} {asked : Option ℕ} (count : Option ℕ)
       → MayReach source (on_world (wake address count))
       → IsNeeded source (wakes address asked)

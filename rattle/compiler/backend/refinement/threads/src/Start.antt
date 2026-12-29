@@ -11,7 +11,7 @@ from RattleFunction.Cache use Cache, Updates
 from RattleFunction.Processor use Cpu, Image, Processor, Rights, plain
 from RattleInstances.Behavior use Source, as_loaded
 from RattleInstances.Program use initial_memory
-from RattleIntegers.Integer use negsuc, pos
+from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range, is_inside, range
 from RattleLanguage.Options use is_some
 from RattleMachine.Statics use Placement
@@ -19,7 +19,8 @@ from RattleMemory.Memory use Memory
 from RattleMemory.Result use done
 from RattleThreads.Buffers use Holds, IsPlain, lets_read, lets_write
 from RattleThreads.Build use Build, Region, source_in
-from RattleThreads.Kernel use Size, answer_at, claims_stack, ends_process, reads_size, sets_up
+from RattleThreads.Kernel use
+    Size, answer_at, claims_stack, ends_process, pauses, reads_size, sets_up
 from RattleThreads.Loaded use IsLoaded
 from RattleThreads.Machine use
     Host, IsAnswer, Process, absent, code_bytes, ready, stack_above, with_bytes
@@ -121,9 +122,9 @@ mod _ {processor : Processor} (host : Host processor) where
       (Range → Cpu processor.Registers → Type 0) → Option Range → Cpu processor.Registers → Type 0
   WithStack Then given cpu = (is_some given ≡ true) × Then (get_or given no_pages) cpu
 
-  -- It may write any of the executable's data, ask for sizes, or give up, which shows as an
-  -- overflow. It has to claim a stack, and ends by asking the kernel to set up, which empties its
-  -- store buffer. `given` is the stack, once it has one.
+  -- It may write any of the executable's data, ask for sizes or for what concerns only itself, or
+  -- give up, which shows as an overflow. It has to claim a stack, and ends by asking the kernel to
+  -- set up, which empties its store buffer. `given` is the stack, once it has one.
   pub data Prepares (Then : Range → Cpu processor.Registers → Type 0)
       : (given : Option Range) → Cpu processor.Registers → Type 0 where
     prepares_more : {given : Option Range} {cpu : Cpu processor.Registers}
@@ -150,6 +151,12 @@ mod _ {processor : Processor} (host : Host processor) where
             → host.kernel.Resumes cpu.registers (pos 0) after.registers
             → HasAnswer size place cpu.bytes after.bytes
             → Prepares Then given after)
+        → Prepares Then given cpu
+    asks_of_itself : {given : Option Range} {cpu : Cpu processor.Registers}
+        → host.kernel.service_at cpu.registers ≡ some pauses
+        → ((result : ℤ) (after : processor.Registers)
+            → host.kernel.Resumes cpu.registers result after
+            → Prepares Then given (record cpu { registers = after }))
         → Prepares Then given cpu
     asks_for_stack : {cpu : Cpu processor.Registers} (probe : ℕ)
         → host.kernel.service_at cpu.registers ≡ some (claims_stack probe)
