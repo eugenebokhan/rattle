@@ -20,7 +20,7 @@ from RattleLanguage.Syntax use
     Arms, BinaryOp, Body, Function, FunctionId, GenericArg, IntTy, Local, Operand, Place, Rvalue,
     Statement, Static, StaticId, Ty, UnaryOp, abs, add, address_of, align_from, align_of, arm,
     assign, black_box, block, bool, cast, const_value, constant, construct, copy, deref, div,
-    element_of, eq, exit, extract, field_of, function, i16, i32, i64, i8, int, intrinsic, isize, le,
+    element_of, eq, exit, extract, field_of, function, i16, i64, i8, int, intrinsic, isize, le,
     local_types, lt, mul, ne, offset, operand, otherwise, rem, return, rotate_left, rotate_right,
     select, shl, shr, size_from, size_of, skip, static_pointer, strict, sub, switch, system_call,
     truncating_cast, u16, u32, u64, u8, unary, unit, unreachable, usize, variant_of, wrapping, ◌⨾◌
@@ -1079,10 +1079,9 @@ assign_syscall state id name args = do
                 (buf_off, avail) ← buf_meta
                 let bytes = take len_k avail
                 _ ← only_if (eqb (length bytes) len_k) tt
-                let fd_raw = cond (eqb fd_reg 31) 0 (Word.raw_signed i32 fd_k)
                 let extra =
                     " "
-                    +++ num_str fd_raw
+                    +++ num_str fd_k
                     +++ " "
                     +++ num_str buf_off
                     +++ " "
@@ -1120,8 +1119,7 @@ assign_syscall state id name args = do
                 | none ↦ some (base_upd s2)
                 | some h ↦ do
                   fd_k ← Word.known_reg h fd_reg
-                  let fd_raw = cond (eqb fd_reg 31) 0 (Word.raw_signed i32 fd_k)
-                  let extra = " " +++ num_str fd_raw
+                  let extra = " " +++ num_str fd_k
                   let next_h = Word.recv_close h dest idx_name
                   let reply_bind =
                       "back_" +++ idx_name +++ " " +++ idx_name +++ " bound_" +++ idx_name +++ " h_"
