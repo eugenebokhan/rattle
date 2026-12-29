@@ -4,10 +4,8 @@
 -- What `main`'s limit says beyond a snapshot: why a process ends, and which calls a filter may ban.
 
 from Prim.Native.Nat use ℕ
-from Rattle.linux.specs.Claim use source_of
 from Rattle.linux.specs.Executable use IsAlwaysNeeded, IsCallFor, NeedsCall
-from Rattle.linux.specs.Lemmas.Claim use is_safe, when_launched
-from Rattle.linux.specs.Lemmas.Traces use either_way, logs_request, names_request
+from Rattle.linux.specs.Lemmas.Claim use when_launched
 from Rattle.linux.specs.Settings use config_at, inputs_of, launched
 from RattleBehavior.Behavior use
     Behavior, Explanation, HangingCalls, IsSafe, MayReach, Shows, Source, StartsIn, Status,
@@ -30,6 +28,9 @@ from RattleMachine.Machine use
 from RattleMachine.Proofs.Progress use progress
 from RattleMachine.Thread use Thread, at_node, chooses
 from RattleMachine.World use Sleeper, World
+from RattleThreads.Claim use source_of
+from RattleThreads.Proofs.Claim use is_safe
+from RattleThreads.Proofs.Traces use either_way, logs_request, names_request
 from RattleTrees.Node use op
 from X86User.Abi.Elf use File
 from X86User.Abi.Sysno use Sysno

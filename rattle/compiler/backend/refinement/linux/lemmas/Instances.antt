@@ -61,13 +61,12 @@ shows_first :
     (source : Given.Source) {may_hang : HangingCalls} (behavior : Behavior) (seen : Snapshot)
     → behavior 0 ≡ seen
     → Given.Allows source may_hang behavior
-    → Trusted.MayShow source seen
+    → Given.MayShow source seen
 shows_first source _ _ same allowed = ∥∥₁_map allowed λ it. (it.run, it.clock 0, it.starts,
     subst (Given.Explains source it.run (it.clock 0)) same (it.explains 0))
 
 mod _ {new : Source} {old : Given.Source} where
-  shows_no_more :
-      StandsFor new old → (seen : Snapshot) → MayShow new seen → Trusted.MayShow old seen
+  shows_no_more : StandsFor new old → (seen : Snapshot) → MayShow new seen → Given.MayShow old seen
   shows_no_more stands seen shown = ∥∥₁_elim shown ∥∥₁_prop λ (run, time, starts, explains).
       let (behavior, why, same) =
         goes_on {source = new} stands.is_safe (λ _ _. true) run time seen starts explains in
@@ -146,7 +145,7 @@ with_no_instances source file =
 -- ## A pass from MIR to MIR
 
 with_no_instances_shows : (source : Given.Source) (seen : Snapshot)
-    → Trusted.MayShow source seen
+    → Given.MayShow source seen
     → MayShow (plain_source source) seen
 with_no_instances_shows source seen shown = ∥∥₁_map shown λ (run, time, starts, explains).
     (FromMir.run {program = source.program} run, time, starts,
@@ -203,7 +202,7 @@ GoesOnFrom source may_hang seen =
 
 pub on_a_fair_run : (source : Given.Source)
     → Given.IsSafe source
-    → (may_hang : HangingCalls) (seen : Snapshot) → Trusted.MayShow source seen
+    → (may_hang : HangingCalls) (seen : Snapshot) → Given.MayShow source seen
     → GoesOnFrom source may_hang seen
 on_a_fair_run source safe may_hang seen shown =
     ∥∥₁_elim (with_no_instances_shows source seen shown) ∥∥₁_prop λ (run, time, starts, explains).

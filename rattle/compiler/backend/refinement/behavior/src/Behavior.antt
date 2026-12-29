@@ -148,6 +148,11 @@ mod _ (source : Source) where
               (trace_of (run.state time))
             ≤ seen.ledger.refused_maps (at_most most) + seen.ledger.refused_threads)
 
+  -- Some run of MIR looks like this at some time.
+  abbrev pub MayShow : Snapshot → Type 0
+  MayShow seen = ∥ (
+      (run : Run source.program) × (time : ℕ) × StartsIn (run.state 0) × Explains run time seen) ∥₁
+
   -- A fair run of MIR that looks the same. It may go faster or slower, but it can't stand still.
   pub record Explanation (may_hang : HangingCalls) (behavior : Behavior) : Type 0 where
     pub run : Run source.program

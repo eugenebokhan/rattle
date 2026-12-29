@@ -1,7 +1,6 @@
 -- The world may kill the process, and that excuses no death of its own making.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.linux.specs.Claim use KeepsClaim
 from Rattle.linux.specs.Executable use
     IsExecutableOf, Process, may_act, outside, snapshot, was_killed
 from Rattle.linux_tests.specs.Lemmas.Arrivals use from_outside, is_a_step, once_sent
@@ -14,6 +13,8 @@ from RattleBehavior.Behavior use Status, crashed, exited, panicked, running
 from RattleBehaviorTests.OneCall use HarmlessCall, never_hangs
 from RattleGuarantees.Guarantee use Claim
 from RattleLanguage.Options use any
+from RattleLinux.SystemCalls use linux_calls
+from RattleThreads.Claim use KeepsClaim
 from X86.Base.Bits use ofNat
 use X86.Base.Lts
 from X86.Isa use x86Isa
@@ -117,7 +118,7 @@ a_kill_is_admitted : (claim : Claim {0, 0})
         (in_world first)
         last
       × (ending_of last ≡ as_killed)
-      × KeepsClaim (never_ends claim) (snapshot last)
+      × KeepsClaim linux_calls (never_ends claim) (snapshot last)
 a_kill_is_admitted _ =
     let (first, _, (alive, ends, _)) = when_loaded (loaded reads) DiesInCall dies_in_call in
     let sent =

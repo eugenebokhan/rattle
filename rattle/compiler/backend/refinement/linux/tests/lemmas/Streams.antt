@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Prim.Native.String use String
-from Rattle.linux.specs.Claim use MeetsClaim, source_of
+from Rattle.linux.specs.Claim use MeetsClaim
 from Rattle.linux.specs.Executable use IsHost, MayReply, is_at_most_sigpipe, outside
 from Rattle.linux.specs.Lemmas.AnyWorld use
     DoesItsPart, EventuallyPromises, IsPassive, grants_freely, in_any_world, seen
@@ -26,6 +26,7 @@ from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use FunctionId, i64
 from RattleLanguage.Value use from_bits
 from RattleLinux.Proofs use call_table
+from RattleThreads.Claim use source_of
 from X86.Base.Bits use ofNat, toNat
 use X86.Base.Lts
 from X86.Init use eqNat, ◌==◌

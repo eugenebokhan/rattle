@@ -17,6 +17,7 @@ These definitions are trusted, with [MIR's semantics](../../../logic/semantics/R
 | Library | Read | Then skim |
 |---|---|---|
 | `behavior` | `Behavior`, `Budget`, `Locals` | |
+| `threads` | `Claim` | |
 | `linux` | `Executable`, `NewMemory`, `Rights`, `Settings`, `Claim` | `Observe`, `Subset`, `Vdso` |
 | `x86` | | `Subset`, the instructions that an executable may run, and what AVX-512 needs of the host |
 | `../../../logic/linux/inputs` | `Inputs` | |
@@ -122,7 +123,7 @@ The model's kernel keeps the numbers of open descriptors, which MIR doesn't. So 
 
 ## The proof
 
-None of this is trusted, except `x86`'s `Subset`. `linux/lemmas/InFlight.antt`, `linux/lemmas/AnyWorld.antt` and `Limit.antt` draw consequences from the theorem, so read their statements and definitions if you rely on those.
+None of this is trusted, except `x86`'s `Subset` and `threads`'s `Claim`. `linux/lemmas/InFlight.antt`, `linux/lemmas/AnyWorld.antt` and `Limit.antt` draw consequences from the theorem, so read their statements and definitions if you rely on those.
 
 | Library | Read | What it has |
 |---|---|---|

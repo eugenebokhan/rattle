@@ -1,0 +1,39 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What it means for a process to keep `main`'s contract. `calls` is the target's system calls.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleBehavior.Behavior use Snapshot, Source, crashed, exited, panicked
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDenotation.Operations use Builtin, abort
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, main_call
+from RattleGuarantees.Limit use RequestsOnly
+from RattleLanguage.Syntax use FunctionId, user_abort
+from std.Bool use Bool, true
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub source_of : RuntimeConfig → Program → (main : FunctionId) → Source
+source_of config program main = record { program = program; main = main_call main; config = config }
+
+mod _ (calls : String → Option SystemCall) where
+  -- What shows of `KeepsWithin`. An exit looks like a return, and the heap's abort like any
+  -- overflow.
+  abbrev pub ShowsOnly : (limit : Option (Builtin → Type 0)) → Snapshot → Type 0
+  ShowsOnly none _ = Unit {0}
+  ShowsOnly (some Allowed) seen =
+      (may : Builtin → Bool)
+      → ((operation : Builtin) → Allowed operation → may operation ≡ true)
+      → ∥ RequestsOnly calls (λ operation. may operation ≡ true) seen.trace ∥₁
+        × (seen.status ≡ panicked → may (abort user_abort) ≡ true)
+
+  pub record KeepsClaim {κ μ} (claim : Claim {κ, μ}) (seen : Snapshot) : Type (κ ⊔ μ) where
+    pub has_not_crashed : ¬ (seen.status ≡ crashed)
+    pub may_panic : seen.status ≡ panicked → claim.may_panic ≡ true
+    pub always : ∥ claim.always seen.trace ∥₁
+    pub ensures : (code : ℕ) → seen.status ≡ exited code → ∥ claim.ensures code seen.trace ∥₁
+    pub limit : ShowsOnly claim.limit seen

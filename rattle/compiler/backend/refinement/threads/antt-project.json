@@ -4,6 +4,7 @@
     "RattleBehavior": "../behavior",
     "RattleDenotation": "../../../../logic/semantics/denotation",
     "RattleFunction": "../function",
+    "RattleGuarantees": "../../../../logic/guarantees",
     "RattleIeee": "../../../../logic/semantics/ieee",
     "RattleInstances": "../instances",
     "RattleIntegers": "../../../../logic/semantics/integers",

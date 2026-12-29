@@ -12,6 +12,7 @@ pub mod Needs
 pub mod Runs
 pub mod Build
 pub mod Loaded
+pub mod Claim
 pub mod Stubs
 pub mod Start
 pub mod Theorem

@@ -1,6 +1,6 @@
 -- What `MeetsClaim` rules out.
 
-from Rattle.linux.specs.Claim use KeepsClaim, MeetsClaim
+from Rattle.linux.specs.Claim use MeetsClaim
 from Rattle.linux.specs.Executable use snapshot
 from Rattle.linux.specs.Lemmas.Placement use usually_runs_well
 from Rattle.linux.specs.Settings use launched
@@ -16,6 +16,7 @@ from RattleDenotation.Program use Program
 from RattleGuarantees.Guarantee use Claim
 from RattleLinux.SystemCalls use linux_calls
 from RattleLinuxInputs.Inputs use Inputs
+from RattleThreads.Claim use KeepsClaim
 from X86User.Abi.Elf use File, File-ofList
 from X86User.Proofs.Unfold use all as x86_user-specs-Proofs-Unfold-all
 from native.List use length
@@ -45,7 +46,7 @@ at_the_end : (claim : Claim {0, 0}) (file : File) (status : Status)
     → WhenLoaded (loaded file) (SoonEndsAs status)
     → (meets : Meets claim file)
     → (seen : Snapshot) × EndsAs status seen
-      × KeepsClaim claim seen
+      × KeepsClaim linux_calls claim seen
       × ∥ IsExplained
           (launched launch meets.locals_size (page_source linux_calls false false))
           seen ∥₁

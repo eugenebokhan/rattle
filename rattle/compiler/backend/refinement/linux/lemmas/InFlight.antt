@@ -6,8 +6,6 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Prim.Native.String use String
-from Rattle.linux.specs.Lemmas.Traces use
-    after_performing, either_way, is_request, logs_request, names_request
 from RattleBehavior.Proofs.Behavior use last_step
 from RattleDenotation.Operations use Invocation, await_reply, on_world
 from RattleDenotation.Platform use
@@ -29,6 +27,8 @@ from RattleMachine.World use Sleeper, World, send_buffers, start_call
 from RattleMemory.Memory use Memory
 from RattleMemory.Proofs.Memory use IfDone
 from RattleMemory.Result use Result, done
+from RattleThreads.Proofs.Traces use
+    after_performing, either_way, is_request, logs_request, names_request
 from RattleTrees.Node use op
 from native.List use get_elem?, set
 from std.Bool use cond, false, true

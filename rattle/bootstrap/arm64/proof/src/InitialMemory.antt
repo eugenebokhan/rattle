@@ -13,7 +13,7 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each, each_weaken, ea
 from RattleBehavior.Behavior use IsSafe, Shows, Source, Status, as_loaded, is_deadlocked
 from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Arrays use has_array_layout, own_come_first, pointer_count
-from RattleDarwinProcess.Executable use darwin_launched, darwin_source_of
+from RattleDarwinProcess.Executable use darwin_launched
 from RattleDarwinProcess.Launch use DarwinLaunch, first_ram, inputs_of_launch
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDenotation.Context use Context, type_layout
@@ -51,6 +51,7 @@ from RattleMiniArm64Proof.LocalRoom use locals_need
 from RattleMiniArm64Proof.Statics use
     Emitted, contents, disjoint, in_image, in_program, own, place, statics
 from RattleMiniArm64Proof.TargetBridge use as_x86, layout_of_as_x86
+from RattleThreads.Claim use source_of
 from native.Bool use eqb, ltb
 from native.List use length, length-append, length-map
 from std.Bool use Bool, false, not, true, ◌||◌
@@ -91,7 +92,7 @@ mod _ (link : Loaded) where
   abbrev pub launched : RuntimeConfig → Source
   launched defaults =
       darwin_launched l (locals_need (checked link)).0
-        (darwin_source_of defaults (host link).setting.program link.source.main)
+        (source_of defaults (host link).setting.program link.source.main)
 
   abbrev pub program : Program
   program = record (host link).setting.program {

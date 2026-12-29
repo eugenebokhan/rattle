@@ -2,7 +2,7 @@
 
 from Prim.Native.Nat use ℕ
 from Prim.Native.String use String
-from Rattle.linux.specs.Claim use KeepsClaim, MeetsClaim, ShowsOnly
+from Rattle.linux.specs.Claim use MeetsClaim
 from Rattle.linux.specs.Executable use IsCallFor, NeedsCall, snapshot
 from Rattle.linux.specs.Lemmas.Limit use IsLimited, MayDo, needs_only
 from Rattle.linux.specs.Lemmas.Placement use usually_runs_well
@@ -26,6 +26,7 @@ from RattleLanguage.Syntax use FunctionId, u32, u64
 from RattleLanguage.Value use Pointer, int, ptr
 from RattleLinux.Proofs use call_table
 from RattleLinux.SystemCalls use linux_calls
+from RattleThreads.Claim use KeepsClaim, ShowsOnly
 from X86.Init use ◌∈◌
 from X86User.Abi.Elf use File
 from X86User.Abi.Sysno use Sysno
@@ -83,7 +84,7 @@ mod _ (config : RuntimeConfig) (program : Program) (main : FunctionId) (claim : 
   what_shows : (file : File) (Holds : Snapshot → Type 0)
       → WhenLoaded (loaded file) (λ first. Holds (soon first))
       → OnlyWrites file
-      → (seen : Snapshot) × Holds seen × ShowsOnly (some (IsCall "write")) seen
+      → (seen : Snapshot) × Holds seen × ShowsOnly linux_calls (some (IsCall "write")) seen
   what_shows file Holds ran meets =
       let (first, found, holds) = when_loaded (loaded file) (λ first. Holds (soon first)) ran in
       let runs = usually_runs_well (
@@ -109,7 +110,7 @@ no_limit_adds_nothing : (claim : Claim {0, 0}) (seen : Snapshot)
     → (seen.status ≡ panicked → claim.may_panic ≡ true)
     → ∥ claim.always seen.trace ∥₁
     → ((code : ℕ) → seen.status ≡ exited code → ∥ claim.ensures code seen.trace ∥₁)
-    → KeepsClaim (record claim { limit = none }) seen
+    → KeepsClaim linux_calls (record claim { limit = none }) seen
 no_limit_adds_nothing _ _ runs panics always ensures = record {
   has_not_crashed = runs;
   may_panic = panics;
@@ -120,7 +121,7 @@ no_limit_adds_nothing _ _ runs panics always ensures = record {
 
 -- Any program may run out of stack.
 a_read_and_an_overflow : (buffer : Pointer) (ledger : Ledger)
-    → ShowsOnly
+    → ShowsOnly linux_calls
         (some (IsCall "read"))
         (record { status = overflowed; trace = one_request; ledger = ledger })
 unfolding call_table

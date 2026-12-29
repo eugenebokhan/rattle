@@ -11,7 +11,6 @@ A model of an arm64 Mach-O process on macOS, iOS and the iOS Simulator, and the 
 | `Process` | Threads, steps and fair runs, over `RattleArm64` |
 | `Executable`, `Claim`, `Library` | `IsCompiledFrom`, `MeetsClaim` and `IsCompiledLibraryFrom` |
 | `Launchable` | A launch for every executable that ends below the shared libraries |
-| `Traces` | How a run's trace grows |
 | `Descriptors` | Every run keeps to the table of descriptors |
 | `Services` | Which service of the shared machine's kernel each libSystem call asks for |
 | `Follows` | The proof. `Links` says what a linker has to show, and `Runs` has the result |
@@ -52,7 +51,7 @@ Each applies the theorem to the signed file. It also runs the file's bytes in th
 
 [`runs_as`](src/Follows/Runs.antt) holds for every launch, every run and every thread. If the linker shows what `Links` asks for, then each thread that isn't asleep has a step, no thread races with a plain load, no page is both writable and executable, whatever the process shows is what its MIR may show, and every fair run is a fair run of the MIR. It goes through the machine of `RattleThreads`, which x86-64 also uses.
 
-[`executable_meets_claim`](src/Claim.antt) carries a verified program's contract over to its file. The [tests](tests/src/Zero.antt) apply it to `fn main() -> u8 { 0 }`, and show that the program can't compile to a file that starts with a store to null, a load from null, a store to code or an invalid instruction.
+[`executable_meets_claim`](src/Claim.antt) carries a verified program's contract over to its file, by [the proof that x86-64 uses](../threads/src/Proofs/Claim.antt). The [tests](tests/src/Zero.antt) apply it to `fn main() -> u8 { 0 }`, and show that the program can't compile to a file that starts with a store to null, a load from null, a store to code or an invalid instruction.
 
 ## Open obligations
 

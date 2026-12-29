@@ -20,4 +20,6 @@ pub mod Endless
 pub mod SharingLaws
 pub mod Bytes
 pub mod OwnSteps
+pub mod Traces
+pub mod Claim
 pub mod Theorem

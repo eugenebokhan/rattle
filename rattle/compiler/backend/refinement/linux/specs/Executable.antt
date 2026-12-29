@@ -13,8 +13,7 @@ from Rattle.linux.specs.Settings use launched
 from Rattle.linux.specs.Subset use KeepsToSubset
 from Rattle.linux.specs.Vdso use ListsClock
 from Rattle.x86_processor.specs.Subset use HasAvx512
-from RattleBehavior.Behavior use
-    Allows, Explains, HangingCalls, IsSafe, MayReach, Snapshot, Source, StartsIn
+from RattleBehavior.Behavior use Allows, HangingCalls, IsSafe, MayReach, MayShow, Snapshot, Source
 from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Locals use LocalsNeed
 from RattleDenotation.Operands use Kind
@@ -300,12 +299,6 @@ snapshot process = observe (was_killed process) process.machine process.trace
 -- A process that exits or traps after a fatal signal is sent wasn't killed.
 abbrev pub IsNeverKilled : (state : ℕ → Process) → Type 0
 IsNeverKilled state = (time : ℕ) → was_killed (state time) ≡ false
-
--- Some run of MIR looks like this at some time.
-abbrev pub MayShow : Source → Snapshot → Type 0
-MayShow source seen = ∥ (
-    (run : Mir.Run source.program) × (time : ℕ) × StartsIn source (run.state 0)
-    × Explains source run time seen) ∥₁
 
 abbrev pub is_open : State → (descriptor : ℕ) → Bool
 is_open kernel descriptor = elim kernel.fds [

@@ -5,7 +5,7 @@
 -- and that signing the file keeps it one.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌
-from RattleBehavior.Behavior use Allows, Explains, HangingCalls, IsSafe, Snapshot, Source, StartsIn
+from RattleBehavior.Behavior use Allows, HangingCalls, IsSafe, MayShow, Source
 from RattleBehavior.Budget use RuntimeConfig, bytes_for
 from RattleBehavior.Locals use LocalsNeed
 from RattleDarwin.SystemCalls use darwin_calls
@@ -19,14 +19,12 @@ from RattleDarwinProcess.MachO use
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinProcess, DarwinRun, DarwinSteps, Defined, HasWxFreePerms, IsDarwinStart,
     IsNeverKilled, IsUnraced, init_process, snapshot
-from RattleDenotation.Operations use call
 from RattleDenotation.Program use Program
-from RattleGuarantees.Guarantee use main_call
 from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
 from RattleLanguage.Target use apple_arm64
-from RattleLanguage.Types use scalar
 from RattleLinuxDescriptors.Table use IsRunFrom
 use RattleMachine.Fairness as Mir
+from RattleThreads.Claim use source_of
 from native.Bool use leb, ltb
 from native.List use get_or-take, take
 from std.Bool use true
@@ -35,11 +33,6 @@ from std.Option use some
 from std.Path use ap, fun_ext, refl, sym, ◌∙◌, ◌≡◌
 
 -- ## Observable MIR match and process soundness
-
-abbrev pub MayShow : Source → Snapshot → Type 0
-MayShow source seen = ∥ (
-    (run : Mir.Run source.program) × (time : ℕ) × StartsIn source (run.state 0)
-    × Explains source run time seen) ∥₁
 
 pub record RunsAs (source : Source) (may_hang : HangingCalls) (launch : DarwinLaunch)
     (start : DarwinProcess) : Type 0 where
@@ -73,13 +66,6 @@ darwin_launched launch locals_size source = record source {
   config = darwin_config_at launch locals_size source.config;
 }
 
-abbrev pub darwin_source_of : RuntimeConfig → Program → FunctionId → Source
-darwin_source_of config program main = record {
-  program = program;
-  main = main_call main;
-  config = config;
-}
-
 -- ## Top-level executable and compiler theorem statements
 
 pub record IsExecutableOf (source : Source) (dest : Destination) (file : MachOFile) : Type 0 where
@@ -102,14 +88,7 @@ pub record IsCompiledFrom (defaults : RuntimeConfig) (program : Program) (main :
       × (f.generics.parameter_count ≡ 0)
       × (f.parameters ≡ [])
       × (f.result ≡ Ty.int u8)
-  pub is_executable :
-      IsExecutableOf
-        (record {
-          program = program;
-          main = call (record { id = main; generic_args = [] }) [] (scalar (Ty.int u8));
-          config = defaults;
-        })
-        dest file
+  pub is_executable : IsExecutableOf (source_of defaults program main) dest file
 
 -- ## Signing
 
