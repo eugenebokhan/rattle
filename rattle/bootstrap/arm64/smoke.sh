@@ -78,7 +78,7 @@ from RattleMiniArm64Tests.Runs use
 from RattleMiniArm64Tests.Smoke use smoke_image
 from native.List use replicate
 from std.Bool use false, true
-from std.List use List, [], ◌∷◌
+from std.List use [], ◌∷◌
 from std.Option use get
 from std.Path use refl, ◌≡◌
 

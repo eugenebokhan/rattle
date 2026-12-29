@@ -1,0 +1,40 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Which answers to Darwin's own calls the table of descriptors allows.
+
+from Prim.Native.Nat use ℕ
+from Prim.Native.String use String
+from RattleDenotation.Platform use Event, Exchange, replied, requested
+from RattleIntegers.Integer use pos
+from RattleLinuxDescriptors.Proofs.Checking use by_checking, by_refuting
+from RattleLinuxDescriptors.Table use Descriptors, IsRunFrom
+from native.Bool use ltb
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+abbrev standard : Descriptors
+standard n = ltb n 3
+
+-- One thread asks, and has this answer.
+abbrev answered : String → (arguments : List ℕ) (result : ℕ) → List Event
+answered name arguments result =
+    let call : Exchange = record {
+      request = record { name = name; arguments = arguments; sent = [] };
+      received = [];
+      result = pos result;
+    } in
+    [ requested 0 call.request, replied 0 call ]
+
+pub kqueue_gives_a_new_one : IsRunFrom standard (answered "kqueue" [] 3)
+kqueue_gives_a_new_one = by_checking standard _ refl
+
+pub kqueue_gives_no_open_one : ¬ (IsRunFrom standard (answered "kqueue" [] 1))
+kqueue_gives_no_open_one = by_refuting 1 standard _ refl
+
+-- `F_DUPFD` gives a descriptor, and `F_GETFL` gives flags.
+pub duplicates_to_a_new_one : ¬ (IsRunFrom standard (answered "fcntl" [ 0, 0, 0 ] 2))
+duplicates_to_a_new_one = by_refuting 2 standard _ refl
+
+pub flags_are_no_descriptor : IsRunFrom standard (answered "fcntl" [ 0, 3, 0 ] 2)
+flags_are_no_descriptor = by_checking standard _ refl

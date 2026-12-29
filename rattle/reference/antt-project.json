@@ -6,6 +6,7 @@
     "Rattle.limits.specs": "mounts/limits",
     "Rattle.syntax.specs": "mounts/syntax",
     "RattleDenotation": "../logic/semantics/denotation",
+    "RattleGenerated": "../logic/generated",
     "RattleIeee": "../logic/semantics/ieee",
     "RattleIntegers": "../logic/semantics/integers",
     "RattleLanguage": "../logic/semantics/language",

@@ -5,12 +5,13 @@
 
 from Prim.Native.Nat use ℕ
 from Rattle.linux.specs.Observe use as_report, pieces, received_for, received_in, takes_list
+from RattleDenotation.Lists use sizes_in
 from RattleDenotation.Platform use Event, SystemCall, SystemRequest
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range
 from RattleLinux.Proofs use message_row
 from RattleLinux.SystemCalls use has_report_form, kinds_named, report
-from RattleLinux.Vectored use at_cursor, sizes_in, vectored
+from RattleLinux.Vectored use at_cursor, vectored
 from native.List use length
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌

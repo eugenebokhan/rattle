@@ -185,7 +185,7 @@ mod _ (launch : DarwinLaunch) (now : DarwinProcess) where
   returns_from_call r (wakes_nobody _ _ _ call _ _ _ _) = is_call r call
   returns_from_call _ (stops_waiting _) = λ never. absurd (cc only never)
   returns_from_call _ (fails_wait _ _ _) = λ never. absurd (cc only never)
-  returns_from_call _ (replies _ _ _ _ _ _) = λ never. absurd (cc only never)
+  returns_from_call _ (replies _ _ _ _ _ _ _) = λ never. absurd (cc only never)
 
   abbrev pub is_trap : Instr → Bool
   is_trap (trap _ _) = true

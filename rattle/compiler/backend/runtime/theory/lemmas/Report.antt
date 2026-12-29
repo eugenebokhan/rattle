@@ -10,7 +10,7 @@ from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use Core, set_register, stored
 from Rattle.assembler.types use R10, R8, R9, Rax, Rdi, Rdx, Rsi, Rsp
-from Rattle.linux.specs.Lemmas.Listed use find_vectored, word_from
+from Rattle.linux.specs.Lemmas.Listed use find_vectored
 from Rattle.runtime.specs.Routines use ReportCode
 from Rattle.runtime_theory.specs.Built use IsBuilt
 from Rattle.runtime_theory.specs.Lemmas.Asking use asks, on_result
@@ -21,7 +21,6 @@ from Rattle.runtime_theory.specs.Lemmas.Requests use
 from Rattle.runtime_theory.specs.Lemmas.Runs use Performs, Site, finds, plainly, stores, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.SystemCalls use AreHeld
 from Rattle.runtime_theory.specs.Lemmas.Threads use site_of
-from Rattle.runtime_theory.specs.Lemmas.Vectored use bind_found
 from Rattle.runtime_theory.specs.Linux use Means, to_use_list
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleCallTable.Linux.External.Signature use Param
@@ -30,6 +29,7 @@ from RattleDenotation.Platform use Footprint
 from RattleFunction.Processor use Cpu, Routine
 from RattleIntegers.Integer use pos, ℤ
 from RattleLanguage.Bytes use Bytes, Range, range
+from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use i64, u64
 from RattleLanguage.Value use Pointer, Value, fits, from_bits, int, ptr
 from RattleLemmas.Digits use of_digits
@@ -40,6 +40,7 @@ from RattleLinux.Vectored use with_flags
 from RattleMemory.Memory use Memory
 from RattleThreads.Build use Build, Region
 from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, in_ranges
+from RattleThreads.Listed use word_from
 from RattleThreads.Proofs.Operands use one_more_shared
 from RattleThreads.Stubs use
     AllShared, DoesCall, HasBuilt, Knowledge, ReturnsValue, scratch_of, transfer_of, with_built

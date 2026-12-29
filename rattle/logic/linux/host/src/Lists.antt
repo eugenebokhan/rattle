@@ -5,15 +5,14 @@
 
 from Prim.Native.Nat use min, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
+from RattleDenotation.Lists use buffers_in, has_used, list_at, list_footprint, may_list, pointer_in
 from RattleDenotation.Platform use Buffer, Exchange, Footprint, SystemCall
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Bytes, from_offset, read_digits, read_provenance
 from RattleLanguage.Options use all, bind, only_if
 from RattleLanguage.Target use is_report, x86_64
 from RattleLanguage.Value use Pointer, Provenance, Value, ptr
-from RattleLinux.Vectored use
-    Position as RowPosition, buffers_in, has_used, is_reserved, list_at, list_footprint, may_list,
-    pointer_in, vectored
+from RattleLinux.Vectored use Position as RowPosition, is_reserved, vectored
 from RattleSep.Signature use HasCall, takes_list
 from RattleSpecs.SystemCalls use
     AreApart, AreOptions, HasCallAs, HasUsed, IsAnswer, IsList, LoadsList, Position, at_cursor,

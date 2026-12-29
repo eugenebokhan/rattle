@@ -13,6 +13,7 @@ from RattleArm64.Step use
 from RattleArm64.Syntax use Instr, TrapKind, trap
 from RattleArm64.Words use trunc
 from RattleDarwin.Rows use DarwinRow, ResultKind, exit_r, pointer_r, small_r, wide_r, zero_r
+from RattleDarwinProcess.Descriptors use KeepsTable, asked_in
 from RattleDarwinProcess.Dyld use
     LibSysSym, PageProt, PthreadQuery, stack_addr, stack_extent, sym_error, sym_exit, sym_mmap,
     sym_munmap, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
@@ -29,7 +30,7 @@ from RattleDarwinProcess.Follows.Relation use
     IsHome, Reached, SharedProcess, Tied, area_of, is_known, is_sound, owns
 from RattleDarwinProcess.Follows.Replies use both_are_waiting, has_filled, is_copying, is_filled
 from RattleDarwinProcess.Follows.Returning use finds_room, on_own_memory, reaches, writable_page
-from RattleDarwinProcess.Follows.Rows use keeps_name
+from RattleDarwinProcess.Follows.Rows use keeps_name, may_fail
 from RattleDarwinProcess.Follows.Threads use detaches_too, ignores_too, is_told, refuses_a_thread
 from RattleDarwinProcess.Follows.Transfers use asks_one, wrapper_calls
 from RattleDarwinProcess.Follows.Waits use refuses_to_wait, stops_too, wakes_too
@@ -52,6 +53,7 @@ from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use any, bind, only_if
 from RattleLanguage.Proofs.Options use bind_found
+from RattleLinuxDescriptors.Proofs.Failing use may_fail as may_answer
 from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Buffered, lets_read, lets_write
@@ -528,37 +530,44 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       ]
 
   -- The kernel may refuse any call that it was asked for.
-  gets_refused : {before : Registers} {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
+  gets_refused :
+      KeepsTable link.launch p
+      → {before : Registers} {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
       → p.tasks id ≡ awaiting row it sent before
       → CanStep tied reached {id = id}
-  gets_refused {before} {row} {it} {sent} own =
+  gets_refused table {before} {row} {it} {sent} own =
       let event : Exchange = record {
         request = request_for it sent;
         received = [];
         result = negsuc 0;
       } in
+      let allowed = may_fail row p.trace (request_for it sent) in
       let waiting = both_are_waiting tied own in
-      let there = reaches reached (has_filled tied reached own event refl refl refl) in
-      let busy = is_filled tied reached own event refl refl refl in
-      let its = is_copying tied reached own event refl refl refl in
+      let there = reaches reached (has_filled tied reached own event refl allowed refl) in
+      let busy = is_filled tied reached own event refl allowed refl in
+      let its = is_copying tied reached own event refl allowed refl in
       let value = result_value row.result (negsuc 0) in
       let (same_value, low) = refusal_fits row.result in
       let may_fill_there = may_fill busy there its waiting.empty in
       (_,
         returns {after = came_back before value} id (awaiting row it sent before) (λ _. 0)
           tied.agrees.both_go_on.0 own
-          (replies event refl refl refl
+          (replies event refl allowed refl
             (λ address inside.
               writable_page busy.agrees address
                 (may_fill_there address (grind_qf only inside)).is_mapped)
+            (may_answer id event 0 refl table.runs (table.pending id _ (ap asked_in own)))
             same_value)
           (preserves before value waiting.home.words low)
           (has_room busy there its waiting.empty (rw own refl) waiting.home waiting.asked)
           λ _. omega)
 
   pub can_go :
-      p.memory.buffers id ≡ [] → is_task_stuck (p.tasks id) ≡ false → CanStep tied reached {id = id}
-  can_go empty awake = by_task (p.tasks id) refl
+      KeepsTable link.launch p
+      → p.memory.buffers id ≡ []
+      → is_task_stuck (p.tasks id) ≡ false
+      → CanStep tied reached {id = id}
+  can_go table empty awake = by_task (p.tasks id) refl
     where
       by_task : (task : DarwinTask) → p.tasks id ≡ task → CanStep tied reached {id = id}
       by_task absent own = absurd (cc only (rw own at awake))
@@ -569,4 +578,4 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       by_task (blocked it is_woken before) own =
           returns_so tied reached {value = 0} own (stops_waiting omega)
             (stops_too tied (pos 0) reached own) omega
-      by_task (awaiting row it sent before) own = gets_refused own
+      by_task (awaiting row it sent before) own = gets_refused table own

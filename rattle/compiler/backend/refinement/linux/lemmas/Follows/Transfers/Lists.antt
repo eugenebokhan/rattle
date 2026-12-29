@@ -30,23 +30,22 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use
     AreInside, AreLow, all_scattered, is_killed, pins_all, stores_all, targets_in
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use
     is_allowed, length_of_numbers, numbers_are_bytes, same_length, truncated
-from Rattle.linux.specs.Lemmas.Listed use
-    Extras, is_valid_list, list_transfer, listed, loaded_by, transfer_over
 from Rattle.linux.specs.Lemmas.Reports use IsShown, in_pieces
 from Rattle.linux.specs.Observe use
     as_number, as_report, is_ordinary_arg, numbers, pieces, received_for, request_named,
     request_with_list, sent_in, sizes_stack, takes_list, words_in
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleDenotation.Lists use has_used, sizes_in
 from RattleDenotation.Platform use SystemCall
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use is_some
 from RattleLemmas.Proofs.Tests use by_equality
 from RattleLinux.SystemCalls use call_name, linux_calls
-from RattleLinux.Vectored use has_used, sizes_in
 from RattleLists.Cases use by_test
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Kernel use
     Transfer, filled_with, fits_buffers, in_ranges, request_for, sent_from, transfers
+from RattleThreads.Listed use Extras, is_valid_list, list_transfer, listed, loaded_by, transfer_over
 from X86.Base.Bits use Byte, toNat
 from X86.Base.Prelude use compareNat
 use X86.Init

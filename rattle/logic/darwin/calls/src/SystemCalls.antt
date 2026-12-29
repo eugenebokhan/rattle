@@ -6,16 +6,20 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
 from Prim.Native.String use String
 from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, exit_r, pointer_r, small_r, zero_r
-from RattleDenotation.Operands use call_by_kinds
-from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
+from RattleDenotation.Lists use list_call, list_footprint
+from RattleDenotation.Operands use Kind, call_by_kinds
+from RattleDenotation.Platform use Event, Exchange, Footprint, SystemCall, calls_in
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use any, bind, find
+from RattleLanguage.Bytes use Bytes
+from RattleLanguage.Options use any, bind, find, ◌>>=◌
 from RattleLanguage.Proofs.Options use bind_found
-from native.Bool use ltb
-from native.List use get_elem?
-from std.Bool use Bool, false, not, true, ◌&&◌
+from RattleLanguage.Syntax use u32, u64
+from RattleLanguage.Value use Value, int, ptr
+from native.Bool use eqb, ltb
+from native.List use drop, get_elem?, get_or, length
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
-from std.Option use Option, some, some-injective
+from std.Option use Option, none, some, some-injective
 from std.Path use refl, subst, ◌≡◌
 from text.Text use ◌==◌
 from text.TextPositions use compare_refl
@@ -33,10 +37,30 @@ abbrev pub is_valid_result : ResultKind → ℤ → Bool
 is_valid_result kind (pos n) = is_success kind n
 is_valid_result _ (negsuc n) = ltb n 4095
 
+-- What follows the list. Each is a 64-bit number.
+abbrev pub options_in : List Kind → List Value → Option (List ℕ)
+options_in [] [] = some []
+options_in (_ ∷ kinds) (int u64 (pos n) ∷ values) = do some (n ∷ (← options_in kinds values))
+options_in _ _ = none
+
+abbrev pub vectored_footprint :
+    (fills : Bool) (rest : List Kind) (list : Bytes) → List Value → Option Footprint
+vectored_footprint fills rest list
+      (int u32 (pos descriptor) ∷ ptr start ∷ int u32 (pos count) ∷ values) =
+    do options ← options_in rest values; list_footprint fills descriptor start count options list
+vectored_footprint _ _ _ _ = none
+
+abbrev pub takes_command : DarwinRow → (arguments : List ℕ) → Bool
+takes_command r arguments = eqb (length r.commands) 0 || any (eqb (get_or arguments 1 0)) r.commands
+
 abbrev pub to_system_call : DarwinRow → SystemCall
-to_system_call r = record (call_by_kinds (λ _. true) (is_success r.result) false r.params) {
-  exits = r.exits;
-}
+to_system_call r =
+    let call : SystemCall = elim r.list [
+      | none ↦ call_by_kinds (takes_command r) (is_success r.result) false r.params
+      | some fills ↦
+          list_call fills (is_success r.result) (vectored_footprint fills (drop 3 r.params))
+    ] in
+    record call { exits = r.exits }
 
 abbrev pub darwin_row : String → Option DarwinRow
 darwin_row name = find (λ (r : DarwinRow). r.name == name) darwin_rows
@@ -51,7 +75,12 @@ pub darwin_ignores_refusals :
 darwin_ignores_refusals name row trace it is_row =
     let (own, _, same) = bind_found (darwin_row name) _ is_row in
     subst (λ (call : SystemCall). call.allows trace it ≡ call.allows (calls_in trace) it)
-      (some-injective _ _ same) refl
+      (some-injective _ _ same) (either own)
+  where
+    either : (own : DarwinRow)
+        → (to_system_call own).allows trace it ≡ (to_system_call own).allows (calls_in trace) it
+    either (record { list = none; .. }) = refl
+    either (record { list = some _; .. }) = refl
 
 -- No two rows share a name, so a name finds its own row.
 abbrev have_own_names : List DarwinRow → Bool

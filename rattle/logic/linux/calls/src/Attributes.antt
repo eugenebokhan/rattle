@@ -5,6 +5,7 @@
 -- size. The header has a value's address, then its size and the flags, which are both `u32`s.
 
 from Prim.Native.Nat use ◌%◌, ◌/◌, ◌^◌
+from RattleDenotation.Lists use pointer_in
 from RattleDenotation.Operands use no_load
 from RattleDenotation.Platform use Buffer, SystemCall
 from RattleIntegers.Integer use pos
@@ -12,7 +13,6 @@ from RattleLanguage.Bytes use Bytes, from_offset, read_digits
 from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Value use Value, int, ptr
-from RattleLinux.Vectored use pointer_in
 from native.Bool use eqb
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none

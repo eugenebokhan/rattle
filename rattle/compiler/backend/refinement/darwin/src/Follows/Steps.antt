@@ -139,7 +139,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         returned is (fails_so reached error (stops_too tied (negsuc error) reached own))
     works_too
           (replies {row = row} {it = it} {sent = sent} {value = value} event asked_so allowed fit _
-            same_value)
+            _ same_value)
           own is =
         by_result event.result refl
       where

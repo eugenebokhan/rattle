@@ -4,6 +4,7 @@
 -- Tests of `RattleDarwinProcess`: concrete files, launches, calls and steps.
 
 pub mod Calls
+pub mod Descriptors
 pub mod Files
 pub mod Instructions
 pub mod Launches

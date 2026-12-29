@@ -22,7 +22,7 @@ from RattleLanguage.Bytes use end_of
 from RattleLanguage.Layout.Rules use largest, round_up
 from RattleLanguage.MemoryOp use MemoryOp, allocate_stack, load, map_pages, store
 from RattleLanguage.Options use only_if
-from RattleLanguage.Syntax use i32, i64, u64, u8
+from RattleLanguage.Syntax use i64, u32, u64, u8
 from RattleLanguage.Target use Target, apple_arm64
 from RattleLanguage.Value use Pointer, Value, fits, int, ptr, to_bits
 from RattleMachine.Fairness use in_calls
@@ -70,9 +70,9 @@ getpid = record {
 }
 
 abbrev write_buffers : List Value → Option Footprint
-write_buffers [ int i32 fd, ptr start, int u64 (pos count) ] =
-    only_if (fits i32 fd && fits u64 (pos count)) (record {
-      arguments = [ to_bits i32 fd, count ];
+write_buffers [ int u32 fd, ptr start, int u64 (pos count) ] =
+    only_if (fits u32 fd && fits u64 (pos count)) (record {
+      arguments = [ to_bits u32 fd, count ];
       sent = [ record { start = start; size = count } ];
       filled = [];
     })
@@ -93,8 +93,8 @@ write = record getpid {
 }
 
 abbrev close_args : List Value → Option Footprint
-close_args [ int i32 fd ] =
-    only_if (fits i32 fd) (record { arguments = [ to_bits i32 fd ]; sent = []; filled = [] })
+close_args [ int u32 fd ] =
+    only_if (fits u32 fd) (record { arguments = [ to_bits u32 fd ]; sent = []; filled = [] })
 close_args _ = none
 
 abbrev closed : ℤ → Bool
@@ -277,24 +277,24 @@ mod _ (program : Program) (final_value : Value) (final_trace : List Event) where
       → asked.sleepers ≡ []
       → program.declarations.target ≡ apple_arm64
       → program.system_calls "write" ≡ calls "write"
-      → fits i32 fd ≡ true
+      → fits u32 fd ≡ true
       → count < 2 ^ 63
       → length bytes ≡ count
       → index < count + 2
       → start_call apple_arm64 0
           (some write)
           "write"
-          [ int i32 fd, ptr buf, int u64 (pos count) ]
+          [ int u32 fd, ptr buf, int u64 (pos count) ]
           (λ _. 0)
           world
-        ≡ done (record { row = write; request = write_request (to_bits i32 fd) bytes; filled = [] },
+        ≡ done (record { row = write; request = write_request (to_bits u32 fd) bytes; filled = [] },
             asked)
       → TargetState
           (record asked {
             trace =
                 asked.trace
                 ++ [ replied 0 (record {
-                  request = write_request (to_bits i32 fd) bytes;
+                  request = write_request (to_bits u32 fd) bytes;
                   received = [];
                   result = reply_value index;
                 }) ];
@@ -302,11 +302,11 @@ mod _ (program : Program) (final_value : Value) (final_trace : List Event) where
           (root (next (reply_value index)))
           stack
       → TargetState world
-          (op (inl (system_call "write" [ int i32 fd, ptr buf, int u64 (pos count) ])) next)
+          (op (inl (system_call "write" [ int u32 fd, ptr buf, int u64 (pos count) ])) next)
           stack
   step_write world asked fd count index buf bytes next stack awake asked_awake target offered _
         count_small len_eq idx_ok opened rest =
-      let req = write_request (to_bits i32 fd) bytes in
+      let req = write_request (to_bits u32 fd) bytes in
       let pending_call : OpenCall = record { row = write; request = req; filled = [] } in
       let after = record asked {
         trace =
@@ -327,7 +327,7 @@ mod _ (program : Program) (final_value : Value) (final_trace : List Event) where
         rw (target, legal) in
       first_step
         (schedules _ _ 0 _ refl (rw awake) (
-          calls_platform "write" [ int i32 fd, ptr buf, int u64 (pos count) ] next stack (λ _. 0)
+          calls_platform "write" [ int u32 fd, ptr buf, int u64 (pos count) ] next stack (λ _. 0)
             pending_call asked (rw (target, offered) opened)))
         (first_step
           (schedules _ _ 0 _ refl (rw asked_awake) (
@@ -340,22 +340,22 @@ mod _ (program : Program) (final_value : Value) (final_trace : List Event) where
       → world.sleepers ≡ []
       → program.declarations.target ≡ apple_arm64
       → program.system_calls "close" ≡ calls "close"
-      → fits i32 fd ≡ true
+      → fits u32 fd ≡ true
       → index < 2
       → TargetState
           (record world {
-            trace = exchange world.trace (close_request (to_bits i32 fd)) (reply_value index);
+            trace = exchange world.trace (close_request (to_bits u32 fd)) (reply_value index);
           })
           (root (next (reply_value index)))
           stack
-      → TargetState world (op (inl (system_call "close" [ int i32 fd ])) next) stack
+      → TargetState world (op (inl (system_call "close" [ int u32 fd ])) next) stack
   step_close world fd index next stack awake target offered fd_ok idx_ok rest =
-      let req = close_request (to_bits i32 fd) in
+      let req = close_request (to_bits u32 fd) in
       let pending_call : OpenCall = record { row = close; request = req; filled = [] } in
       let asked = record world { trace = world.trace ++ [ requested 0 req ] } in
       let after = record world { trace = exchange world.trace req (reply_value index) } in
       let opened : start_call program.declarations.target 0 (program.system_calls "close") "close"
-            [ int i32 fd ] (λ _. 0) world
+            [ int u32 fd ] (λ _. 0) world
           ≡ done (pending_call, asked) =
         rw (target, offered, fd_ok) in
       let legal : fits i64 (reply_value index) && closed (reply_value index) ≡ true =
@@ -371,7 +371,7 @@ mod _ (program : Program) (final_value : Value) (final_trace : List Event) where
         rw (target, legal) in
       first_step
         (schedules _ _ 0 _ refl (rw awake)
-          (calls_platform "close" [ int i32 fd ] next stack (λ _. 0) pending_call asked opened))
+          (calls_platform "close" [ int u32 fd ] next stack (λ _. 0) pending_call asked opened))
         (first_step
           (schedules _ _ 0 _ refl (rw awake) (
             performs (await_reply pending_call) next stack ([], reply_value index)
@@ -494,12 +494,12 @@ mod _ (program : Program) where
   step_until _ world (op_script (inl (system_call name [])) next) stack =
       only_if (is_named "getpid" name) (mir_getpid world next stack)
   step_until _ world
-        (op_script (inl (system_call name [ int i32 fd, ptr start, int u64 (pos count) ])) next)
+        (op_script (inl (system_call name [ int u32 fd, ptr start, int u64 (pos count) ])) next)
         stack =
-      only_if (is_named "write" name && fits i32 fd && ltb count (2 ^ 63))
+      only_if (is_named "write" name && fits u32 fd && ltb count (2 ^ 63))
         (mir_write world fd start count next stack)
-  step_until _ world (op_script (inl (system_call name [ int i32 fd ])) next) stack =
-      only_if (is_named "close" name && fits i32 fd) (mir_close fd world next stack)
+  step_until _ world (op_script (inl (system_call name [ int u32 fd ])) next) stack =
+      only_if (is_named "close" name && fits u32 fd) (mir_close fd world next stack)
   step_until _ _ _ _ = none
 
   abbrev pub reduce_until : ℕ → World → Script Value → List ScriptCaller → Option MirStop
@@ -519,16 +519,16 @@ mod _ (program : Program) where
         TargetState program final_value final_trace w
           (op (inl (system_call "getpid" [])) λ a. tree_of (next a)) (callers_of st)
     StopPost (mir_write w fd buf count next st) =
-        (fits i32 fd ≡ true)
+        (fits u32 fd ≡ true)
         × (count < 2 ^ 63)
         × TargetState program final_value final_trace w
-            (op (inl (system_call "write" [ int i32 fd, ptr buf, int u64 (pos count) ]))
+            (op (inl (system_call "write" [ int u32 fd, ptr buf, int u64 (pos count) ]))
               λ a. tree_of (next a))
             (callers_of st)
     StopPost (mir_close fd w next st) =
-        (fits i32 fd ≡ true)
+        (fits u32 fd ≡ true)
         × TargetState program final_value final_trace w
-            (op (inl (system_call "close" [ int i32 fd ])) λ a. tree_of (next a)) (callers_of st)
+            (op (inl (system_call "close" [ int u32 fd ])) λ a. tree_of (next a)) (callers_of st)
 
     abbrev SoundUntil : (World → Script Value → List ScriptCaller → Option MirStop) → Type 0
     SoundUntil run =
@@ -617,9 +617,9 @@ mod _ (program : Program) where
         subst⁻¹ (λ m. TargetState program final_value final_trace world m (callers_of stack))
           (root-node (op (inl (system_call name [])) λ a. tree_of (next a))) (rw (sym same) cont)
     sound_step_until _ _ world
-          (op_script (inl (system_call name [ int i32 fd, ptr buf, int u64 (pos count) ])) next)
+          (op_script (inl (system_call name [ int u32 fd, ptr buf, int u64 (pos count) ])) next)
           stack stop _ _ found after =
-        let ok : is_named "write" name && fits i32 fd && ltb count (2 ^ 63) ≡ true =
+        let ok : is_named "write" name && fits u32 fd && ltb count (2 ^ 63) ≡ true =
           grind_qf only found in
         let named : is_named "write" name ≡ true = grind_qf only ok in
         let same = path_by_compare "write" name (grind_qf only named) in
@@ -628,18 +628,18 @@ mod _ (program : Program) where
         let cont = subst StopPost (sym stop_eq) after in
         subst⁻¹ (λ m. TargetState program final_value final_trace world m (callers_of stack))
           (root-node (
-            op (inl (system_call name [ int i32 fd, ptr buf, int u64 (pos count) ]))
+            op (inl (system_call name [ int u32 fd, ptr buf, int u64 (pos count) ]))
               λ a. tree_of (next a)))
           (rw (sym same) cont.2)
-    sound_step_until _ _ world (op_script (inl (system_call name [ int i32 fd ])) next) stack stop _
+    sound_step_until _ _ world (op_script (inl (system_call name [ int u32 fd ])) next) stack stop _
           _ found after =
-        let ok : is_named "close" name && fits i32 fd ≡ true = grind_qf only found in
+        let ok : is_named "close" name && fits u32 fd ≡ true = grind_qf only found in
         let named : is_named "close" name ≡ true = grind_qf only ok in
         let same = path_by_compare "close" name (grind_qf only named) in
         let stop_eq : mir_close fd world next stack ≡ stop = some-injective _ _ (rw ok at found) in
         let cont = subst StopPost (sym stop_eq) after in
         subst⁻¹ (λ m. TargetState program final_value final_trace world m (callers_of stack))
-          (root-node (op (inl (system_call name [ int i32 fd ])) λ a. tree_of (next a)))
+          (root-node (op (inl (system_call name [ int u32 fd ])) λ a. tree_of (next a)))
           (rw (sym same) cont.1)
     sound_step_until _ _ _ _ _ _ _ _ never _ = absurd (none-ne-some _ never)
 
@@ -654,9 +654,9 @@ mod _ (program : Program) where
   StopFacts w (mir_done _ end_w) = (end_w.sleepers ≡ []) × (end_w.trace ≡ w.trace)
   StopFacts w (mir_getpid mw _ _) = (mw.sleepers ≡ []) × (mw.trace ≡ w.trace)
   StopFacts w (mir_write mw fd _ count _ _) =
-      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits i32 fd ≡ true) × (count < 2 ^ 63)
+      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits u32 fd ≡ true) × (count < 2 ^ 63)
   StopFacts w (mir_close fd mw _ _) =
-      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits i32 fd ≡ true)
+      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits u32 fd ≡ true)
 
   abbrev FactsUntil : (World → Script Value → List ScriptCaller → Option MirStop) → Type 0
   FactsUntil run =
@@ -714,16 +714,16 @@ mod _ (program : Program) where
       let same : mir_getpid world next stack ≡ stop = some-injective _ _ (rw named at found) in
       subst (StopFacts world) same (awake, refl)
   facts_step_until _ _ world
-        (op_script (inl (system_call name [ int i32 fd, ptr buf, int u64 (pos count) ])) next) stack
+        (op_script (inl (system_call name [ int u32 fd, ptr buf, int u64 (pos count) ])) next) stack
         stop awake found =
-      let ok : is_named "write" name && fits i32 fd && ltb count (2 ^ 63) ≡ true =
+      let ok : is_named "write" name && fits u32 fd && ltb count (2 ^ 63) ≡ true =
         grind_qf only found in
       let same : mir_write world fd buf count next stack ≡ stop =
         some-injective _ _ (rw ok at found) in
       subst (StopFacts world) same (awake, refl, grind_qf only ok, grind_qf only ok)
-  facts_step_until _ _ world (op_script (inl (system_call name [ int i32 fd ])) next) stack stop
+  facts_step_until _ _ world (op_script (inl (system_call name [ int u32 fd ])) next) stack stop
         awake found =
-      let ok : is_named "close" name && fits i32 fd ≡ true = grind_qf only found in
+      let ok : is_named "close" name && fits u32 fd ≡ true = grind_qf only found in
       let same : mir_close fd world next stack ≡ stop = some-injective _ _ (rw ok at found) in
       subst (StopFacts world) same (awake, refl, grind_qf only ok)
   facts_step_until _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)
@@ -766,11 +766,11 @@ mod _ (program : Program) where
   step_tree_until _ world (op (inl (system_call name [])) next) stack =
       only_if (is_named "getpid" name) (tmir_getpid world next stack)
   step_tree_until _ world
-        (op (inl (system_call name [ int i32 fd, ptr start, int u64 (pos count) ])) next) stack =
-      only_if (is_named "write" name && fits i32 fd && ltb count (2 ^ 63))
+        (op (inl (system_call name [ int u32 fd, ptr start, int u64 (pos count) ])) next) stack =
+      only_if (is_named "write" name && fits u32 fd && ltb count (2 ^ 63))
         (tmir_write world fd start count next stack)
-  step_tree_until _ world (op (inl (system_call name [ int i32 fd ])) next) stack =
-      only_if (is_named "close" name && fits i32 fd) (tmir_close fd world next stack)
+  step_tree_until _ world (op (inl (system_call name [ int u32 fd ])) next) stack =
+      only_if (is_named "close" name && fits u32 fd) (tmir_close fd world next stack)
   step_tree_until _ _ _ _ = none
 
   abbrev reduce_tree_until :
@@ -788,14 +788,14 @@ mod _ (program : Program) where
     TStopPost (tmir_getpid w next st) =
         TargetState program final_value final_trace w (op (inl (system_call "getpid" [])) next) st
     TStopPost (tmir_write w fd buf count next st) =
-        (fits i32 fd ≡ true)
+        (fits u32 fd ≡ true)
         × (count < 2 ^ 63)
         × TargetState program final_value final_trace w
-            (op (inl (system_call "write" [ int i32 fd, ptr buf, int u64 (pos count) ])) next) st
+            (op (inl (system_call "write" [ int u32 fd, ptr buf, int u64 (pos count) ])) next) st
     TStopPost (tmir_close fd w next st) =
-        (fits i32 fd ≡ true)
+        (fits u32 fd ≡ true)
         × TargetState program final_value final_trace w
-            (op (inl (system_call "close" [ int i32 fd ])) next) st
+            (op (inl (system_call "close" [ int u32 fd ])) next) st
 
     abbrev SoundTreeUntil :
         (World → Node (Op ⊕ Call) Value Computation → List Caller → Option TreeStop) → Type 0
@@ -863,18 +863,18 @@ mod _ (program : Program) where
           some-injective _ _ (rw named at found) in
         rw (sym same) (subst TStopPost (sym stop_eq) after)
     sound_step_tree _ _ world
-          (op (inl (system_call name [ int i32 fd, ptr buf, int u64 (pos count) ])) next) stack stop
+          (op (inl (system_call name [ int u32 fd, ptr buf, int u64 (pos count) ])) next) stack stop
           _ _ found after =
-        let ok : is_named "write" name && fits i32 fd && ltb count (2 ^ 63) ≡ true =
+        let ok : is_named "write" name && fits u32 fd && ltb count (2 ^ 63) ≡ true =
           grind_qf only found in
         let named : is_named "write" name ≡ true = grind_qf only ok in
         let same = path_by_compare "write" name (grind_qf only named) in
         let stop_eq : tmir_write world fd buf count next stack ≡ stop =
           some-injective _ _ (rw ok at found) in
         rw (sym same) (subst TStopPost (sym stop_eq) after).2
-    sound_step_tree _ _ world (op (inl (system_call name [ int i32 fd ])) next) stack stop _ _ found
+    sound_step_tree _ _ world (op (inl (system_call name [ int u32 fd ])) next) stack stop _ _ found
           after =
-        let ok : is_named "close" name && fits i32 fd ≡ true = grind_qf only found in
+        let ok : is_named "close" name && fits u32 fd ≡ true = grind_qf only found in
         let named : is_named "close" name ≡ true = grind_qf only ok in
         let same = path_by_compare "close" name (grind_qf only named) in
         let stop_eq : tmir_close fd world next stack ≡ stop = some-injective _ _ (rw ok at found) in
@@ -892,9 +892,9 @@ mod _ (program : Program) where
   TStopFacts w (tmir_done _ end_w) = (end_w.sleepers ≡ []) × (end_w.trace ≡ w.trace)
   TStopFacts w (tmir_getpid mw _ _) = (mw.sleepers ≡ []) × (mw.trace ≡ w.trace)
   TStopFacts w (tmir_write mw fd _ count _ _) =
-      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits i32 fd ≡ true) × (count < 2 ^ 63)
+      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits u32 fd ≡ true) × (count < 2 ^ 63)
   TStopFacts w (tmir_close fd mw _ _) =
-      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits i32 fd ≡ true)
+      (mw.sleepers ≡ []) × (mw.trace ≡ w.trace) × (fits u32 fd ≡ true)
 
   abbrev FactsTreeUntil :
       (World → Node (Op ⊕ Call) Value Computation → List Caller → Option TreeStop) → Type 0
@@ -955,16 +955,16 @@ mod _ (program : Program) where
       let same : tmir_getpid world next stack ≡ stop = some-injective _ _ (rw named at found) in
       subst (TStopFacts world) same (awake, refl)
   facts_step_tree _ _ world
-        (op (inl (system_call name [ int i32 fd, ptr buf, int u64 (pos count) ])) next) stack stop
+        (op (inl (system_call name [ int u32 fd, ptr buf, int u64 (pos count) ])) next) stack stop
         awake found =
-      let ok : is_named "write" name && fits i32 fd && ltb count (2 ^ 63) ≡ true =
+      let ok : is_named "write" name && fits u32 fd && ltb count (2 ^ 63) ≡ true =
         grind_qf only found in
       let same : tmir_write world fd buf count next stack ≡ stop =
         some-injective _ _ (rw ok at found) in
       subst (TStopFacts world) same (awake, refl, grind_qf only ok, grind_qf only ok)
-  facts_step_tree _ _ world (op (inl (system_call name [ int i32 fd ])) next) stack stop awake
+  facts_step_tree _ _ world (op (inl (system_call name [ int u32 fd ])) next) stack stop awake
         found =
-      let ok : is_named "close" name && fits i32 fd ≡ true = grind_qf only found in
+      let ok : is_named "close" name && fits u32 fd ≡ true = grind_qf only found in
       let same : tmir_close fd world next stack ≡ stop = some-injective _ _ (rw ok at found) in
       subst (TStopFacts world) same (awake, refl, grind_qf only ok)
   facts_step_tree _ _ _ _ _ _ _ never = absurd (none-ne-some _ never)

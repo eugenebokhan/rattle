@@ -8,6 +8,7 @@ pub mod Operations
 pub mod Context
 pub mod Intrinsics
 pub mod Operands
+pub mod Lists
 pub mod Expressions
 pub mod Sha256
 pub mod Vectors

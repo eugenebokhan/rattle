@@ -1,0 +1,321 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A call that has had no reply yet may always fail, whatever the other calls have done meanwhile.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Platform use Event, Exchange, SystemRequest, replied, requested
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Options use any
+from RattleLinuxDescriptors.Proofs.Steps use either_way, is_close
+from RattleLinuxDescriptors.Table use
+    Descriptors, IsRunFrom, Progress, Runs, Table, acted_on, acts, argument, ignores, is_close_of,
+    replies, requests, steps, stops, under_way, with_call, with_live
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- One more request
+
+add_request : (thread : ℕ) (request : SystemRequest) {now : Table} {trace : List Event}
+    → Runs now trace
+    → Runs now (trace ++ [ requested thread request ])
+add_request thread request stops =
+    steps (requests thread (record { request = request; received = []; result = negsuc 0 })) stops
+add_request thread request (steps (requests own call) later) =
+    steps (requests own call) (add_request thread request later)
+add_request thread request (steps (acts own n call before after is free) later) =
+    steps (acts own n call before after is free) (add_request thread request later)
+add_request thread request (steps (replies own call is) later) =
+    steps (replies own call is) (add_request thread request later)
+add_request thread request (steps (ignores event is) later) =
+    steps (ignores event is) (add_request thread request later)
+
+pub may_ask : {inherited : Descriptors} (thread : ℕ) (request : SystemRequest) {trace : List Event}
+    → IsRunFrom inherited trace
+    → IsRunFrom inherited (trace ++ [ requested thread request ])
+may_ask thread request = add_request thread request
+
+-- ---- A failure
+
+itself : (n : ℕ) {A : Type 0} {x y : A} → cond (eqb n n) x y ≡ x
+itself n = let same : eqb n n ≡ true = grind_qf in rw same refl
+
+abbrev pub is_of : (thread : ℕ) → Event → Bool
+is_of thread (requested own _) = eqb thread own
+is_of thread (replied own _) = eqb thread own
+is_of _ _ = false
+
+-- The thread has asked for this, and has had no reply.
+pub record IsPending (thread : ℕ) (request : SystemRequest) (trace : List Event) : Type 0 where
+  pub before : List Event
+  pub after : List Event
+  pub is_it : trace ≡ before ++ requested thread request ∷ after
+  pub is_last : any (is_of thread) after ≡ false
+
+mod _ (thread : ℕ) (call : Exchange) (error : ℕ) (fails : call.result ≡ negsuc error) where
+  abbrev asked : ℕ
+  asked = argument call.request 0
+
+  -- The same calls, but this one fails. So as many numbers are live, or fewer.
+  record Behind (now other : Table) : Type 0 where
+    pub fewer : (n : ℕ) → other.live n ≡ true → now.live n ≡ true
+    pub same : (own : ℕ) → eqb thread own ≡ false → other.calls own ≡ now.calls own
+    pub actual : Exchange
+    pub left : List ℕ
+    pub is_actual : actual.request ≡ call.request
+    pub is_under_way : now.calls thread ≡ under_way actual left
+    pub would_fail : other.calls thread ≡ under_way call (cond (is_close call.request) left [])
+    pub closes : is_close call.request ≡ true → (left ≡ [ asked ]) ⊎ (left ≡ [])
+
+  one_of_them : (n own : ℕ) (before after : List ℕ)
+      → before ++ n ∷ after ≡ [ own ]
+      → (n ≡ own) × (before ++ after ≡ [])
+  one_of_them n own [] after is = (cc only is, cc only is)
+  one_of_them _ _ [ _ ] _ never = absurd (cc only never)
+  one_of_them _ _ (_ ∷ _ ∷ _) _ never = absurd (cc only never)
+
+  not_none : (n : ℕ) (before after : List ℕ) → ¬ (before ++ n ∷ after ≡ [])
+  not_none _ [] _ never = cc only never
+  not_none _ (_ ∷ _) _ never = cc only never
+
+  removes_it :
+      is_close call.request ≡ true → (n : ℕ) → n ≡ asked → is_close_of call.request n ≡ true
+  removes_it closing n is = grind_qf only (closing, is)
+
+  at_the_end : {now other : Table} → Behind now other → Runs other [ replied thread call ]
+  at_the_end {other} it = either_way (is_close call.request) closing not_closing
+    where
+      fails_at_once : other.calls thread ≡ under_way call [] → Runs other [ replied thread call ]
+      fails_at_once is = steps (replies thread call is) stops
+
+      not_closing : is_close call.request ≡ false → Runs other [ replied thread call ]
+      not_closing is_not = fails_at_once (rw is_not at it.would_fail)
+
+      closing : is_close call.request ≡ true → Runs other [ replied thread call ]
+      closing is =
+          let seen : other.calls thread ≡ under_way call it.left = rw is at it.would_fail in
+          elim (it.closes is) [
+            | inr none_left ↦ fails_at_once (seen ∙ ap (under_way call) none_left)
+            | inl one_left ↦
+                steps
+                  (acts thread asked call [] [] (seen ∙ ap (under_way call) one_left)
+                    λ keeps. absurd (grind_qf only (keeps, removes_it is asked refl)))
+                  (steps (replies thread call (itself thread)) stops)
+          ]
+
+  others_go_on : {now other : Table} (own : ℕ) (progress : Progress)
+      → eqb thread own ≡ false
+      → Behind now other
+      → Behind (with_call now own progress) (with_call other own progress)
+  others_go_on {now} {other} own progress is_other it =
+      let apart : eqb own thread ≡ false = grind_qf only is_other in
+      record {
+        fewer = it.fewer;
+        same = λ one differs. by_cases one (either_way (eqb own one) inl inr) (it.same one differs);
+        actual = it.actual;
+        left = it.left;
+        is_actual = it.is_actual;
+        is_under_way = rw apart it.is_under_way;
+        would_fail = rw apart it.would_fail;
+        closes = it.closes;
+      }
+    where
+      by_cases : (one : ℕ)
+          → (eqb own one ≡ true) ⊎ (eqb own one ≡ false)
+          → other.calls one ≡ now.calls one
+          → (with_call other own progress).calls one ≡ (with_call now own progress).calls one
+      by_cases _ (inl is) _ = rw is refl
+      by_cases _ (inr is) same = rw is same
+
+  both_change : {now other : Table} (n : ℕ) (is_live : Bool)
+      → Behind now other
+      → Behind (with_live now n is_live) (with_live other n is_live)
+  both_change {now} {other} n is_live it = record {
+    fewer = λ one. go one (eqb n one);
+    same = it.same;
+    actual = it.actual;
+    left = it.left;
+    is_actual = it.is_actual;
+    is_under_way = it.is_under_way;
+    would_fail = it.would_fail;
+    closes = it.closes;
+  }
+    where
+      go : (one : ℕ) (is : Bool)
+          → cond is is_live (other.live one) ≡ true
+          → cond is is_live (now.live one) ≡ true
+      go _ true lives = lives
+      go one false lives = it.fewer one lives
+
+  not_live : (a : Bool) {b : Bool} → (a ≡ true → b ≡ true) → b ≡ false → a ≡ false
+  not_live true more is_not = absurd (cc only (more refl, is_not))
+  not_live false _ _ = refl
+
+  both_parts : {one other : Exchange} {here there : List ℕ}
+      → under_way one here ≡ under_way other there
+      → (one ≡ other) × (here ≡ there)
+  both_parts same = (cc only same, cc only same)
+
+  -- The call's own step on a number: a `close` that fails takes it too, and any other one does
+  -- nothing.
+  own_act :
+      {now other : Table} (it : Behind now other) (n : ℕ) (by : Exchange) (before after : List ℕ)
+      → by ≡ it.actual
+      → before ++ n ∷ after ≡ it.left
+      → {more : List Event}
+      → ((other : Table)
+          → Behind
+              (with_call
+                (with_live now n (not (is_close_of by.request n)))
+                thread
+                (under_way by (before ++ after)))
+              other
+          → Runs other more)
+      → Runs other more
+  own_act {now} {other} it n by before after same_call same_left {more} goes_on =
+      either_way (is_close call.request) closing not_closing
+    where
+      is_ours : by.request ≡ call.request
+      is_ours = ap (λ (it : Exchange). it.request) same_call ∙ it.is_actual
+
+      not_closing : is_close call.request ≡ false → Runs other more
+      not_closing is_not =
+          let gives : not (is_close_of by.request n) ≡ true = rw is_ours (grind_qf only is_not) in
+          goes_on other (record {
+            fewer = λ one lives. still one (eqb n one) (it.fewer one lives) gives;
+            same = λ one differs. rw differs (it.same one differs);
+            actual = by;
+            left = before ++ after;
+            is_actual = is_ours;
+            is_under_way = itself thread;
+            would_fail = rw is_not (rw is_not at it.would_fail);
+            closes = λ never. absurd (cc only (never, is_not));
+          })
+        where
+          still : (one : ℕ) (is : Bool) {gives : Bool}
+              → now.live one ≡ true
+              → gives ≡ true
+              → cond is gives (now.live one) ≡ true
+          still _ true _ given = given
+          still _ false lives _ = lives
+
+      closing : is_close call.request ≡ true → Runs other more
+      closing is =
+          let theirs : other.calls thread ≡ under_way call (before ++ n ∷ after) =
+            rw (is, sym same_left) at it.would_fail in
+          let (is_asked, no_more) : (n ≡ asked) × (before ++ after ≡ []) = elim (it.closes is) [
+            | inl one_left ↦ one_of_them n asked before after (same_left ∙ one_left)
+            | inr none_left ↦ absurd (not_none n before after (same_left ∙ none_left))
+          ] in
+          let removes = removes_it is n is_asked in
+          let removes_too : is_close_of by.request n ≡ true = rw is_ours removes in
+          steps
+            (acts thread n call before after theirs
+              λ keeps. absurd (grind_qf only (keeps, removes)))
+            (goes_on _ (record {
+              fewer = λ one. rw (removes, removes_too) (dies one (eqb n one) (it.fewer one));
+              same = λ one differs. rw differs (it.same one differs);
+              actual = by;
+              left = before ++ after;
+              is_actual = is_ours;
+              is_under_way = itself thread;
+              would_fail = rw is (itself thread);
+              closes = λ _. inr no_more;
+            }))
+        where
+          dies : (one : ℕ) (is : Bool)
+              → (other.live one ≡ true → now.live one ≡ true)
+              → cond is false (other.live one) ≡ true
+              → cond is false (now.live one) ≡ true
+          dies _ true _ never = never
+          dies _ false lives own = lives own
+
+  fails_later : {now other : Table} {trace : List Event}
+      → Runs now trace
+      → any (is_of thread) trace ≡ false
+      → Behind now other
+      → Runs other (trace ++ [ replied thread call ])
+  fails_later stops _ it = at_the_end it
+  fails_later (steps (requests own by) later) last it =
+      let is_other : eqb thread own ≡ false = grind_qf only last in
+      steps (requests own by)
+        (fails_later later (grind_qf only last) (others_go_on own _ is_other it))
+  fails_later (steps (replies own by is) later) last it =
+      let is_other : eqb thread own ≡ false = grind_qf only last in
+      steps (replies own by (it.same own is_other ∙ is))
+        (fails_later later (grind_qf only last) (others_go_on own _ is_other it))
+  fails_later (steps (ignores event is) later) last it =
+      steps (ignores event is) (fails_later later (grind_qf only last) it)
+  fails_later {now} {other} (steps (acts own n by before after is free) later) last it =
+      either_way (eqb thread own)
+        (λ is_own.
+          let itself_own : own ≡ thread = grind_qf only is_own in
+          let (same_call, same_left) : (by ≡ it.actual) × (before ++ n ∷ after ≡ it.left) =
+            both_parts (sym is ∙ ap now.calls itself_own ∙ it.is_under_way) in
+          own_act it n by before after same_call same_left λ next behind.
+            fails_later later last
+              (subst (λ one. Behind (with_call _ one _) next) (sym itself_own) behind))
+        λ is_other.
+          steps
+            (acts own n by before after (it.same own is_other ∙ is)
+              λ keeps. not_live (other.live n) (it.fewer n) (free keeps))
+            (fails_later later last (others_go_on own _ is_other (both_change n _ it)))
+
+  acts_less : (by : Exchange)
+      → by.request ≡ call.request
+      → acted_on call ≡ cond (is_close call.request) (acted_on by) []
+  acts_less by same =
+      either_way (is_close call.request) (λ is. rw (is, same, is) refl)
+        λ is_not. rw (is_not, fails) refl
+
+  both_named : {own : ℕ} {request : SystemRequest}
+      → requested own request ≡ requested thread call.request
+      → (own ≡ thread) × (request ≡ call.request)
+  both_named same = (cc only same, cc only same)
+
+  asks_then_fails : {now : Table} {trace : List Event}
+      → Runs now trace
+      → (before after : List Event) → trace ≡ before ++ requested thread call.request ∷ after
+      → any (is_of thread) after ≡ false
+      → Runs now (trace ++ [ replied thread call ])
+  asks_then_fails stops [] _ never _ = absurd (cc only never)
+  asks_then_fails stops (_ ∷ _) _ never _ = absurd (cc only never)
+  asks_then_fails (steps (acts own n by left right is free) later) before after at_place last =
+      steps (acts own n by left right is free) (asks_then_fails later before after at_place last)
+  asks_then_fails (steps (requests own by) later) (_ ∷ before) after at_place last =
+      steps (requests own by) (asks_then_fails later before after (cc only at_place) last)
+  asks_then_fails (steps (replies own by is) later) (_ ∷ before) after at_place last =
+      steps (replies own by is) (asks_then_fails later before after (cc only at_place) last)
+  asks_then_fails (steps (ignores event is) later) (_ ∷ before) after at_place last =
+      steps (ignores event is) (asks_then_fails later before after (cc only at_place) last)
+  asks_then_fails (steps (replies _ _ _) _) [] _ never _ = absurd (cc only never)
+  asks_then_fails (steps (ignores event is) _) [] _ never _ =
+      let same : event ≡ requested thread call.request = cc only never in
+      absurd (cc only (rw same at is))
+  asks_then_fails {now} (steps {rest = rest} (requests own by) later) [] after at_place last =
+      let ours : requested own by.request ≡ requested thread call.request = cc only at_place in
+      let is_after : rest ≡ after = cc only at_place in
+      let (own_thread, own_request) = both_named ours in
+      rw (own_thread, own_request)
+        (steps (requests thread call) (
+          fails_later later (rw is_after last) (record {
+            fewer = λ _ lives. lives;
+            same = λ one differs.
+                let apart : eqb own one ≡ false = grind_qf only (differs, own_thread) in
+                rw (differs, apart) refl;
+            actual = by;
+            left = acted_on by;
+            is_actual = own_request;
+            is_under_way = rw own_thread (itself thread);
+            would_fail = itself thread ∙ ap (under_way call) (acts_less by own_request);
+            closes = λ closing. inl (rw (own_request, closing) refl);
+          })))
+
+  pub may_fail : {inherited : Descriptors} {trace : List Event}
+      → IsRunFrom inherited trace
+      → IsPending thread call.request trace
+      → IsRunFrom inherited (trace ++ [ replied thread call ])
+  may_fail runs it = asks_then_fails runs it.before it.after it.is_it it.is_last

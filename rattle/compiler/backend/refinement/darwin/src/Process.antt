@@ -31,6 +31,7 @@ from RattleFunction.Processor use Rights, pages_16k, plain
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use any, bind, is_some, only_if
+from RattleLinuxDescriptors.Table use IsRunFrom
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Buffered, assigned
 from RattleThreads.Kernel use
@@ -334,6 +335,8 @@ mod _ (launch : DarwinLaunch) where
           → ((address : ℕ)
               → in_ranges it.filled address ≡ true
               → (now.perms address).writable ≡ true)
+          -- It gives no number that is still open.
+          → IsRunFrom launch.descriptors (now.trace ++ [ replied id event ])
           → trunc (returned_bits row.result) value ≡ result_value row.result event.result
           → Works (awaiting row it sent before) before value (
               with_result before event.result (record now {
@@ -510,7 +513,7 @@ mod _ (launch : DarwinLaunch) where
   works_keep_wx (maps_pages _ _ _ _ _ _ _ _) fine = λ a. grind_qf only (fine a)
   works_keep_wx (unmaps_pages _ _ _ _) fine = λ a. grind_qf only (fine a)
   works_keep_wx (starts_thread _ _ _ _ _ _ _ _ _) fine = λ a. grind_qf only (fine a)
-  works_keep_wx {before = before} (replies event _ _ _ _ _) fine =
+  works_keep_wx {before = before} (replies event _ _ _ _ _ _) fine =
       λ a. rw (result_keeps_perms before event.result _) (fine a)
   works_keep_wx (tells_errno _) fine = fine
   works_keep_wx (tells_thread _ _ _ _) fine = fine
@@ -567,7 +570,7 @@ mod _ {launch : DarwinLaunch} where
       {next : DarwinProcess}
       → Works launch now id task before value next
       → next.was_killed ≡ now.was_killed
-  works_keep_kills {before = before} (replies event _ _ _ _ _) =
+  works_keep_kills {before = before} (replies event _ _ _ _ _ _) =
       result_keeps_kills before event.result _
   works_keep_kills (maps_pages _ _ _ _ _ _ _ _) = refl
   works_keep_kills (unmaps_pages _ _ _ _) = refl

@@ -54,6 +54,7 @@ pub mod Straight
 pub mod Requests
 pub mod Runs
 pub mod RuntimeStubs
+pub mod Operands
 pub mod NamedStubs
 pub mod Stubs
 pub mod Alone

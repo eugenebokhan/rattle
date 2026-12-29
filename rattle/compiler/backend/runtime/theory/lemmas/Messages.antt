@@ -6,14 +6,13 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌, ◌≤◌
 from Rattle.linux.specs.Lemmas.Listed use
     Fields, as_listed, attribute_at, fields_at, find_attribute, find_by_fields, find_indirect,
-    half_from, has_known_flags, if_asked, is_valid_header, is_valid_list, list_service,
-    may_be_listed, message_extras, spread_words, transfer_over, word_from
+    half_from, has_known_flags, if_asked, is_valid_header, list_service, message_extras,
+    spread_words
 from Rattle.runtime_theory.specs.Lemmas.Simple use cleared
 from Rattle.runtime_theory.specs.Lemmas.SystemCalls use AreHeld, is_a_transfer
-from Rattle.runtime_theory.specs.Lemmas.Vectored use
-    LiesAt, are_listed, bind_found, either_shared, has_number, is_public, is_shared, list_is_named,
-    list_is_shared, same_sizes, same_test
+from Rattle.runtime_theory.specs.Lemmas.Vectored use list_is_named, list_is_shared
 from Rattle.runtime_theory.specs.Linux use Means, to_use_list
+from RattleDenotation.Lists use buffers_in, list_at, list_footprint, may_list, pointer_in
 from RattleDenotation.Operands use no_load
 from RattleDenotation.Platform use Buffer, Footprint
 from RattleFunction.Agreement use Encodes
@@ -21,7 +20,7 @@ from RattleFunction.Operations use IsShared
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Bytes, Range, from_offset, range, read_digits, read_provenance
 from RattleLanguage.Options use all, only_if
-from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use u32, u64
 from RattleLanguage.Value use Pointer, Provenance, Value, int, ptr, uninit
 from RattleLinux.Attributes use spread
@@ -31,10 +30,12 @@ from RattleLinux.Proofs use
     Indirect, Row, attribute_row, by_attribute, by_header, by_list, indirect_call, indirect_calls,
     indirect_row, kinds_of, message_flags, message_row
 from RattleLinux.Row use narrow_bits
-from RattleLinux.Vectored use
-    at_cursor, at_offset, buffers_in, list_at, list_footprint, may_list, pointer_in, with_flags
+from RattleLinux.Vectored use at_cursor, at_offset, with_flags
 from RattleMemory.Memory use Memory
 from RattleThreads.Kernel use Service, finds_transfer, sent_from
+from RattleThreads.Listed use is_valid_list, may_be_listed, transfer_over, word_from
+from RattleThreads.Proofs.Listed use
+    LiesAt, are_listed, either_shared, has_number, is_public, is_shared, same_sizes, same_test
 from RattleThreads.Proofs.Operands use HoldsFirst, IsHeldAs, are_passed, by_bool, one_more_shared
 from RattleThreads.Proofs.Protocol use ranges_of
 from RattleThreads.Stubs use AllShared, IsStored, loads_of, transfer_of, with_loads

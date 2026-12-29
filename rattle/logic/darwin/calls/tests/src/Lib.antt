@@ -3,16 +3,19 @@
 
 -- Tests for `RattleDarwin` lookup, exit flags, `errno` replies, and refusal independence.
 
+from Prim.Native.Nat use ℕ
 from Prim.Native.String use String
 from RattleDarwin.SystemCalls use darwin_calls
-from RattleDenotation.Platform use SystemCall, map_refused
+from RattleDenotation.Platform use Buffer, Footprint, SystemCall, map_refused
 from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Bytes
 from RattleLanguage.Options use bind, is_some
 from RattleLanguage.Syntax use i32, u32, u64, u8
-from RattleLanguage.Value use Pointer, Value, no_provenance, ptr, uninit
-from std.Bool use false, true
-from std.List use List, [], ◌∷◌
-from std.Option use none, some
+from RattleLanguage.Value use Pointer, Value, byte, no_provenance, ptr, uninit
+from native.List use get_or
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
 abbrev has_call : String → Type 0
@@ -194,3 +197,70 @@ pub open_refuses_a_path_without_its_zero :
     elim (darwin_calls "open") [ some call ↦ call.accepts [ [ 47, 116, 109, 112 ] ] | none ↦ true ]
     ≡ false
 open_refuses_a_path_without_its_zero = refl
+
+-- ## A list of buffers
+
+-- Two buffers of 3 and 2 bytes, at 8192 and 12288.
+abbrev two_buffers : Bytes
+two_buffers i =
+    byte
+      (get_or
+        ([ 0, 32, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0 ]
+          ++ [ 0, 48, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0 ])
+        i 0)
+      no_provenance
+
+abbrev at : ℕ → Pointer
+at address = record { address = address; provenance = no_provenance }
+
+abbrev both : List Buffer
+both = [ record { start = at 8192; size = 3 }, record { start = at 12288; size = 2 } ]
+
+abbrev footprint_of : String → List Value → Option Footprint
+footprint_of name operands =
+    bind (darwin_calls name) λ call. call.footprint (λ _. uninit) two_buffers operands
+
+abbrev listing : (rest : List Value) → List Value
+listing rest = Value.int u32 (pos 5) ∷ ptr (at 4096) ∷ Value.int u32 (pos 2) ∷ rest
+
+pub writev_sends_each_buffer :
+    footprint_of "writev" (listing [])
+    ≡ some (record { arguments = [ 5, 2, 3, 2 ]; sent = both; filled = [] })
+writev_sends_each_buffer = refl
+
+pub preadv_shows_its_offset :
+    footprint_of "preadv" (listing [ Value.int u64 (pos 70) ])
+    ≡ some (record { arguments = [ 5, 2, 70, 3, 2 ]; sent = []; filled = both })
+preadv_shows_its_offset = refl
+
+pub writev_takes_no_offset : footprint_of "writev" (listing [ Value.int u64 (pos 70) ]) ≡ none
+writev_takes_no_offset = refl
+
+-- A read fills the first buffer before the second, so this one can't have used four bytes.
+abbrev reads : (count : ℕ) (received : List (List ℕ)) → Bool
+reads count received = elim (darwin_calls "readv") [
+  | none ↦ false
+  | some call ↦ call.allows [] (record {
+    request = record { name = "readv"; arguments = [ 5, 2, 3, 2 ]; sent = [] };
+    received = received;
+    result = pos count;
+  })
+]
+
+pub readv_fills_in_order :
+    (reads 4 [ [ 1, 2, 3 ], [ 4 ] ] ≡ true) × (reads 4 [ [ 1, 2 ], [ 3, 4 ] ] ≡ false)
+readv_fills_in_order = (refl, refl)
+
+-- A command that isn't listed is undefined, and no program may send a signal.
+abbrev asks_fcntl : (command : ℕ) → List Value
+asks_fcntl command =
+    [ Value.int u32 (pos 1), Value.int u32 (pos command), Value.int u64 (pos 4096) ]
+
+pub fcntl_takes_known_commands :
+    (footprint_of "fcntl" (asks_fcntl 3)
+      ≡ some (record { arguments = [ 1, 3, 4096 ]; sent = []; filled = [] }))
+    × (footprint_of "fcntl" (asks_fcntl 50) ≡ none)
+fcntl_takes_known_commands = (refl, refl)
+
+pub signals_are_not_offered : (darwin_calls "kill" ≡ none) × (darwin_calls "sigaction" ≡ none)
+signals_are_not_offered = (refl, refl)

@@ -7,6 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ
 from Prim.Native.String use String
 from RattleCallTable.Abi.Sysno use Sysno
 from RattleCallTable.Linux.External.Signature use Param, Result
+from RattleDenotation.Lists use buffers_in, list_at, list_footprint, may_list, pointer_in
 from RattleDenotation.Operands use
     Extent, Kind, add_operand, add_operands, add_or_skip, any_bytes, buffer_at, input, is_missing,
     keeps_apart, may_be_null, narrow, no_load, number_at, output, path, updated, wide
@@ -25,8 +26,7 @@ from RattleLinux.Proofs use
 from RattleLinux.SystemCalls use
     address_at, exit_operands, is_joined, linux_calls, may_take, report, same_name
 from RattleLinux.Vectored use
-    Position, at_cursor, at_offset, buffers_in, list_at, list_footprint, may_list, options_in,
-    pointer_in, vectored, vectored_footprint, with_flags
+    Position, at_cursor, at_offset, options_in, vectored, vectored_footprint, with_flags
 from RattleMirOptimizer.BlockIds use
     CallsIgnoreIds, KeepsApart, in_buffer, in_footprint, in_pointer, in_value, map_some
 from RattleMirOptimizer.Proofs.BlockIds.Layouts use digits_stay, read_provenance_moves

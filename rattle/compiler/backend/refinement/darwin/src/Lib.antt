@@ -11,6 +11,7 @@ pub mod LibSystem
 pub mod Traces
 pub mod Process
 pub mod Services
+pub mod Descriptors
 pub mod Executable
 pub mod Follows
 pub mod Claim

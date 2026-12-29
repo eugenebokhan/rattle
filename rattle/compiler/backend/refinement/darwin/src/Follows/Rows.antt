@@ -7,20 +7,25 @@ from Prim.Native.Nat use suc, zero, ℕ
 from RattleArm64.Step use Registers
 from RattleArm64.Words use trunc
 from RattleDarwin.Rows use DarwinRow, ResultKind, exit_r, pointer_r, small_r, wide_r, zero_r
-from RattleDarwin.SystemCalls use call_of_row, darwin_calls, is_valid_result, to_system_call
+from RattleDarwin.SystemCalls use
+    call_of_row, darwin_calls, is_valid_result, takes_command, to_system_call
 from RattleDarwinProcess.Dyld use LibSysSym, sym_posix_row
-from RattleDarwinProcess.LibSystem use asked_by, posix_row_of, room_below, transfer_at
-from RattleDenotation.Platform use Event, Exchange
+from RattleDarwinProcess.LibSystem use
+    asked_by, operands_ask, options_from, posix_row_of, room_below, transfer_at, words_at
+from RattleDenotation.Platform use Event, Exchange, SystemRequest
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use only_if
+from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use fits
 from RattleThreads.Kernel use Transfer
+from RattleThreads.Listed use find_list, only_options
+from RattleThreads.Operands use counts_in, itself, resolved_operands, valid_transfer
 from native.Bool use eqb
-from std.Bool use not, true, ◌||◌
-from std.List use List
-from std.Option use none, some, some-injective
+from native.List use drop
+from std.Bool use Bool, not, true, ◌||◌
+from std.List use List, []
+from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 pub is_named : (symbol : LibSysSym) {row : DarwinRow}
@@ -32,11 +37,24 @@ is_named _ never = absurd (cc only never)
 pub allows_valid : (row : DarwinRow) (trace : List Event) (event : Exchange)
     → (to_system_call row).allows trace event ≡ true
     → is_valid_result row.result event.result ≡ true
-allows_valid row trace event allowed = go event.result refl
+allows_valid row trace event allowed = go row event.result refl allowed
   where
-    go : (result : ℤ) → event.result ≡ result → is_valid_result row.result result ≡ true
-    go (pos n) is = grind_qf only (rw is at allowed)
-    go (negsuc n) is = grind_qf only (rw is at allowed)
+    go : (row : DarwinRow) (result : ℤ)
+        → event.result ≡ result
+        → (to_system_call row).allows trace event ≡ true
+        → is_valid_result row.result result ≡ true
+    go (record { list = none; .. }) (pos n) is allowed = grind_qf only (rw is at allowed)
+    go (record { list = none; .. }) (negsuc n) is allowed = grind_qf only (rw is at allowed)
+    go (record { list = some _; .. }) (pos n) is allowed = grind_qf only (rw is at allowed)
+    go (record { list = some _; .. }) (negsuc n) is allowed = grind_qf only (rw is at allowed)
+
+-- A call may always fail.
+pub may_fail : (row : DarwinRow) (trace : List Event) (request : SystemRequest)
+    → (to_system_call row).allows trace
+        (record { request = request; received = []; result = negsuc 0 })
+      ≡ true
+may_fail (record { list = none; .. }) _ _ = refl
+may_fail (record { list = some _; .. }) _ _ = refl
 
 pub is_small :
     (kind : ResultKind) (result : ℤ) → is_valid_result kind result ≡ true → fits i64 result ≡ true
@@ -48,6 +66,53 @@ is_small wide_r (pos n) low = grind_qf only low
 is_small pointer_r (pos n) low = grind_qf only low
 is_small _ (negsuc n) low = grind_qf only low
 
+pub plain_asks : (row : DarwinRow) (word bytes : ℕ → ℕ)
+    → row.list ≡ none
+    → operands_ask row word bytes
+      ≡ bind
+          (valid_transfer itself
+            (to_system_call row).accepts
+            row.name bytes
+            (resolved_operands itself row.params word bytes))
+          λ it. only_if (takes_command row it.arguments) it
+plain_asks row word bytes no_list = rw no_list refl
+
+pub vectored_asks : (row : DarwinRow) (fills : Bool) (word bytes : ℕ → ℕ)
+    → row.list ≡ some fills
+    → operands_ask row word bytes
+      ≡ find_list fills
+          (only_options row.name (options_from word 3 (drop 3 row.params)))
+          (counts_in row.params word)
+          bytes
+vectored_asks row fills word bytes has_list = rw has_list refl
+
+was_taken : (asked : Option Transfer) (takes : Transfer → Bool) {it : Transfer}
+    → bind asked (λ own. only_if (takes own) own) ≡ some it
+    → asked ≡ some it
+was_taken asked takes is =
+    let (own, found, taken) = bind_found asked (λ own. only_if (takes own) own) is in
+    found ∙ ap some (only_if_found _ _ taken).1
+
+asks_by_name : (row : DarwinRow) (word bytes : ℕ → ℕ) {it : Transfer}
+    → operands_ask row word bytes ≡ some it
+    → it.name ≡ row.name
+asks_by_name row word bytes {it} is = either row.list refl
+  where
+    name_of : {own : Transfer} → own ≡ it → it.name ≡ own.name
+    name_of same = sym (ap (λ (it : Transfer). it.name) same)
+
+    either : (list : Option Bool) → row.list ≡ list → it.name ≡ row.name
+    either none no_list =
+        let asked : valid_transfer itself (to_system_call row).accepts row.name bytes
+              (resolved_operands itself row.params word bytes)
+            ≡ some it =
+          was_taken _ (λ own. takes_command row own.arguments)
+            (sym (plain_asks row word bytes no_list) ∙ is) in
+        name_of (only_if_found _ _ asked).1
+    either (some fills) has_list =
+        let asked = sym (vectored_asks row fills word bytes has_list) ∙ is in
+        name_of (only_if_found _ _ asked).1
+
 pub keeps_name : (row : DarwinRow) (r : Registers) (bytes : ℕ → ℕ) {it : Transfer}
     → transfer_at row r bytes ≡ some it
     → (it.name ≡ row.name) × (it.lent ≡ some (record { bytes = room_below r; returns_to = none }))
@@ -56,6 +121,6 @@ keeps_name row r bytes {it} is =
     let whole = some-injective _ _ same in
     let (_, _, passed) =
       bind_found (only_if (not row.is_report || eqb (trunc 32 (r.x 0)) 2) tt) _ found in
-    let (_, own) = only_if_found _ _ passed in
-    (sym (ap (λ (it : Transfer). it.name) whole) ∙ sym (ap (λ (it : Transfer). it.name) own),
+    (sym (ap (λ (it : Transfer). it.name) whole)
+        ∙ asks_by_name row (words_at row r bytes) bytes passed,
       sym (ap (λ (it : Transfer). it.lent) whole))

@@ -1,0 +1,92 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a system call means for MIR if it takes a list of buffers, as `readv` does. A request shows
+-- the descriptor, the list's length, any options and then each buffer's size.
+
+from Prim.Native.Nat use min, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleDenotation.Operands use no_load
+from RattleDenotation.Platform use Buffer, Footprint, SystemCall
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Bytes, from_offset, read_digits, read_provenance
+from RattleLanguage.Options use all, only_if, ◌>>=◌
+from RattleLanguage.Value use Pointer, Value, int, ptr
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use refl
+
+-- The number with these digits, the lowest first.
+abbrev pub of_digits : (base : ℕ) → List ℕ → ℕ
+of_digits _ [] = 0
+of_digits base (digit ∷ rest) = digit + base * of_digits base rest
+
+abbrev pub list_at : Pointer → (count : ℕ) → Buffer
+list_at start count = record { start = start; size = 16 * count }
+
+abbrev pub pointer_in : Bytes → Option Pointer
+pointer_in bytes = do
+  address ← read_digits 8 bytes
+  some (record { address = address; provenance = read_provenance 8 bytes })
+
+-- Each item is a pointer and then a size.
+abbrev pub buffers_in : (count : ℕ) (list : Bytes) → Option (List Buffer)
+buffers_in zero _ = some []
+buffers_in (suc count) list = do
+  start ← pointer_in list
+  size ← read_digits 8 (from_offset 8 list)
+  rest ← buffers_in count (from_offset 16 list)
+  some (record { start = start; size = size } ∷ rest)
+
+abbrev pub is_before : Buffer → Buffer → Bool
+is_before a b = leb (a.start.address + a.size) b.start.address
+
+-- An empty buffer starts at 0 or 1, since Linux checks its address and MIR may put a block anywhere.
+-- Buffers may overlap, but none may fill the list.
+abbrev pub may_list : (fills : Bool) (list it : Buffer) → Bool
+may_list fills list it =
+    (ltb 0 it.size || leb it.start.address 1)
+    && (not fills || is_before list it || is_before it list)
+
+abbrev pub list_footprint : (fills : Bool) (descriptor : ℕ)
+    → Pointer
+    → (count : ℕ) (options : List ℕ) (list : Bytes) → Option Footprint
+list_footprint fills descriptor start count options list = do
+  buffers ← buffers_in count list
+  only_if (leb count 1024 && all (may_list fills (list_at start count)) buffers) (record {
+    arguments = descriptor ∷ count ∷ options ++ map (λ (it : Buffer). it.size) buffers;
+    sent = cond fills [] buffers;
+    filled = cond fills buffers [];
+  })
+
+abbrev pub sizes_in : (arguments : List ℕ) → List ℕ
+sizes_in arguments = drop (length arguments - get_or arguments 1 0) arguments
+
+-- A success has used that many bytes, and all of each buffer before any of the next.
+abbrev pub has_used : (count : ℕ) (sizes : List ℕ) (contents : List (List ℕ)) → Bool
+has_used count [] _ = eqb count 0
+has_used count (size ∷ sizes) contents =
+    leb (min count size) (length (get_or contents 0 []))
+    && has_used (count - size) sizes (drop 1 contents)
+
+abbrev pub list_call :
+    (fills : Bool) (may_succeed : (result : ℕ) → Bool)
+    (footprint : (list : Bytes) → List Value → Option Footprint)
+    → SystemCall
+list_call fills may_succeed footprint = record {
+  header = λ _. no_load;
+  list = λ _. elim [ _ ∷ ptr start ∷ int _ (pos count) ∷ _ ↦ list_at start count | _ ↦ no_load ];
+  footprint = λ _. footprint;
+  accepts = λ _. true;
+  exits = false;
+  allows = λ _ call. elim call.result [
+    | pos count ↦
+        may_succeed count
+        && has_used count (sizes_in call.request.arguments)
+            (cond fills call.received call.request.sent)
+    | negsuc error ↦ ltb error 4095
+  ];
+  can_answer = λ _ _. (negsuc 0, refl, refl);
+}

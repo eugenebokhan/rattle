@@ -25,6 +25,7 @@ from RattleGuarantees.Guarantee use main_call
 from RattleLanguage.Syntax use Function, FunctionId, Ty, u8
 from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Types use scalar
+from RattleLinuxDescriptors.Table use IsRunFrom
 use RattleMachine.Fairness as Mir
 from native.Bool use leb, ltb
 from native.List use get_or-take, take
@@ -44,6 +45,10 @@ pub record RunsAs (source : Source) (may_hang : HangingCalls) (launch : DarwinLa
     (start : DarwinProcess) : Type 0 where
   pub is_defined : Defined launch start
   pub wx_free : (now : DarwinProcess) → DarwinSteps launch start now → HasWxFreePerms now
+  -- The kernel keeps a table of descriptors, which starts as `launch.descriptors`.
+  pub follows_table : (now : DarwinProcess)
+      → DarwinSteps launch start now
+      → IsRunFrom launch.descriptors (snapshot now).trace
   pub is_explained :
       (now : DarwinProcess) → DarwinSteps launch start now → MayShow source (snapshot now)
   pub is_allowed : (run : DarwinRun launch start)

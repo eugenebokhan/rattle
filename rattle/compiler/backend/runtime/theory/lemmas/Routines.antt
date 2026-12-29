@@ -38,7 +38,6 @@ from Rattle.runtime_theory.specs.Lemmas.Threads use child_begins, site_of, stack
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Routine use clock_request, falls_through, reads_clock
 from Rattle.runtime_theory.specs.Lemmas.Vdso.Row use
     clock_row, finds_clock_transfer, is_clock_row, is_not_clock, is_usual_clock
-from Rattle.runtime_theory.specs.Lemmas.Vectored use is_shared
 from Rattle.runtime_theory.specs.Lemmas.Words use
     read_bool, read_u8, sign_of, takes_a_register, times_out, wakes_enough, word_of_register,
     words_taken, write_i64, write_pointer, write_unit
@@ -70,6 +69,7 @@ from RattleLinux.SystemCalls use exit_group, same_name
 from RattleThreads.Build use Build, IsRegion, Region, region_in, setting_of, source_in
 from RattleThreads.Kernel use IsEnough, Service, Transfer, finds_transfer, wakes
 from RattleThreads.Operands use counts_in, itself
+from RattleThreads.Proofs.Listed use is_shared
 from RattleThreads.Proofs.Operands use IsHeldAs, are_passed
 use RattleThreads.Stubs
 from RattleThreads.Stubs use

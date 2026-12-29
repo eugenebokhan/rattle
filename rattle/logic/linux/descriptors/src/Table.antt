@@ -1,8 +1,9 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Linux's table of descriptors, in which each number is unique at any time. A call acts on a number
--- in one step, as if under a lock, at some time between its request and its reply.
+-- The kernel's table of descriptors, in which each number is unique at any time. A call acts on a
+-- number in one step, as if under a lock, at some time between its request and its reply. The names
+-- are Linux's and Darwin's.
 --
 -- No contract or verdict assumes it. The compiler's theorem proves it of an executable's runs.
 
@@ -32,12 +33,15 @@ mod _ (request : SystemRequest) where
   argument index = get_or request.arguments index 0
 
   -- `signalfd4` has that name only if it is passed -1, and then it returns a new one.
+  -- Darwin has one `fcntl`, of which `F_DUPFD` and `F_DUPFD_CLOEXEC` return one.
   abbrev pub is_like_openat : Bool
-  is_like_openat = is_among [ "open", "openat2", "creat", "dup", "socket", "accept", "accept4",
-      "epoll_create", "epoll_create1", "eventfd", "eventfd2", "timerfd_create", "inotify_init",
-      "inotify_init1", "memfd_create", "mq_open", "pidfd_open", "pidfd_getfd", "open_tree",
-      "open_tree_attr", "fsopen", "fsmount", "fspick", "fcntl_dupfd", "fcntl_dupfd_cloexec",
-      "signalfd4", "landlock_create_ruleset", "accept4_no_address" ]
+  is_like_openat =
+      is_among [ "open", "openat2", "creat", "dup", "socket", "accept", "accept4", "kqueue",
+        "epoll_create", "epoll_create1", "eventfd", "eventfd2", "timerfd_create", "inotify_init",
+        "inotify_init1", "memfd_create", "mq_open", "pidfd_open", "pidfd_getfd", "open_tree",
+        "open_tree_attr", "fsopen", "fsmount", "fspick", "fcntl_dupfd", "fcntl_dupfd_cloexec",
+        "signalfd4", "landlock_create_ruleset", "accept4_no_address" ]
+      || is_among [ "fcntl" ] && (eqb (argument 1) 0 || eqb (argument 1) 67)
 
   abbrev pub returns_one : Bool
   returns_one = is_named "openat" request.name || is_like_openat

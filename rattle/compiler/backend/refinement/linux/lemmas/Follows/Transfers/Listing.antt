@@ -19,11 +19,11 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Read use still_holds
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use AreInside, AreLow, all_scattered
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use
     length_of_numbers, numbers_are_bytes, offset_address, same_length, take_all
-from Rattle.linux.specs.Lemmas.Listed use is_valid_list, listed, may_be_listed
 from Rattle.linux.specs.Observe use numbers, words_in
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all
 from RattleThreads.Kernel use filled_with, fits_buffers
+from RattleThreads.Listed use is_valid_list, listed, may_be_listed
 from X86.Base.Bits use Byte, ofNat, toNat
 from X86.Base.Prelude use compareNat, ◌≤ᵇ◌
 from X86.State.Translation use AccessKind

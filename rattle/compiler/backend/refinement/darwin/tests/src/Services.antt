@@ -19,10 +19,11 @@ from RattleDarwinProcess.LibSystem use
 from RattleDarwinProcess.Services use OwnAnswer, Setup, gone_back, own_service, spoils, trap_service
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use range
-from RattleLanguage.Options use bind
+from RattleLanguage.Options use bind, is_some
 from RattleThreads.Kernel use
     LentStack, Service, Transfer, claims_stack, ends_process, ends_thread, maps, pauses, sets_up,
     starts_thread, waits, wakes
+from RattleThreads.Listed use word_from
 from RattleThreads.Operands use path_size
 from native.Bool use eqb
 from native.List use get_or
@@ -65,6 +66,12 @@ pub open_reads_its_mode :
 unfolding path_size
 open_reads_its_mode = refl
 
+-- `F_GETFL` has an answer. `F_GETPATH` would write to the address that its number is.
+pub fcntl_takes_known_commands :
+    (is_some (transfer "fcntl" [ 1, 3 ] λ _. 0) ≡ true)
+    × (is_some (transfer "fcntl" [ 1, 50 ] λ _. 0) ≡ false)
+fcntl_takes_known_commands = (refl, refl)
+
 pub read_fills :
     transfer "read" [ 2 ^ 32 + 1, 0x9000, 3 ] (λ _. 0)
     ≡ some (record {
@@ -76,6 +83,22 @@ pub read_fills :
       lent = lent;
     })
 read_fills = refl
+
+-- The list has 3 bytes at 0x9000 and 2 at 0x9800. Only the low half of a C `int` counts.
+pub preadv_fills_its_list :
+    transfer "preadv" [ 5, 0x8800, 2 ^ 32 + 2, 70 ] (
+      write_le 8 0x9000 0x8800
+        (write_le 8 3 0x8808 (write_le 8 0x9800 0x8810 (write_le 8 2 0x8818 λ _. 0))))
+    ≡ some (record {
+      name = "preadv";
+      arguments = [ 5, 2, 70, 3, 2 ];
+      sent = [ range 0x8800 32 ];
+      unshown = 1;
+      filled = [ range 0x9000 3, range 0x9800 2 ];
+      lent = lent;
+    })
+unfolding word_from
+preadv_fills_its_list = refl
 
 -- `kevent` counts structures. Its list of changes may be null, and so may its timeout.
 pub kevent_counts_structures :

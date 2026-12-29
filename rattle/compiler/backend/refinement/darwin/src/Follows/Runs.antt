@@ -7,6 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌
 from RattleArm64.Memory use is_drained
 use RattleBehavior.Behavior as Given
 from RattleBehavior.Behavior use HangingCalls
+from RattleDarwinProcess.Descriptors use first_keeps_table, steps_keep_table
 from RattleDarwinProcess.Executable use RunsAs
 from RattleDarwinProcess.Follows.Endings use looks_alike
 from RattleDarwinProcess.Follows.Links use Links, errno_cell
@@ -200,7 +201,10 @@ mod _ (link : Links) where
   defined now steps alive id awake empty =
       let stage = stage_after steps first_stage in
       elim stage.related [
-        | goes_on tied ↦ can_go tied stage.reached empty awake
+        | goes_on tied ↦
+            can_go tied stage.reached
+              (steps_keep_table link.launch steps (first_keeps_table link.launch link.file)) empty
+              awake
         | is_over over ↦ absurd (cc only (rw alive at over.has_ended))
       ]
 
@@ -370,6 +374,8 @@ mod _ (link : Links) where
   runs_as source is_plain may_hang = record {
     is_defined = defined;
     wx_free = λ _ steps. steps_keep_wx link.launch steps (first_is_wx_free link.file link.launch);
+    follows_table = λ _ steps.
+        (steps_keep_table link.launch steps (first_keeps_table link.launch link.file)).runs;
     is_explained = λ now steps.
         let shown : IsShown (plain_source source) (snapshot now) =
           subst (λ it. IsShown it (snapshot now)) is_plain (shows now steps) in

@@ -22,17 +22,20 @@ from RattleDarwinProcess.Process use
     ends_process, ignores_pipe, instruction_at, lands, maps_pages, own_handle, pages_at,
     pages_permit, ready, replies, requests, returns, runs, stays, step_then, tells_errno,
     tells_thread, unmaps_pages
-from RattleDenotation.Platform use Exchange
+from RattleDenotation.Platform use Exchange, replied
 from RattleFunction.Proofs.Blocks use by_test
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use Range, in_range
 from RattleLanguage.Options use all, is_some, ◌>>=◌
+from RattleLinuxDescriptors.Proofs.Checking use by_replaying, replayed
+from RattleLinuxDescriptors.Proofs.SameEvents use same_events
+from RattleLinuxDescriptors.Table use idle
 from RattleThreads.Buffers use Store
 from RattleThreads.Kernel use in_ranges, request_for, sent_from
 from RattleThreads.Machine use Label
 from native.Bool use all_below, eqb, leb, ltb, of_all_below
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
 
@@ -263,11 +266,15 @@ mod _ (launch : DarwinLaunch) where
           (in_parts (λ address. (now.perms address).readable) it.sent reads)
           (in_parts (λ address. (now.perms address).writable) it.filled writes))
     allowed ← checked ((to_system_call row).allows asked.0.trace event)
+    let answered = asked.0.trace ++ [ replied 0 event ]
+    fits_table ← checked (
+        same_events (replayed answered (record { live = launch.descriptors; calls = λ _. idle }))
+          answered)
     exact ← checked (eqb (trunc (returned_bits row.result) value) value)
     (last, rest) ← comes_back {now = asked.0} (awaiting row it sent before) value live refl (
         replies event refl allowed refl
           (in_parts (λ address. (now.perms address).writable) it.filled writes)
-          (grind_qf only exact))
+          (by_replaying launch.descriptors answered fits_table) (grind_qf only exact))
     some (last, append asked.1 rest)
 
   abbrev pub run_calls : List Answer → Answer

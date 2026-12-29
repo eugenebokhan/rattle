@@ -1,0 +1,101 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A test of whether two traces are the same.
+
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Platform use
+    Event, Exchange, SystemRequest, map_refused, replied, requested, spawn_refused
+from RattleGuarantees.Calls use is_named
+from RattleIntegers.Integer use eqb_ℤ
+from RattleIntegers.Proofs.Integer use eq_of_parts
+from native.Bool use eqb
+from std.Bool use Bool, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+from text.TextEquality use path_by_compare
+
+mod _ {A : Type 0} (same : A → A → Bool) where
+  abbrev pub same_list : List A → List A → Bool
+  same_list [] [] = true
+  same_list (a ∷ left) (b ∷ right) = same a b && same_list left right
+  same_list _ _ = false
+
+  pub same_list_eq :
+      ((a b : A) → same a b ≡ true → a ≡ b)
+      → (left right : List A) → same_list left right ≡ true
+      → left ≡ right
+  same_list_eq _ [] [] _ = refl
+  same_list_eq _ [] (_ ∷ _) never = absurd (cc only never)
+  same_list_eq _ (_ ∷ _) [] never = absurd (cc only never)
+  same_list_eq exact (a ∷ left) (b ∷ right) is =
+      let first : a ≡ b = exact a b (grind_qf only is) in
+      let rest : left ≡ right = same_list_eq exact left right (grind_qf only is) in
+      rw (first, rest) refl
+
+pub same_numbers_eq : (left right : List ℕ) → same_list eqb left right ≡ true → left ≡ right
+same_numbers_eq = same_list_eq eqb λ _ _ is. grind_qf only is
+
+abbrev same_bytes : List (List ℕ) → List (List ℕ) → Bool
+same_bytes = same_list (same_list eqb)
+
+same_bytes_eq : (left right : List (List ℕ)) → same_bytes left right ≡ true → left ≡ right
+same_bytes_eq = same_list_eq (same_list eqb) same_numbers_eq
+
+abbrev same_request : SystemRequest → SystemRequest → Bool
+same_request a b =
+    is_named a.name b.name && same_list eqb a.arguments b.arguments && same_bytes a.sent b.sent
+
+same_request_eq : (a b : SystemRequest) → same_request a b ≡ true → a ≡ b
+same_request_eq a b eq =
+    let hn : a.name ≡ b.name = path_by_compare a.name b.name (grind_qf only eq) in
+    let ha : a.arguments ≡ b.arguments =
+      same_numbers_eq a.arguments b.arguments (grind_qf only eq) in
+    let hs : a.sent ≡ b.sent = same_bytes_eq a.sent b.sent (grind_qf only eq) in
+    rw (hn, ha, hs) refl
+
+abbrev same_exchange : Exchange → Exchange → Bool
+same_exchange a b =
+    same_request a.request b.request && same_bytes a.received b.received && eqb_ℤ a.result b.result
+
+same_exchange_eq : (a b : Exchange) → same_exchange a b ≡ true → a ≡ b
+same_exchange_eq a b eq =
+    let hr : a.request ≡ b.request = same_request_eq a.request b.request (grind_qf only eq) in
+    let hv : a.received ≡ b.received = same_bytes_eq a.received b.received (grind_qf only eq) in
+    let hz : a.result ≡ b.result = eq_of_parts a.result b.result (grind_qf only eq) in
+    rw (hr, hv, hz) refl
+
+abbrev same_event : Event → Event → Bool
+same_event (requested t1 r1) (requested t2 r2) = eqb t1 t2 && same_request r1 r2
+same_event (replied t1 e1) (replied t2 e2) = eqb t1 t2 && same_exchange e1 e2
+same_event (map_refused s1) (map_refused s2) = eqb s1 s2
+same_event (spawn_refused s1) (spawn_refused s2) = eqb s1 s2
+same_event _ _ = false
+
+same_event_eq : (a b : Event) → same_event a b ≡ true → a ≡ b
+same_event_eq (requested t1 r1) (requested t2 r2) eq =
+    let ht : t1 ≡ t2 = grind_qf only eq in
+    let hr : r1 ≡ r2 = same_request_eq r1 r2 (grind_qf only eq) in rw (ht, hr) refl
+same_event_eq (replied t1 e1) (replied t2 e2) eq =
+    let ht : t1 ≡ t2 = grind_qf only eq in
+    let he : e1 ≡ e2 = same_exchange_eq e1 e2 (grind_qf only eq) in rw (ht, he) refl
+same_event_eq (map_refused s1) (map_refused s2) eq = ap map_refused (grind_qf only eq)
+same_event_eq (spawn_refused s1) (spawn_refused s2) eq = ap spawn_refused (grind_qf only eq)
+same_event_eq (requested _ _) (replied _ _) never = absurd (cc only never)
+same_event_eq (requested _ _) (map_refused _) never = absurd (cc only never)
+same_event_eq (requested _ _) (spawn_refused _) never = absurd (cc only never)
+same_event_eq (replied _ _) (requested _ _) never = absurd (cc only never)
+same_event_eq (replied _ _) (map_refused _) never = absurd (cc only never)
+same_event_eq (replied _ _) (spawn_refused _) never = absurd (cc only never)
+same_event_eq (map_refused _) (requested _ _) never = absurd (cc only never)
+same_event_eq (map_refused _) (replied _ _) never = absurd (cc only never)
+same_event_eq (map_refused _) (spawn_refused _) never = absurd (cc only never)
+same_event_eq (spawn_refused _) (requested _ _) never = absurd (cc only never)
+same_event_eq (spawn_refused _) (replied _ _) never = absurd (cc only never)
+same_event_eq (spawn_refused _) (map_refused _) never = absurd (cc only never)
+
+abbrev pub same_events : List Event → List Event → Bool
+same_events = same_list same_event
+
+pub same_events_eq : (left right : List Event) → same_events left right ≡ true → left ≡ right
+same_events_eq = same_list_eq same_event same_event_eq

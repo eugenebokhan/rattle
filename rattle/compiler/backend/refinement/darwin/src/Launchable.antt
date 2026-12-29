@@ -122,6 +122,7 @@ sample_launch file = record {
   return_to = 0;
   table = sample_table;
   ignores_pipe = false;
+  descriptors = λ n. ltb n 3;
 }
 
 pub launchable : (dest : Destination) (file : MachOFile)

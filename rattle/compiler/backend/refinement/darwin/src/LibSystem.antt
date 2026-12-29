@@ -8,18 +8,20 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
 from RattleArm64.Step use Registers
 from RattleArm64.Words use read_le, trunc
 from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, pointer_r, wide_r
-from RattleDarwin.SystemCalls use to_system_call
+from RattleDarwin.SystemCalls use takes_command, to_system_call
 from RattleDarwinProcess.Dyld use
     LibSysSym, PthreadQuery, stack_addr, stack_extent, sym_os_sync_wait, sym_os_sync_wait_deadline,
     sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_posix_row,
     sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
+from RattleDenotation.Operands use Kind
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use bind, is_some, only_if
 from RattleThreads.Kernel use Transfer
-from RattleThreads.Operands use itself, resolved_operands, valid_transfer
+from RattleThreads.Listed use find_list, only_options
+from RattleThreads.Operands use counts_in, itself, resolved_operands, valid_transfer
 from native.Bool use all_below, eqb, ltb
-from native.List use get_elem?, length
+from native.List use drop, get_elem?, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -207,11 +209,28 @@ words_at row r bytes index =
     cond (row.last_is_variadic && eqb (suc index) (length row.params)) (read_le 8 bytes r.sp)
       (cond (ltb index (length row.params)) (r.x (index + cond row.is_report 1 0)) 0)
 
+-- The words of what follows a list.
+abbrev pub options_from : (word : ℕ → ℕ) (index : ℕ) → List Kind → List ℕ
+options_from _ _ [] = []
+options_from word i (_ ∷ rest) = word i ∷ options_from word (suc i) rest
+
+abbrev pub operands_ask : DarwinRow → (word bytes : ℕ → ℕ) → Option Transfer
+operands_ask row word bytes = elim row.list [
+  | none ↦
+      bind
+        (valid_transfer itself (to_system_call row).accepts row.name bytes
+          (resolved_operands itself row.params word bytes))
+        λ it. only_if (takes_command row it.arguments) it
+  | some fills ↦
+      find_list fills (only_options row.name (options_from word 3 (drop 3 row.params)))
+        (counts_in row.params word) bytes
+]
+
 -- What a call sends and where its reply goes, going by the caller's registers, stack and paths.
 abbrev pub asked_by : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer
-asked_by row r bytes = bind (only_if (not row.is_report || eqb (trunc 32 (r.x 0)) 2) tt) λ _.
-    valid_transfer itself (to_system_call row).accepts row.name bytes
-      (resolved_operands itself row.params (words_at row r bytes) bytes)
+asked_by row r bytes =
+    bind (only_if (not row.is_report || eqb (trunc 32 (r.x 0)) 2) tt)
+      λ _. operands_ask row (words_at row r bytes) bytes
 
 -- The stack holds a variadic argument, so the call reads that along with its buffers. It may use its
 -- caller's stack until the caller has its answer.
@@ -220,7 +239,7 @@ transfer_at row r bytes =
     let passed = cond row.last_is_variadic [ range r.sp 8 ] [] in
     bind (asked_by row r bytes) λ it. some (record it {
       sent = passed ++ it.sent;
-      unshown = length passed;
+      unshown = length passed + it.unshown;
       lent = some (record { bytes = room_below r; returns_to = none });
     })
 

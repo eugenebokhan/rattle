@@ -37,8 +37,7 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Vectored use serves_list
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use offset_address, truncated
 from Rattle.linux.specs.Lemmas.Listed use
     Fields, as_listed, extras_of, fields_at, find_by_fields, find_indirect, find_message, half_from,
-    has_known_flags, indirect_name, is_valid_header, is_valid_list, list_transfer, listed,
-    may_be_listed, message_extras, word_from
+    has_known_flags, indirect_name, is_valid_header, message_extras
 from Rattle.linux.specs.Lemmas.Reports use message_is_no_report, shows_whole
 from Rattle.linux.specs.Observe use
     as_number, is_ordinary_arg, numbers, sent_in, sizes_stack, takes_list
@@ -54,6 +53,7 @@ from RattleLists.Cases use both_true, both_true as and_right, by_test
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use no_patch, seen_by
 from RattleThreads.Kernel use Transfer, bytes_in, finds_transfer, sent_from, transfers
+from RattleThreads.Listed use is_valid_list, list_transfer, listed, may_be_listed, word_from
 from RattleThreads.Machine use by_kernel, entered, gathers, holding, in_kernel
 from RattleThreads.Runs use stays, then_steps
 from RattleX86Words.Proofs.Words use word_arithmetic as words

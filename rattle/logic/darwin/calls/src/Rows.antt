@@ -11,6 +11,7 @@ from RattleDenotation.Operands use
     updated, wide
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
 
 -- `zero_r` and `small_r` are C `int`s, `wide_r` a `long`, and `pointer_r` a pointer that is NULL on
 -- failure; all but `pointer_r` are -1 on failure.
@@ -22,6 +23,10 @@ pub record DarwinRow : Type 0 where
   pub symbol : String  -- what libSystem exports for it
   pub result : ResultKind
   pub params : List Kind
+  -- Its second operand is a list of buffers, which the call fills or else sends.
+  pub list : Option Bool
+  -- What its second argument may be, or nothing if that may be anything.
+  pub commands : List ℕ
   pub exits : Bool
   -- Apple arm64 passes a variadic argument on the stack, not in a register.
   pub last_is_variadic : Bool
@@ -34,6 +39,8 @@ row name result params = record {
   symbol = "_" +++ name;
   result = result;
   params = params;
+  list = none;
+  commands = [];
   exits = false;
   last_is_variadic = false;
   is_report = false;
@@ -41,6 +48,12 @@ row name result params = record {
 
 abbrev variadic_row : String → ResultKind → List Kind → DarwinRow
 variadic_row name result params = record (row name result params) { last_is_variadic = true }
+
+-- A C `int` says how long the list is.
+abbrev vectored_row : String → (fills : Bool) (rest : List Kind) → DarwinRow
+vectored_row name fills rest = record (row name wide_r ([ narrow, unknown, narrow ] ++ rest)) {
+  list = some fills;
+}
 
 abbrev exit_row : String → DarwinRow
 exit_row name = record (row name exit_r [ narrow ]) { symbol = "__exit"; exits = true }
@@ -51,9 +64,6 @@ stat_size = 144
 
 abbrev timespec_size : ℕ
 timespec_size = 16
-
-abbrev sigaction_size : ℕ
-sigaction_size = 16
 
 -- The size of a `struct kevent`.
 abbrev kevent_size : ℕ
@@ -89,21 +99,25 @@ darwin_rows = [
   exit_row "exit_group",
   -- No other row has this symbol, so a trace can tell a report from any other write.
   record (row "report" wide_r [ sends 1, wide ]) { symbol = "_write$NOCANCEL"; is_report = true },
-  -- File, stream, and vectored I/O. A program can't make a vectored call yet.
+  -- File, stream, and vectored I/O
   row "read" wide_r [ narrow, fills 2, wide ],
   row "write" wide_r [ narrow, sends 2, wide ],
   row "pread" wide_r [ narrow, fills 2, wide, wide ],
   row "pwrite" wide_r [ narrow, sends 2, wide, wide ],
-  row "readv" wide_r [ narrow, unknown, narrow ],
-  row "writev" wide_r [ narrow, unknown, narrow ],
-  row "preadv" wide_r [ narrow, unknown, narrow, wide ],
-  row "pwritev" wide_r [ narrow, unknown, narrow, wide ],
+  vectored_row "readv" true [],
+  vectored_row "writev" false [],
+  vectored_row "preadv" true [ wide ],
+  vectored_row "pwritev" false [ wide ],
   variadic_row "open" small_r [ path, narrow, narrow ],
   variadic_row "openat" small_r [ narrow, path, narrow, narrow ],
   row "close" zero_r [ narrow ],
   row "dup" small_r [ narrow ],
   row "dup2" small_r [ narrow, narrow ],
-  variadic_row "fcntl" small_r [ narrow, narrow, wide ],
+  -- `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` and `F_DUPFD_CLOEXEC`. Some others write to an
+  -- address that they are passed as a number.
+  record (variadic_row "fcntl" small_r [ narrow, narrow, wide ]) {
+    commands = [ 0, 1, 2, 3, 4, 67 ];
+  },
   row "fsync" zero_r [ narrow ],
   row "ftruncate" zero_r [ narrow, wide ],
   row "lseek" wide_r [ narrow, wide, narrow ],
@@ -146,14 +160,11 @@ darwin_rows = [
       ++ room_of 8
       ++ [ may_send (Extent.items 5 1), wide ]),
   row "sysctlbyname" zero_r ([ path ] ++ room_of 8 ++ [ may_send (Extent.items 4 1), wide ]),
-  -- Polling, kqueue & signals
+  -- Polling and kqueue. No row sends a signal or says what one does.
   row "poll" small_r [ updated (Extent.items 1 8) poll_entries, narrow, narrow ],
   row "kqueue" small_r [],
   row "kevent" small_r [ narrow, may_send (Extent.items 2 kevent_size), narrow,
       output (Extent.items 4 kevent_size) true, narrow, may_send (Extent.fixed timespec_size) ],
-  row "sigaction" zero_r
-      [ narrow, may_send (Extent.fixed sigaction_size), may_fill (Extent.fixed sigaction_size) ],
-  row "kill" zero_r [ narrow, narrow ],
   -- BSD sockets
   row "socket" small_r [ narrow, narrow, narrow ],
   row "socketpair" zero_r [ narrow, narrow, narrow, fills_struct 8 ],

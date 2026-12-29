@@ -6,6 +6,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from RattleDenotation.Platform use Event, Exchange, SystemRequest, is_refusal, replied, requested
 from RattleIntegers.Integer use negsuc
+from RattleLinuxDescriptors.Proofs.SameEvents use same_events, same_events_eq
 from RattleLinuxDescriptors.Proofs.Steps use
     bit, either_way, is_close, of_each_thread, one_fewer, times_in
 from RattleLinuxDescriptors.Table use
@@ -96,6 +97,11 @@ pub by_checking : (inherited : Descriptors) (trace : List Event)
     → IsReplayed inherited trace
     → IsRunFrom inherited trace
 by_checking inherited trace same = subst (IsRunFrom inherited) same (replays trace _)
+
+pub by_replaying : (inherited : Descriptors) (trace : List Event)
+    → same_events (replayed trace (record { live = inherited; calls = λ _. idle })) trace ≡ true
+    → IsRunFrom inherited trace
+by_replaying inherited trace same = by_checking inherited trace (same_events_eq _ trace same)
 
 -- ---- Traces that aren't runs
 

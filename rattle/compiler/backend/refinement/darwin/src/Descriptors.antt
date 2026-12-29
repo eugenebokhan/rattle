@@ -1,0 +1,213 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The process keeps to the kernel's table of descriptors, and a call that waits may always fail.
+
+from Prim.Native.Nat use ℕ
+from RattleArm64.Step use Registers
+from RattleDarwinProcess.Launch use DarwinLaunch
+from RattleDarwinProcess.MachO use MachOFile
+use RattleDarwinProcess.Process as Darwin
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinStep, DarwinSteps, DarwinTask, Works, absent, awaiting, blocked,
+    init_process, ready, wake_task, with_result
+from RattleDenotation.Platform use Event, Exchange, SystemRequest, replied, requested
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use any
+from RattleLinuxDescriptors.Proofs.Failing use IsPending, is_of, may_ask
+from RattleLinuxDescriptors.Table use IsRunFrom, stops
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use request_for, sent_from
+from RattleThreads.Machine use Label
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub asked_in : DarwinTask → Option SystemRequest
+asked_in (awaiting _ it sent _) = some (request_for it sent)
+asked_in _ = none
+
+abbrev KeepsAsking : (now next : DarwinProcess) → Type 0
+KeepsAsking now next =
+    (other : ThreadId) (request : SystemRequest)
+    → asked_in (next.tasks other) ≡ some request
+    → asked_in (now.tasks other) ≡ some request
+
+mod _ (launch : DarwinLaunch) where
+  pub record KeepsTable (now : DarwinProcess) : Type 0 where
+    pub runs : IsRunFrom launch.descriptors now.trace
+    pub pending : (id : ThreadId) (request : SystemRequest)
+        → asked_in (now.tasks id) ≡ some request
+        → IsPending id request now.trace
+
+  -- What a returning call does to the trace and to the calls of others.
+  data Quiet (now : DarwinProcess) (id : ThreadId) (next : DarwinProcess) : Type 0 where
+    shows_nothing : next.trace ≡ now.trace → KeepsAsking now next → Quiet now id next
+    shows_reply : (event : Exchange)
+        → next.trace ≡ now.trace ++ [ replied id event ]
+        → next.tasks ≡ now.tasks
+        → IsRunFrom launch.descriptors (now.trace ++ [ replied id event ])
+        → Quiet now id next
+
+  result_keeps_them : (before : Registers) (result : ℤ) (next : DarwinProcess)
+      → ((with_result launch before result next).trace ≡ next.trace)
+        × ((with_result launch before result next).tasks ≡ next.tasks)
+  result_keeps_them _ (pos _) _ = (refl, refl)
+  result_keeps_them _ (negsuc _) _ = (refl, refl)
+
+  -- A thread that runs asks for nothing, and only a sleeper wakes.
+  asks_nothing : (is_own : Bool) (own task : DarwinTask) {request : SystemRequest}
+      → asked_in own ≡ none
+      → asked_in (cond is_own own task) ≡ some request
+      → asked_in task ≡ some request
+  asks_nothing true _ _ quiet never = absurd (cc only (quiet, never))
+  asks_nothing false _ _ _ is = is
+
+  was_asking : (is_woken : Bool) (task : DarwinTask) {request : SystemRequest}
+      → asked_in (cond is_woken (wake_task task) task) ≡ some request
+      → asked_in task ≡ some request
+  was_asking false _ own = own
+  was_asking true (awaiting _ _ _ _) own = own
+  was_asking true (ready _) never = absurd (cc only never)
+  was_asking true (blocked _ _ _) never = absurd (cc only never)
+  was_asking true absent never = absurd (cc only never)
+
+  is_quiet :
+      {now : DarwinProcess} {id : ThreadId} {task : DarwinTask} {before : Registers} {value : ℕ}
+      {next : DarwinProcess}
+      → Works launch now id task before value next
+      → Quiet now id next
+  is_quiet {before = before} (Darwin.replies event _ _ _ _ fits _) =
+      let (same_trace, same_tasks) = result_keeps_them before event.result _ in
+      shows_reply event same_trace same_tasks fits
+  is_quiet {now} (Darwin.starts_thread child _ _ _ _ _ _ _ _) =
+      shows_nothing refl λ other request.
+        asks_nothing (eqb other now.task_count) (ready child) (now.tasks other) refl
+  is_quiet {now} (Darwin.wakes_threads _ _ is_woken _ _ _ _ _) =
+      shows_nothing refl λ other request. was_asking (is_woken other) (now.tasks other)
+  is_quiet (Darwin.maps_pages _ _ _ _ _ _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.unmaps_pages _ _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.tells_errno _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.tells_thread _ _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.refuses_pages _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.keeps_pages _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.refuses_thread _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.detaches _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.ignores_pipe _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.skips_wait _ _ _ _ _ _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.refuses_wait _ _ _ _ _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.stops_waiting _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.fails_wait _ _ _) = shows_nothing refl λ _ _ own. own
+  is_quiet (Darwin.wakes_nobody _ _ _ _ _ _ _ _) = shows_nothing refl λ _ _ own. own
+
+  -- A pending call stays so while other threads go on.
+  still_pending : {other : ThreadId} {request : SystemRequest} {trace : List Event} (event : Event)
+      → is_of other event ≡ false
+      → IsPending other request trace
+      → IsPending other request (trace ++ [ event ])
+  still_pending {other = other} {request = request} event is_other it = record {
+    before = it.before;
+    after = it.after ++ [ event ];
+    is_it =
+        ap (λ trace. trace ++ [ event ]) it.is_it
+        ∙ append_assoc it.before (requested other request ∷ it.after) [ event ];
+    is_last = one_more it.after it.is_last;
+  }
+    where
+      one_more : (after : List Event)
+          → any (is_of other) after ≡ false
+          → any (is_of other) (after ++ [ event ]) ≡ false
+      one_more [] _ = grind_qf only is_other
+      one_more (_ ∷ after) last = grind_qf only (last, one_more after (grind_qf only last))
+
+  now_or_before : (id other : ThreadId) (own task : DarwinTask) {request : SystemRequest}
+      → asked_in (cond (eqb other id) own task) ≡ some request
+      → ((other ≡ id) × (asked_in own ≡ some request))
+        ⊎ ((eqb other id ≡ false) × (asked_in task ≡ some request))
+  now_or_before id other own task is =
+      by_test (eqb other id) (λ same. inl (grind_qf only same, rw same at is))
+        λ differs. inr (differs, rw differs at is)
+
+  goes_on_quietly : {now next : DarwinProcess}
+      → next.trace ≡ now.trace
+      → KeepsAsking now next
+      → KeepsTable now
+      → KeepsTable next
+  goes_on_quietly same asks table = record {
+    runs = rw same table.runs;
+    pending = λ id request own. rw same (table.pending id request (asks id request own));
+  }
+
+  step_keeps_table : {now next : DarwinProcess} {label : Label}
+      → DarwinStep launch now label next
+      → KeepsTable now
+      → KeepsTable next
+  step_keeps_table {now} (Darwin.runs id _ after _ _ _ _ _ _ _ _ _) table =
+      goes_on_quietly refl
+        (λ other _. asks_nothing (eqb other id) (ready after) (now.tasks other) refl) table
+  step_keeps_table (Darwin.traps _ _ _ _ _ _ _) table = goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table (Darwin.lands _ _ _ _ _) table = goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table (Darwin.breaks_pipe _ _ _ _ _ _ _ _) table =
+      goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table (Darwin.ends_process _ _ _ _ _) table =
+      goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table (Darwin.is_killed _) table = goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table (Darwin.has_ended _ _) table = goes_on_quietly refl (λ _ _ own. own) table
+  step_keeps_table {now} (Darwin.sleeps id before _ it _ _ _ _ _ _ _) table =
+      goes_on_quietly refl
+        (λ other _. asks_nothing (eqb other id) (blocked it false before) (now.tasks other) refl)
+        table
+  step_keeps_table {now} (Darwin.ends_thread id _ _ _ _ _ _) table =
+      goes_on_quietly refl (λ other _. asks_nothing (eqb other id) absent (now.tasks other) refl)
+        table
+  step_keeps_table {now} (Darwin.requests id before _ row it _ _ _ _ _ _ _ _) table =
+      let request = request_for it (sent_from now.memory.ram it) in
+      record {
+        runs = may_ask id request table.runs;
+        pending = λ other wanted own. elim (now_or_before id other _ (now.tasks other) own) [
+          | inl (is_own, same) ↦
+              rw (is_own, some-injective _ _ (sym same))
+                (record { before = now.trace; after = []; is_it = refl; is_last = refl })
+          | inr (is_other, was) ↦
+              still_pending (requested id request) is_other (table.pending other wanted was)
+        ];
+      }
+  step_keeps_table {now} (Darwin.returns {after = after} {next = next} id _ _ _ _ works _ _ _)
+        table =
+      elim (is_quiet works) [
+        | shows_nothing same asks ↦
+            goes_on_quietly same
+              (λ other wanted own.
+                asks other wanted
+                  (asks_nothing (eqb other id) (ready after) (next.tasks other) refl own))
+              table
+        | shows_reply event same_trace same_tasks fits ↦ record {
+          runs = rw same_trace fits;
+          pending = λ other wanted own.
+              elim (now_or_before id other (ready after) (next.tasks other) own) [
+                | inl (_, never) ↦ absurd (cc only never)
+                | inr (is_other, was) ↦ rw same_trace (
+                    still_pending (replied id event) is_other
+                      (table.pending other wanted (rw same_tasks at was)))
+              ];
+        }
+      ]
+
+  pub steps_keep_table :
+      {start now : DarwinProcess} → DarwinSteps launch start now → KeepsTable start → KeepsTable now
+  steps_keep_table Darwin.stays table = table
+  steps_keep_table (Darwin.step_then step rest) table =
+      steps_keep_table rest (step_keeps_table step table)
+
+  pub first_keeps_table : (file : MachOFile) → KeepsTable (init_process file launch)
+  first_keeps_table file = record { runs = stops; pending = λ id _. asks_at_first (eqb id 0) }
+    where
+      asks_at_first : (is_main : Bool) {r : Registers} {request : SystemRequest} {A : Type 0}
+          → asked_in (cond is_main (ready r) absent) ≡ some request
+          → A
+      asks_at_first true never = absurd (cc only never)
+      asks_at_first false never = absurd (cc only never)

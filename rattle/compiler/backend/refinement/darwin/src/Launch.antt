@@ -16,6 +16,7 @@ from RattleDarwinProcess.MachO use
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use Range, in_range, overlap, range
 from RattleLanguage.Options use all
+from RattleLinuxDescriptors.Table use Descriptors
 from RattleLinuxInputs.Inputs use
     Inputs, are_bytes, are_possible, input_bytes, pointer_vector, terminated
 from native.Bool use eqb, leb, ltb
@@ -44,6 +45,7 @@ pub record DarwinLaunch : Type 0 where
   pub return_to : ℕ  -- in dyld, which called the entry code
   pub table : TrampolineTable
   pub ignores_pipe : Bool  -- as its parent may have asked
+  pub descriptors : Descriptors  -- the numbers that are open
 
 abbrev pub main_stack : DarwinLaunch → Range
 main_stack launch =

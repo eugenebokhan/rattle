@@ -39,6 +39,7 @@ from RattleGuarantees.Verified use IsCorrectForAllInputs, IsVerified
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Syntax use FunctionId, user_abort
 from RattleLanguage.Target use apple_arm64
+from RattleLinuxDescriptors.Table use IsRunFrom
 from RattleLinuxInputs.Inputs use Inputs, are_possible, linux_loader
 from RattleMachine.Fairness use Run, in_calls
 from RattleMachine.Machine use MayHaveTrace, Outcome, State, Steps, halted, trace_of
@@ -72,6 +73,10 @@ pub record RunsWell {κ μ} (source : Source) (claim : Claim {κ, μ}) (may_hang
     (launch : DarwinLaunch) (start : DarwinProcess) : Type (κ ⊔ μ) where
   pub is_defined : Defined launch start
   pub wx_free : (now : DarwinProcess) → DarwinSteps launch start now → HasWxFreePerms now
+  -- The kernel keeps a table of descriptors, which starts as `launch.descriptors`.
+  pub follows_table : (now : DarwinProcess)
+      → DarwinSteps launch start now
+      → IsRunFrom launch.descriptors (snapshot now).trace
   pub keeps : (now : DarwinProcess) → DarwinSteps launch start now → KeepsClaim claim (snapshot now)
   pub is_explained :
       (now : DarwinProcess) → DarwinSteps launch start now → MayShow source (snapshot now)
@@ -380,6 +385,7 @@ mod _ {κ μ} (config : RuntimeConfig) (program : Program) (main : FunctionId) {
   runs_well {may_hang} start_unkilled on_darwin runs = record {
     is_defined = runs.is_defined;
     wx_free = runs.wx_free;
+    follows_table = runs.follows_table;
     keeps = λ now reached.
         let shown = runs.is_explained now reached in
         keeps_claim (snapshot now) (∥∥₁_elim shown ∥∥₁_prop (from_mir (snapshot now))) (

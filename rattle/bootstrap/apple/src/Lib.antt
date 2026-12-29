@@ -18,24 +18,23 @@ from Prim.Native.String use String, ◌++◌ as ◌+++◌
 from RattleBehavior.Behavior use Allows, HangingCalls, exited, refusals_in
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDenotation.Operations use Call, Invocation, Op, call
-from RattleDenotation.Platform use
-    Event, Exchange, OpenCall, SystemCall, SystemRequest, calls_in, map_refused, replied, requested,
-    spawn_refused
+from RattleDenotation.Platform use Event, SystemCall, SystemRequest, calls_in, replied, requested
 from RattleDenotation.Program use Program, enter
 from RattleGuarantees.Calls use is_named
 from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
-from RattleIntegers.Integer use difference, eqb_ℤ, negative_part, pos, positive_part, ℤ
+from RattleIntegers.Integer use difference, eqb_ℤ, pos, ℤ
 from RattleIntegers.Proofs.Integer use eq_of_parts
-from RattleLanguage.Bytes use from_offset, read_number
 from RattleLanguage.Options use all, bind, only_if, traverse, ◌>>=◌
-from RattleLanguage.Syntax use Function, Ty, i32, i64, i8, int, u64, u8, unit
-from RattleLanguage.Target use apple_arm64, little_endian
+from RattleLanguage.Syntax use Function, Ty, i64, i8, int, u32, u64, u8, unit
+from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Pointer, Value, fits, int, ptr, to_bits
 from RattleLemmas.Text use text_of
+from RattleLinuxDescriptors.Proofs.SameEvents use
+    same_events, same_events_eq, same_list, same_numbers_eq
 from RattleMachine.Machine use MayEnd, Outcome, returned
 from RattleMachine.Thread use Caller, Computation
-from RattleMachine.World use World, perform_plain, send_buffers, start_call
+from RattleMachine.World use World, perform_plain, start_call
 from RattleMachineTests.Run use
     ScriptCaller, by_running, callers_of, ending_from, first_memory, first_world, fuel_limit
 from RattleMachineTests.Script use Script, no_scripts, ret_script, scripted_enter, tree_of
@@ -46,7 +45,7 @@ from RattleReference.Encoding.BuiltIn use Definition
 from RattleReference.Names.Crates use Crate
 from RattleReference.Prelude use
     Outcome as Result, Text, accepted, count_from, digits_of, refused, text, ◌>>=◌ as res_bind
-from RattleReference.Prelude.Lists use numbered, same_list
+from RattleReference.Prelude.Lists use numbered
 from RattleReference.Program.Crates use
     Platform, compile_crate, compile_exports, compile_main, ios, macos
 from RattleReference.Program.Linking use Compiled, link, no_crates
@@ -56,11 +55,10 @@ use Scalar as Sc
 use Word as Wd
 from native.Bool use all_below, eqb, leb, ltb, of_all_below
 from native.List use length
-from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
 from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use ap, ap₂, fun_ext, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
-from package.text.TextEquality use path_by_compare
 
 pub valid : IsValidTarget apple_arm64
 valid = record {
@@ -133,91 +131,6 @@ refusals_append : (mapped spawned : ℕ → Bool) (xs ys : List Event)
 refusals_append mapped spawned [] ys = sym (native.Nat.zero-add _)
 refusals_append mapped spawned (first ∷ rest) ys =
     grind_qf only (refusals_append mapped spawned rest ys)
-
-same_nat_list_eq : (xs ys : List ℕ) → same_list eqb xs ys ≡ true → xs ≡ ys
-same_nat_list_eq [] [] _ = refl
-same_nat_list_eq [] (_ ∷ _) never = absurd (false≢true never)
-same_nat_list_eq (_ ∷ _) [] never = absurd (false≢true never)
-same_nat_list_eq (x ∷ xs) (y ∷ ys) eq =
-    let hx : x ≡ y = grind_qf only eq in
-    let hxs : xs ≡ ys = same_nat_list_eq xs ys (grind_qf only eq) in rw (hx, hxs) refl
-
-abbrev same_bytes_list : List (List ℕ) → List (List ℕ) → Bool
-same_bytes_list = same_list (same_list eqb)
-
-same_bytes_list_eq : (xs ys : List (List ℕ)) → same_bytes_list xs ys ≡ true → xs ≡ ys
-same_bytes_list_eq [] [] _ = refl
-same_bytes_list_eq [] (_ ∷ _) never = absurd (false≢true never)
-same_bytes_list_eq (_ ∷ _) [] never = absurd (false≢true never)
-same_bytes_list_eq (x ∷ xs) (y ∷ ys) eq =
-    let hx : x ≡ y = same_nat_list_eq x y (grind_qf only eq) in
-    let hxs : xs ≡ ys = same_bytes_list_eq xs ys (grind_qf only eq) in rw (hx, hxs) refl
-
-abbrev same_request : SystemRequest → SystemRequest → Bool
-same_request a b =
-    is_named a.name b.name && same_list eqb a.arguments b.arguments && same_bytes_list a.sent b.sent
-
-same_request_eq : (a b : SystemRequest) → same_request a b ≡ true → a ≡ b
-same_request_eq a b eq =
-    let hn : a.name ≡ b.name = path_by_compare a.name b.name (grind_qf only eq) in
-    let ha : a.arguments ≡ b.arguments =
-      same_nat_list_eq a.arguments b.arguments (grind_qf only eq) in
-    let hs : a.sent ≡ b.sent = same_bytes_list_eq a.sent b.sent (grind_qf only eq) in
-    rw (hn, ha, hs) refl
-
-abbrev same_exchange : Exchange → Exchange → Bool
-same_exchange a b =
-    same_request a.request b.request
-    && same_bytes_list a.received b.received
-    && eqb_ℤ a.result b.result
-
-same_exchange_eq : (a b : Exchange) → same_exchange a b ≡ true → a ≡ b
-same_exchange_eq a b eq =
-    let hr : a.request ≡ b.request = same_request_eq a.request b.request (grind_qf only eq) in
-    let hv : a.received ≡ b.received =
-      same_bytes_list_eq a.received b.received (grind_qf only eq) in
-    let hz : a.result ≡ b.result = eq_of_parts a.result b.result (grind_qf only eq) in
-    rw (hr, hv, hz) refl
-
-abbrev same_event : Event → Event → Bool
-same_event (requested t1 r1) (requested t2 r2) = eqb t1 t2 && same_request r1 r2
-same_event (replied t1 e1) (replied t2 e2) = eqb t1 t2 && same_exchange e1 e2
-same_event (map_refused s1) (map_refused s2) = eqb s1 s2
-same_event (spawn_refused s1) (spawn_refused s2) = eqb s1 s2
-same_event _ _ = false
-
-same_event_eq : (a b : Event) → same_event a b ≡ true → a ≡ b
-same_event_eq (requested t1 r1) (requested t2 r2) eq =
-    let ht : t1 ≡ t2 = grind_qf only eq in
-    let hr : r1 ≡ r2 = same_request_eq r1 r2 (grind_qf only eq) in rw (ht, hr) refl
-same_event_eq (replied t1 e1) (replied t2 e2) eq =
-    let ht : t1 ≡ t2 = grind_qf only eq in
-    let he : e1 ≡ e2 = same_exchange_eq e1 e2 (grind_qf only eq) in rw (ht, he) refl
-same_event_eq (map_refused s1) (map_refused s2) eq = ap map_refused (grind_qf only eq)
-same_event_eq (spawn_refused s1) (spawn_refused s2) eq = ap spawn_refused (grind_qf only eq)
-same_event_eq (requested _ _) (replied _ _) never = absurd (false≢true never)
-same_event_eq (requested _ _) (map_refused _) never = absurd (false≢true never)
-same_event_eq (requested _ _) (spawn_refused _) never = absurd (false≢true never)
-same_event_eq (replied _ _) (requested _ _) never = absurd (false≢true never)
-same_event_eq (replied _ _) (map_refused _) never = absurd (false≢true never)
-same_event_eq (replied _ _) (spawn_refused _) never = absurd (false≢true never)
-same_event_eq (map_refused _) (requested _ _) never = absurd (false≢true never)
-same_event_eq (map_refused _) (replied _ _) never = absurd (false≢true never)
-same_event_eq (map_refused _) (spawn_refused _) never = absurd (false≢true never)
-same_event_eq (spawn_refused _) (requested _ _) never = absurd (false≢true never)
-same_event_eq (spawn_refused _) (replied _ _) never = absurd (false≢true never)
-same_event_eq (spawn_refused _) (map_refused _) never = absurd (false≢true never)
-
-abbrev same_events : List Event → List Event → Bool
-same_events = same_list same_event
-
-same_events_eq : (xs ys : List Event) → same_events xs ys ≡ true → xs ≡ ys
-same_events_eq [] [] _ = refl
-same_events_eq [] (_ ∷ _) never = absurd (false≢true never)
-same_events_eq (_ ∷ _) [] never = absurd (false≢true never)
-same_events_eq (x ∷ xs) (y ∷ ys) eq =
-    let hx : x ≡ y = same_event_eq x y (grind_qf only eq) in
-    let hxs : xs ≡ ys = same_events_eq xs ys (grind_qf only eq) in rw (hx, hxs) refl
 
 -- Syscall bindings for framed Apple arm64 mains.
 pub data CallKind : Type 0 where
@@ -546,7 +459,7 @@ after_read_history world buf count = elim (RattleMachine.World.access_at buf cou
 abbrev open_write : World → (mfd : ℤ) → Pointer → (mcount : ℕ) (bytes : List ℕ) → Option World
 open_write world mfd buf mcount bytes =
     elim (start_call apple_arm64 0 (Dar.calls "write") "write"
-      [ int i32 mfd, ptr buf, int u64 (pos mcount) ] (λ _. 0) world) [
+      [ int u32 mfd, ptr buf, int u64 (pos mcount) ] (λ _. 0) world) [
         | done (pending, asked) ↦ elim pending.request.sent [
           | [ actual ] ↦ only_if (same_list eqb actual bytes && eqb (length actual) mcount) asked
           | _ ↦ none
@@ -555,53 +468,53 @@ open_write world mfd buf mcount bytes =
       ]
 
 open_write_sound : (world asked : World) (mfd : ℤ) (buf : Pointer) (mcount : ℕ) (bytes : List ℕ)
-    → fits i32 mfd ≡ true
+    → fits u32 mfd ≡ true
     → mcount < 2 ^ 63
     → world.sleepers ≡ []
     → open_write world mfd buf mcount bytes ≡ some asked
     → (asked.sleepers ≡ [])
-      × (asked.trace ≡ world.trace ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ])
+      × (asked.trace ≡ world.trace ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ])
       × (length bytes ≡ mcount)
       × (start_call apple_arm64 0
             (Dar.calls "write")
             "write"
-            [ int i32 mfd, ptr buf, int u64 (pos mcount) ]
+            [ int u32 mfd, ptr buf, int u64 (pos mcount) ]
             (λ _. 0)
             world
           ≡ done
               (record {
                 row = Dar.write;
-                request = Dar.write_request (to_bits i32 mfd) bytes;
+                request = Dar.write_request (to_bits u32 mfd) bytes;
                 filled = [];
               },
                 asked))
       × ((h : RattleMachine.History.History) × (after_read_history world buf mcount ≡ done h)
           × (asked ≡ record world {
             history = h;
-            trace = world.trace ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ];
+            trace = world.trace ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ];
           }))
 open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
-    let args = [ int i32 mfd, ptr buf, int u64 (pos mcount) ] in
-    let fd_buf : fits i32 mfd && fits u64 (pos mcount) ≡ true = grind_qf only (fd_ok, cnt_ok) in
+    let args = [ int u32 mfd, ptr buf, int u64 (pos mcount) ] in
+    let fd_buf : fits u32 mfd && fits u64 (pos mcount) ≡ true = grind_qf only (fd_ok, cnt_ok) in
     let go : (res : MemResult (RattleLanguage.Bytes.Bytes × World))
         → perform_plain apple_arm64 0 (RattleLanguage.MemoryOp.load buf mcount 1) tt world ≡ res
         → open_write world mfd buf mcount bytes ≡ some asked
         → (asked.sleepers ≡ [])
           × (asked.trace ≡ world.trace
-                ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ])
+                ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ])
           × (length bytes ≡ mcount)
           × (start_call apple_arm64 0 (Dar.calls "write") "write" args (λ _. 0) world
               ≡ done
                   (record {
                     row = Dar.write;
-                    request = Dar.write_request (to_bits i32 mfd) bytes;
+                    request = Dar.write_request (to_bits u32 mfd) bytes;
                     filled = [];
                   },
                     asked))
           × ((h : RattleMachine.History.History) × (after_read_history world buf mcount ≡ done h)
               × (asked ≡ record world {
                 history = h;
-                trace = world.trace ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ];
+                trace = world.trace ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ];
               })) =
       λ res h eq.
         elim res
@@ -610,13 +523,13 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
               → open_write world mfd buf mcount bytes ≡ some asked
               → (asked.sleepers ≡ [])
                 × (asked.trace ≡ world.trace
-                      ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ])
+                      ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ])
                 × (length bytes ≡ mcount)
                 × (start_call apple_arm64 0 (Dar.calls "write") "write" args (λ _. 0) world
                     ≡ done
                         (record {
                           row = Dar.write;
-                          request = Dar.write_request (to_bits i32 mfd) bytes;
+                          request = Dar.write_request (to_bits u32 mfd) bytes;
                           filled = [];
                         },
                           asked))
@@ -626,7 +539,7 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                       history = h;
                       trace =
                           world.trace
-                          ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ];
+                          ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ];
                     }))) [
                       | impossible ↦ λ h' eq'. absurd (none-ne-some _ (rw (fd_buf, h') at eq'))
                       | undefined ↦ λ h' eq'. absurd (none-ne-some _ (rw (fd_buf, h') at eq'))
@@ -635,13 +548,13 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                           let ok : same_list eqb actual bytes && eqb (length actual) mcount ≡ true =
                             grind_qf only (rw (fd_buf, h') at eq') in
                           let actual_eq : actual ≡ bytes =
-                            same_nat_list_eq actual bytes (grind_qf only ok) in
+                            same_numbers_eq actual bytes (grind_qf only ok) in
                           let len_eq : length bytes ≡ mcount =
                             ap length (sym actual_eq) ∙ grind_qf only ok in
                           let ok_len : length actual ≡ mcount = grind_qf only ok in
                           let req_raw : SystemRequest = record {
                             name = "write";
-                            arguments = [ to_bits i32 mfd, mcount ];
+                            arguments = [ to_bits u32 mfd, mcount ];
                             sent = [ actual ];
                           } in
                           let raw_eq : record sent_w {
@@ -649,18 +562,18 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                           }
                               ≡ asked =
                             some-injective _ _ (rw (fd_buf, h', ok) at eq') in
-                          let req_eq : req_raw ≡ Dar.write_request (to_bits i32 mfd) bytes =
+                          let req_eq : req_raw ≡ Dar.write_request (to_bits u32 mfd) bytes =
                             ap
                               (λ xs. record {
                                 name = "write";
-                                arguments = [ to_bits i32 mfd, mcount ];
+                                arguments = [ to_bits u32 mfd, mcount ];
                                 sent = [ xs ];
                               })
                               actual_eq
                             ∙ ap
                                 (λ len. record {
                                   name = "write";
-                                  arguments = [ to_bits i32 mfd, len ];
+                                  arguments = [ to_bits u32 mfd, len ];
                                   sent = [ bytes ];
                                 })
                                 (sym len_eq) in
@@ -670,7 +583,7 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                           let sl_asked : asked.sleepers ≡ [] =
                             sym (ap (λ w. w.sleepers) raw_eq) ∙ sl_eq in
                           let tr_eq : asked.trace ≡ world.trace
-                                ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ] =
+                                ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ] =
                             sym (ap (λ w. w.trace) raw_eq)
                             ∙ ap (λ req. world.trace ++ [ requested 0 req ]) req_eq in
                           let start_eq : start_call apple_arm64 0 (Dar.calls "write") "write" args
@@ -678,7 +591,7 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                               ≡ done
                                   (record {
                                     row = Dar.write;
-                                    request = Dar.write_request (to_bits i32 mfd) bytes;
+                                    request = Dar.write_request (to_bits u32 mfd) bytes;
                                     filled = [];
                                   },
                                     asked) =
@@ -695,7 +608,7 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                                       done
                                         (record {
                                           row = Dar.write;
-                                          request = Dar.write_request (to_bits i32 mfd) bytes;
+                                          request = Dar.write_request (to_bits u32 mfd) bytes;
                                           filled = [];
                                         },
                                           w))
@@ -717,7 +630,7 @@ open_write_sound world asked mfd buf mcount bytes fd_ok cnt_ok awake hit =
                             history = h_hist;
                             trace =
                                 world.trace
-                                ++ [ requested 0 (Dar.write_request (to_bits i32 mfd) bytes) ];
+                                ++ [ requested 0 (Dar.write_request (to_bits u32 mfd) bytes) ];
                           } =
                             sym raw_eq
                             ∙ ap₂ (λ w req. record w { trace = world.trace ++ [ requested 0 req ] })
@@ -1987,7 +1900,7 @@ check_main_loop destination file program limit epilogue_off bindings fuel = go f
                                 | some bytes ↦ elim (Dar.run_until_call program world node stack) [
                                   | some (Dar.mir_write mw mfd mbuf mcount next st) ↦
                                       cond
-                                        (eqb (to_bits i32 mfd) fd
+                                        (eqb (to_bits u32 mfd) fd
                                           && eqb mcount count
                                           && ltb count (2 ^ 63))
                                         (elim (open_write mw mfd mbuf count bytes) [
@@ -2023,7 +1936,7 @@ check_main_loop destination file program limit epilogue_off bindings fuel = go f
                       | none ↦ false
                       | some fd ↦ elim (Dar.run_until_call program world node stack) [
                         | some (Dar.mir_close mfd mw next st) ↦
-                            cond (eqb (to_bits i32 mfd) fd)
+                            cond (eqb (to_bits u32 mfd) fd)
                               (all_below 2 λ idx.
                                 let req = Dar.close_request fd in
                                 let next_w = record mw {
@@ -2492,7 +2405,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                                 let chk7 =
                                                                                 rw hmr at chk6 in
                                                                                 let ok_w : eqb
-                                                                                (to_bits i32 mfd) fd
+                                                                                (to_bits u32 mfd) fd
                                                                                 && eqb mcount count
                                                                                 && ltb count
                                                                                 (2 ^ 63)
@@ -2500,7 +2413,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                                 grind_qf only
                                                                                 chk7 in
                                                                                 let fd_m : to_bits
-                                                                                i32 mfd
+                                                                                u32 mfd
                                                                                 ≡ fd =
                                                                                 grind_qf only
                                                                                 ok_w in
@@ -2556,7 +2469,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                                     x < 2 ^ 32)
                                                                                     fd_m
                                                                                     (RattleLanguage.Proofs.Value.to_bits-lt
-                                                                                    i32 mfd))) in
+                                                                                    u32 mfd))) in
                                                                                     let buf_le : base
                                                                                     ≤ A64.regs state
                                                                                     1 =
@@ -2857,11 +2770,11 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                     Dar.run_until_call_facts
                                                                     main_program world node stack _
                                                                     awake hmr in
-                                                                    let fd_b : eqb (to_bits i32 mfd)
+                                                                    let fd_b : eqb (to_bits u32 mfd)
                                                                     fd
                                                                     ≡ true =
                                                                     grind_qf only chk6 in
-                                                                    let fd_m : to_bits i32 mfd
+                                                                    let fd_m : to_bits u32 mfd
                                                                     ≡ fd =
                                                                     grind_qf only chk6 in
                                                                     let chk7 = rw fd_b at chk6 in
@@ -2876,7 +2789,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                     native.Nat.mod-eq_of_lt (
                                                                     subst (λ x. x < 2 ^ 32) fd_m
                                                                     (RattleLanguage.Proofs.Value.to_bits-lt
-                                                                    i32 mfd))) in
+                                                                    u32 mfd))) in
                                                                     let pre : Fr.ExternalCall.Pre
                                                                     (darwin_ext file base bindings)
                                                                     stub (A64.regs state) =
@@ -3859,7 +3772,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
       → Option Dar.TreeStop
       → Option (World × (ℤ → Computation) × List Caller)
   open_mir_write fd count bytes (some (Dar.tmir_write mw mfd mbuf mcount next st)) =
-      cond (eqb (to_bits i32 mfd) fd && eqb mcount count && ltb count (2 ^ 63))
+      cond (eqb (to_bits u32 mfd) fd && eqb mcount count && ltb count (2 ^ 63))
         (std.Option.map (λ asked. (asked, next, st)) (open_write mw mfd mbuf count bytes)) none
   open_mir_write _ _ _ _ = none
 
@@ -3884,7 +3797,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
   step_mir_write _ _ _ _ = none
 
   abbrev pub is_mir_close : (fd : ℕ) → Option Dar.TreeStop → Bool
-  is_mir_close fd (some (Dar.tmir_close mfd _ _ _)) = eqb (to_bits i32 mfd) fd
+  is_mir_close fd (some (Dar.tmir_close mfd _ _ _)) = eqb (to_bits u32 mfd) fd
   is_mir_close _ _ = false
 
   abbrev pub step_mir_close : (fd : ℕ)
@@ -4167,11 +4080,11 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                             mcnt_lt) =
                                                             Dar.sym_facts_until main_program world
                                                             node stack _ awake mir_eq in
-                                                            elim (eqb (to_bits i32 mfd) fd
+                                                            elim (eqb (to_bits u32 mfd) fd
                                                             && eqb mcount count
                                                             && ltb count (2 ^ 63))
                                                             as (λ okb.
-                                                            eqb (to_bits i32 mfd) fd
+                                                            eqb (to_bits u32 mfd) fd
                                                             && eqb mcount count
                                                             && ltb count (2 ^ 63)
                                                             ≡ okb
@@ -4203,7 +4116,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                               | false ↦
                                                                 λ _ bad _. absurd (false≢true bad)
                                                               | true ↦ λ ok_w m_ok' cont_w.
-                                                                let fd_m : to_bits i32 mfd ≡ fd =
+                                                                let fd_m : to_bits u32 mfd ≡ fd =
                                                                 grind_qf only ok_w in
                                                                 let cnt_m : mcount ≡ count =
                                                                 grind_qf only ok_w in
@@ -4534,7 +4447,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                       → Goal) [
                                                         | some (Dar.tmir_close mfd mw next st) ↦
                                                             λ mir_eq m_ok cont_m.
-                                                            let fd_m : to_bits i32 mfd ≡ fd =
+                                                            let fd_m : to_bits u32 mfd ≡ fd =
                                                             grind_qf only m_ok in
                                                             let (mw_awake, mw_tr, mfd_fit) =
                                                             Dar.sym_facts_until main_program world

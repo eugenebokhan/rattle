@@ -12,6 +12,7 @@ A model of an arm64 Mach-O process on macOS, iOS and the iOS Simulator, and the 
 | `Executable`, `Claim`, `Library` | `IsCompiledFrom`, `MeetsClaim` and `IsCompiledLibraryFrom` |
 | `Launchable` | A launch for every executable that ends below the shared libraries |
 | `Traces` | How a run's trace grows |
+| `Descriptors` | Every run keeps to the table of descriptors |
 | `Services` | Which service of the shared machine's kernel each libSystem call asks for |
 | `Follows` | The proof. `Links` says what a linker has to show, and `Runs` has the result |
 
@@ -39,12 +40,13 @@ Each applies the theorem to the signed file. It also runs the file's bytes in th
 
 **libSystem.** A call needs an aligned stack with 4,048 writable bytes below SP, and may overwrite them. It keeps what the calling convention saves, returns 64-bit registers, and a C `int` leaves the upper half of X0 undefined. A failed call writes `errno`, and may have filled its buffers.
 
-- *System calls* go through the [call table](../../../../logic/darwin/calls/src/Rows.antt). Each row names its symbol, and the trace shows the row's own name. Linux and Darwin share [one reading of a call's operands](../threads/src/Operands.antt). A C `int` must be a `u32`, a call that reads a buffer's size through a pointer needs 128 bytes of room, and a trace shows whether a pointer is null, not its address. `getdirentries64` has no row, because the kernel also writes flags at the end of a large buffer. Stage 0 refuses a program that calls it.
+- *System calls* go through the [call table](../../../../logic/darwin/calls/src/Rows.antt). Each row names its symbol, and the trace shows the row's own name. Linux and Darwin share [one reading of a call's operands](../threads/src/Operands.antt). A C `int` must be a `u32`, a call that reads a buffer's size through a pointer needs 128 bytes of room, and a trace shows whether a pointer is null, not its address. Vectored calls read their list of buffers as Linux's do. `fcntl` takes only the commands `F_DUPFD`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL` and `F_DUPFD_CLOEXEC`, because others write to the address in their argument. `getdirentries64` has no row, because the kernel also writes flags at the end of a large buffer. Stage 0 refuses a program that calls it.
+- *Descriptors* follow the [table that Linux uses](../../../../logic/linux/descriptors/src/Table.antt). A launch says which are open, and the kernel never gives a number that is.
 - *Mapping* covers private anonymous pages at an address of the kernel's choice, from 4 GiB. It may fail, and so may unmapping. Darwin has no `mremap`, so the runtime refuses to remap, as its contract allows.
 - *Waits* are on a private 32-bit word. One returns at once if the word differs, fails, or sleeps until it is woken, interrupted or timed out. A null or misaligned address gives `EINVAL`. A wake releases at least one sleeper or all of them, and a released thread returns in every fair run. The model allows two things that may never happen: a sleeper that returns without a wake, and a wake that succeeds when nobody sleeps.
 - *Threads* start with default attributes on a stack that libpthread maps together with its own data, and end with `pthread_exit`. A thread learns its id from `pthread_self`. Only the main thread asks where its stack is.
 
-**Signals.** A process may be killed at any time. `SIGPIPE` kills one that doesn't ignore it, at any call that it is waiting for, so the entry code ignores it, as Linux's does.
+**Signals.** A process may be killed at any time. `SIGPIPE` kills one that doesn't ignore it, at any call that it is waiting for, so the entry code ignores it, as Linux's does. A program can't send a signal or install a handler: `kill` and `sigaction` have no row, as on Linux.
 
 ## What is proved
 
@@ -55,8 +57,7 @@ Each applies the theorem to the signed file. It also runs the file's bytes in th
 ## Open obligations
 
 - [The memory model](../arm64/src/Memory.antt) lets a thread's plain stores reach memory out of order, but runs its loads in order. Hardware may also run a plain load early or late. That changes nothing in a program whose threads never conflict on a plain access, but the model has to say so: it should allow any behavior after such a conflict, and the proof should show that compiled code has none.
-- The call table has no operands for vectored I/O, so those requests cannot step. It doesn't say which descriptors are open, as Linux's does. No handler can be installed for a signal, and `kill` and `sigaction` have no model of their own.
-- The object-file model still takes its section and export records as inputs. Stage 0 makes no object files.
+- `Library` says what a compiled object file would have to meet, and takes its sections and exports as inputs. Stage 0 makes no object files, on x86-64 or here.
 
 These stay, because they are facts about Apple's systems that no proof here can reach:
 

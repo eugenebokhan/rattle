@@ -24,19 +24,21 @@ from Rattle.linux.specs.Lemmas.Follows.Transfers.Pieces use sizes_come_last, siz
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Rows use Serves, call_for
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use are_intact
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use truncated
-from Rattle.linux.specs.Lemmas.Listed use extras_if, find_vectored, is_valid_list, reports
+from Rattle.linux.specs.Lemmas.Listed use extras_if, find_vectored, reports
 from Rattle.linux.specs.Lemmas.Reports use shows_report, shows_whole
 from Rattle.linux.specs.Observe use as_number
 from Rattle.x86_processor.specs.Instruction use Registers
+from RattleDenotation.Lists use sizes_in
 from RattleLanguage.Bytes use Range
 from RattleLanguage.Proofs.Options use only_if_found
 from RattleLinux.Proofs use Vectored, call_table, vectored_row
 from RattleLinux.SystemCalls use linux_calls, report
-from RattleLinux.Vectored use Position, at_cursor, at_offset, sizes_in, vectored, with_flags
+from RattleLinux.Vectored use Position, at_cursor, at_offset, vectored, with_flags
 from RattleLists.Cases use by_test
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use no_patch, seen_by
 from RattleThreads.Kernel use Transfer, finds_transfer, sent_from, transfers
+from RattleThreads.Listed use is_valid_list
 from RattleThreads.Machine use by_kernel, entered, gathers, holding, in_kernel
 from RattleThreads.Runs use stays, then_steps
 from X86.Base.Bits use ofNat, toNat

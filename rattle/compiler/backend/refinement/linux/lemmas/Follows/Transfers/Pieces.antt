@@ -7,13 +7,14 @@ from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from Rattle.linux.specs.Lemmas.Follows.Follows use range_of
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Scatter use AreLow, cut
 from Rattle.linux.specs.Lemmas.Follows.Transfers.Words use numbers_are_bytes
-from Rattle.linux.specs.Lemmas.Listed use half_from, listed, word_from
+from Rattle.linux.specs.Lemmas.Listed use half_from
 from Rattle.linux.specs.Observe use numbers, pieces, words_in
+from RattleDenotation.Lists use has_used, sizes_in
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Options use all
 from RattleLemmas.Digits use of_digits
-from RattleLinux.Vectored use has_used, sizes_in
 from RattleThreads.Kernel use bytes_in, filled_with, fits_buffers
+from RattleThreads.Listed use listed, word_from
 from RattleThreads.Machine use long_at
 from RattleThreads.Proofs.Operands use length_of_bytes_in
 from RattleX86Words.Proofs.Lanes use ofBytes-eq-ofNat
