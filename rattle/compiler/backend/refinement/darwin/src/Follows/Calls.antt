@@ -1,0 +1,350 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the calls of libSystem's functions have in common: how each one enters the shared machine's
+-- kernel, and how it returns.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc, write_le, write_le_outside
+from RattleBehavior.Behavior use Ledger
+from RattleDarwinProcess.Dyld use LibSysSym
+from RattleDarwinProcess.Follows.Frame use Amid, amid, at_own, goes_quietly, its_own
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Followed, IsHome, Reached, SharedProcess, Tied, area_of, goes_on, is_present, is_sound
+from RattleDarwinProcess.Follows.Returning use has_landed, lands_tied, reaches
+from RattleDarwinProcess.Launch use DarwinLaunch
+from RattleDarwinProcess.LibSystem use holds_words, posix_row_of, preserves_aapcs64, room_below
+from RattleDarwinProcess.Process use Calls, DarwinProcess, failed, ready
+from RattleDarwinProcess.Services use Answers, OwnAnswer, on_the_way, own_service
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use any, is_some, only_if
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Patch, assigned, seen_by
+from RattleThreads.Kernel use Service, found_in
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    Label, Task, UserStep, advancing, answered, begins, by_user, entered, enters, in_kernel,
+    landing, other_step, with_bytes, with_task
+from RattleThreads.Runs use
+    IsSound, ProcessSteps, is_advance_of, one_more, stays, steps_append, then_steps
+from native.Bool use eqb, leb, of_all_below
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What a returned function has done with its caller's registers.
+pub record KeepsCaller (before after : Registers) : Type 0 where
+  pub same_stack : after.sp ≡ before.sp
+  pub same_pointer : after.tpidrro ≡ before.tpidrro
+  pub words : (i : ℕ) → i < 31 → after.x i < 2 ^ 64
+  pub is_low : after.pc < 2 ^ 64
+
+pub keeps_caller :
+    {before after : Registers} → preserves_aapcs64 before after ≡ true → KeepsCaller before after
+keeps_caller {before} {after} preserved =
+    let holds : holds_words after ≡ true = grind_qf only preserved in
+    record {
+      same_stack = grind_qf only preserved;
+      same_pointer = grind_qf only preserved;
+      words = λ i low.
+          let word = of_all_below 31 (λ i. native.Bool.ltb (after.x i) (2 ^ 64)) holds i low in
+          grind_qf only word;
+      is_low =
+          let at : after.pc ≡ trunc 64 (before.x 30) = grind_qf only preserved in omega only at;
+    }
+
+-- A thread that has got to a libSystem function, whether or not it has room for its call.
+pub record Enters (launch : DarwinLaunch) (p : DarwinProcess) (id : ThreadId) (before : Registers)
+    (symbol : LibSysSym) : Type 0 where
+  pub found : launch.table.resolve before.pc ≡ some symbol
+  pub is_aligned : before.sp % 16 ≡ 0
+  pub is_drained : p.memory.buffers id ≡ []
+
+pub enters_so :
+    {launch : DarwinLaunch} {p : DarwinProcess} {id : ThreadId} {before : Registers}
+    {symbol : LibSysSym}
+    → Calls launch p id before symbol
+    → Enters launch p id before symbol
+enters_so calls = record {
+  found = calls.found;
+  is_aligned = calls.is_aligned;
+  is_drained = calls.is_drained;
+}
+
+mod _ (link : Links) where
+  -- What a libSystem function has done once the shared machine's kernel has answered.
+  pub record Worked (left : ThreadId → ℕ) (s : SharedProcess link) (id : ThreadId)
+      (before : Registers) (value : ℕ) (next : DarwinProcess) : Type 0 where
+    pub labels : List Label
+    pub now : SharedProcess link
+    pub steps : ProcessSteps link.host s labels now
+    pub busy : Amid link left next now id
+    pub service : Service
+    pub result : ℤ
+    pub asked : now.tasks id ≡ in_kernel before service (answered result)
+    pub present : is_present (next.tasks id) ≡ true
+    pub empty : next.memory.buffers id ≡ []
+    pub home : IsHome link (area_of link next id) id before
+    pub answers : (after : Registers)
+        → preserves_aapcs64 before after ≡ true
+        → after.x 0 ≡ value
+        → Answers link.launch.table link.setup before result after
+
+mod _ {link : Links} where
+  any_after : (id : ThreadId) (first : List Label)
+      → any
+          (is_advance_of id)
+          (first ++ [ other_step, other_step, other_step, advancing id, landing id ])
+        ≡ true
+  any_after id [] = let same : eqb id id ≡ true = grind_qf in rw same refl
+  any_after id (_ ∷ rest) = rw (any_after id rest) grind_qf
+
+  pub returns_too :
+      {left : ThreadId → ℕ} {s : SharedProcess link} {id : ThreadId} {before after : Registers}
+      {next : DarwinProcess} (junk : ℕ → ℕ)
+      → Reached link s
+      → Worked link left s id before (after.x 0) next
+      → preserves_aapcs64 before after ≡ true
+      → ((address : ℕ) → junk address < 256)
+      → Followed link left s (advancing id) (record next {
+        tasks = assigned next.tasks id (ready after);
+        memory.ram = with_bytes (room_below before) junk next.memory.ram;
+      })
+  returns_too {left} {s} {id} {before} {after} {next} junk reached worked preserved bytes =
+      let keeps = keeps_caller {before = before} {after = after} preserved in
+      let patch : Patch =
+        λ address. only_if (in_range (room_below before) address) (junk address) in
+      let within : (address : ℕ)
+          → is_some (patch address) ≡ true
+          → in_range (room_below before) address ≡ true =
+        λ address here.
+          by_test (in_range (room_below before) address) (λ yes. yes)
+            λ apart. absurd (grind_qf only (rw apart at here)) in
+      let are_bytes : (address n : ℕ) → patch address ≡ some n → n < 256 = λ address n is.
+        by_test (in_range (room_below before) address)
+          (λ here. let low = bytes address in grind_qf only (rw here at is, low))
+          λ apart. absurd (grind_qf only (rw apart at is)) in
+      let there = reaches reached worked.steps in
+      let answered_so = worked.answers after preserved refl in
+      record {
+        labels = worked.labels ++ [ other_step, other_step, other_step, advancing id, landing id ];
+        now = _;
+        steps = steps_append worked.steps (
+            has_landed worked.busy there worked.asked worked.present worked.empty worked.home
+              answered_so (keeps.same_stack, keeps.same_pointer) (keeps.words, keeps.is_low) patch
+              within are_bytes);
+        still_left = assigned left id 0;
+        related = goes_on (
+            lands_tied worked.busy there worked.asked worked.present worked.empty worked.home
+              answered_so (keeps.same_stack, keeps.same_pointer) (keeps.words, keeps.is_low) patch
+              within are_bytes
+              λ address.
+                by_test (in_range (room_below before) address) (λ here. rw here refl)
+                  λ apart. rw apart refl);
+        advances = λ other.
+            by_test (eqb other id)
+              (λ same.
+                let same : other ≡ id = grind_qf only same in
+                inl (rw same (any_after id worked.labels)))
+              λ differ. inr (grind_qf only differ, λ own. absurd (grind_qf only (differ, own)));
+        lands = λ _ never. absurd (cc only never);
+      }
+
+  -- A failure also leaves the thread's `errno`.
+  pub leaves_errno :
+      {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {before : Registers} (error : ℕ)
+      → Amid link left p s id
+      → Reached link s
+      → is_present (p.tasks id) ≡ true
+      → IsHome link (area_of link p id) id before
+      → Amid link left (failed link.launch before error p) s id
+  leaves_errno {p = p} {s = s} {id = id} {before = before} error busy reached present home =
+      goes_quietly busy reached (present, present) (λ _ _. (refl, refl, refl))
+        (λ address.
+          by_test (in_range cell address) (λ here. inr (its_own (is_own address here)))
+            λ apart. inl (outside address apart))
+        (λ address known.
+          by_test (in_range cell address)
+            (λ here.
+              let own = is_own address here in
+              absurd (grind_qf only (known, (busy.agrees.layout.owned id address own).1)))
+            λ apart. outside address apart ∙ busy.agrees.same_ram address known)
+        busy.agrees.same_buffers (busy.agrees.same_trace, busy.agrees.same_ledger)
+        busy.agrees.is_set_up
+    where
+      cell : RattleLanguage.Bytes.Range
+      cell = RattleLanguage.Bytes.range (link.launch.errno_of before.tpidrro) 4
+
+      is_own : (address : ℕ)
+          → in_range cell address ≡ true
+          → RattleDarwinProcess.Follows.Relation.owns link p id address ≡ true
+      is_own address here = grind_qf only (present, home.holds_errno, here)
+
+      outside : (address : ℕ)
+          → in_range cell address ≡ false
+          → write_le 4 error (link.launch.errno_of before.tpidrro) p.memory.ram address
+            ≡ p.memory.ram address
+      outside address apart =
+          write_le_outside 4 error (link.launch.errno_of before.tpidrro) address p.memory.ram
+            (grind_qf only apart)
+
+  -- A thread that is about to call a libSystem function.
+  mod _ {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+      (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+      {symbol : LibSysSym} (its : s.tasks id ≡ Shared.ready before)
+      (home : IsHome link (area_of link p id) id before)
+      (found : link.launch.table.resolve before.pc ≡ some symbol) where
+    abbrev kernel_state : Service → SharedProcess link
+    kernel_state service = with_task s id (in_kernel before service entered)
+
+    -- As no instruction of the program's is there, a thread with no such service would be unsound.
+    pub is_served : (service : Service) × (link.host.kernel.service_at before ≡ some service)
+    is_served =
+        by_option (link.host.kernel.service_at before)
+          (λ none_there.
+            let sound =
+              is_sound link
+                (reaches reached
+                  (one_more id tied.agrees.both_go_on.1 stays (by_user its (begins none_there))))
+                tied.agrees.both_go_on.1 id in
+            let (_, _, alone, _, _, _, _) = sound.instruction before [] (at_own s.tasks id _) in
+            elim alone.may_run [
+              | inl run ↦
+                  let outside = (link.code before.pc run.word run.fetched).1 in
+                  absurd (cc only (link.launch.table.outside_island before.pc outside, found))
+              | inr (_, may) ↦
+                  let far = (link.may_go_back may).0 in absurd (omega only (far, home.is_low.0))
+            ])
+          λ service is. (service, is)
+
+    pub has_aligned : before.sp % 16 ≡ 0
+    has_aligned =
+        let (service, served) = is_served in
+        let below : leb on_the_way before.pc ≡ false = grind_qf only home.is_low.0 in
+        by_test (eqb (before.sp % 16) 0) (λ aligned. grind_qf only aligned)
+          λ crooked.
+            let refused : link.host.kernel.service_at before ≡ none =
+              link.serves before ∙ rw (below, found, crooked) refl in
+            absurd (cc only (served, refused))
+
+    pub serves_own :
+        posix_row_of symbol ≡ none
+        → before.sp % 16 ≡ 0
+        → link.host.kernel.service_at before ≡ own_service link.setup symbol before
+    serves_own no_row aligned =
+        let below : leb on_the_way before.pc ≡ false = grind_qf only home.is_low.0 in
+        link.serves before ∙ rw (below, found, no_row, aligned) refl
+
+    pub asks_for :
+        posix_row_of symbol ≡ none
+        → before.sp % 16 ≡ 0
+        → (service : Service) × (own_service link.setup symbol before ≡ some service)
+    asks_for no_row aligned =
+        let (service, is) = is_served in (service, sym (serves_own no_row aligned) ∙ is)
+
+    pub has_entered : {service : Service}
+        → posix_row_of symbol ≡ none
+        → before.sp % 16 ≡ 0
+        → own_service link.setup symbol before ≡ some service
+        → found_in (seen_by s.memory id) service ≡ service
+        → ProcessSteps link.host s [ advancing id ] (kernel_state service)
+    has_entered no_row aligned asks plain =
+        then_steps id tied.agrees.both_go_on.1
+          (by_user its (
+            subst
+              (λ (it : Service).
+                UserStep link.host s id (Shared.ready before) (advancing id) (kernel_state it))
+              plain (enters (serves_own no_row aligned ∙ asks))))
+          stays
+
+    pub sound_inside : {service : Service}
+        → posix_row_of symbol ≡ none
+        → before.sp % 16 ≡ 0
+        → own_service link.setup symbol before ≡ some service
+        → found_in (seen_by s.memory id) service ≡ service
+        → IsSound link.host (kernel_state service) id
+    sound_inside no_row aligned asks plain =
+        is_sound link (reaches reached (has_entered no_row aligned asks plain))
+          tied.agrees.both_go_on.1 id
+
+    pub works :
+        {service : Service} {result : ℤ} {value : ℕ} {next : DarwinProcess}
+        {now : SharedProcess link} {labels : List Label}
+        → posix_row_of symbol ≡ none
+        → before.sp % 16 ≡ 0
+        → own_service link.setup symbol before ≡ some service
+        → found_in (seen_by s.memory id) service ≡ service
+        → ProcessSteps link.host (kernel_state service) labels now
+        → now.tasks id ≡ in_kernel before service (answered result)
+        → Amid link left next now id
+        → is_present (next.tasks id) ≡ true
+        → next.memory.buffers id ≡ []
+        → IsHome link (area_of link next id) id before
+        → OwnAnswer link.setup symbol before result value
+        → Worked link left s id before value next
+    works {service = service} {result = result} no_row aligned asks plain steps asked busy present
+          empty home answer =
+        record {
+          labels = advancing id ∷ _;
+          now = _;
+          steps = steps_append (has_entered no_row aligned asks plain) steps;
+          busy = busy;
+          service = service;
+          result = _;
+          asked = asked;
+          present = present;
+          empty = empty;
+          home = home;
+          answers = λ after preserved is.
+              rw (found, no_row)
+                (preserved, subst (OwnAnswer link.setup symbol before result) (sym is) answer);
+        }
+
+  -- The kernel changes no more than what is counted.
+  pub still_amid :
+      {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {ledger charged : Ledger} {ignores is_set_up : Bool}
+      {tasks : ThreadId → Task (arm64 link.abi)}
+      → Tied link left p s
+      → Reached link s
+      → is_present (p.tasks id) ≡ true
+      → ((other : ThreadId) → ¬ (other ≡ id) → tasks other ≡ s.tasks other)
+      → charged ≡ ledger
+      → (is_set_up ≡ true → ignores ≡ true)
+      → Amid link left
+          (record p { ledger = ledger; ignores_pipe = ignores })
+          (record s { tasks = tasks; ledger = charged; is_set_up = is_set_up })
+          id
+  still_amid {id = id} tied reached present others same set_up =
+      goes_quietly (amid tied id) reached (present, present)
+        (λ other differ. (refl, others other differ, refl)) (λ _. inl refl) tied.agrees.same_ram
+        tied.agrees.same_buffers (tied.agrees.same_trace, same) set_up
+
+  pub fails_so :
+      {left : ThreadId → ℕ} {s : SharedProcess link} {id : ThreadId} {before : Registers}
+      {value : ℕ} {next : DarwinProcess}
+      → Reached link s
+      → (error : ℕ) → Worked link left s id before value next
+      → Worked link left s id before value (failed link.launch before error next)
+  fails_so reached error worked = record {
+    labels = worked.labels;
+    now = worked.now;
+    steps = worked.steps;
+    busy = leaves_errno error worked.busy (reaches reached worked.steps) worked.present worked.home;
+    service = worked.service;
+    result = worked.result;
+    asked = worked.asked;
+    present = worked.present;
+    empty = worked.empty;
+    home = worked.home;
+    answers = worked.answers;
+  }

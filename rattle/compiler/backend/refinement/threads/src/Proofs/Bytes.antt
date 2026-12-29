@@ -1,0 +1,124 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Memory and the stores that wait for it only ever hold bytes.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleFunction.Processor use Processor
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Buffered, Store, no_patch, stores
+from RattleThreads.Kernel use Service
+use RattleThreads.Machine as Kernel
+from RattleThreads.Machine use
+    Host, KernelStep, Label, Phase, Process, ProcessStep, Task, UserStep, acts, begins, by_kernel,
+    by_user, enters, flushes, flushes_early, leaves, resumes, retires
+from RattleThreads.Proofs.Sharing.Actions use
+    action_keeps_bytes, all_joined, rebuffered_bytes, stores_byte
+from RattleThreads.Proofs.Sharing.Invariant use HasBytes
+from RattleThreads.Proofs.Sharing.Repainting use moved_has_bytes
+from RattleThreads.Runs use ProcessSteps, stays, then_steps
+from std.Bool use cond, true
+from std.List use List, ◌++◌, ◌∷◌
+from std.Path use sym, ◌∙◌
+
+mod _ {processor : Processor} {host : Host processor} where
+  with_ram : (memory : Buffered) (ram : ℕ → ℕ)
+      → HasBytes memory
+      → ((address : ℕ) → ram address < 256)
+      → HasBytes (record memory { ram = ram })
+  with_ram _ _ small bytes = record { in_ram = bytes; in_buffers = small.in_buffers }
+
+  user_keeps_bytes :
+      {now : Process processor} {id : ThreadId} {task : Task processor} {label : Label}
+      {next : Process processor}
+      → UserStep host now id task label next
+      → HasBytes now.memory
+      → HasBytes next.memory
+  user_keeps_bytes (begins _) small = small
+  user_keeps_bytes {now = now} {id = id} (acts action can _) small =
+      action_keeps_bytes now.memory id action can small
+  user_keeps_bytes {now = now} {id = id} (retires last _ can _) small =
+      action_keeps_bytes now.memory id last can small
+  user_keeps_bytes (enters _) small = small
+  user_keeps_bytes (resumes _) small = small
+  user_keeps_bytes leaves small = small
+
+  kernel_keeps_bytes :
+      {now : Process processor} {id : ThreadId} {registers : processor.Registers}
+      {service : Service} {phase after : Phase} {next : Process processor}
+      → KernelStep host now id registers service phase after next
+      → HasBytes now.memory
+      → HasBytes next.memory
+  kernel_keeps_bytes {now} (Kernel.grants_pages start _ _ _ _) small =
+      with_ram now.memory _ small λ address. grind_qf only (small.in_ram address)
+  kernel_keeps_bytes {now} (Kernel.moves_pages start _ _ _ _) small =
+      moved_has_bytes _ _ now.memory small
+  kernel_keeps_bytes {now} (Kernel.grants_stack bytes fine) small =
+      with_ram now.memory _ small λ address. grind_qf only (small.in_ram address, fine address)
+  kernel_keeps_bytes {now} {id = id} (Kernel.uses_stack piece can _) small =
+      action_keeps_bytes now.memory id (stores piece) can small
+  kernel_keeps_bytes {now} {id = id} (Kernel.copies piece can _) small =
+      action_keeps_bytes now.memory id (stores piece) can small
+  kernel_keeps_bytes {now} {id = id} (Kernel.clobbers piece can _) small =
+      action_keeps_bytes now.memory id (stores piece) can small
+  kernel_keeps_bytes {now} {id = id} (Kernel.clobbers_early piece can _) small =
+      action_keeps_bytes now.memory id (stores piece) can small
+  kernel_keeps_bytes Kernel.reserves_pages small = small
+  kernel_keeps_bytes (Kernel.refuses_pages _) small = small
+  kernel_keeps_bytes (Kernel.removes_pages _ _) small = small
+  kernel_keeps_bytes (Kernel.keeps_pages _ _) small = small
+  kernel_keeps_bytes (Kernel.refuses_move _) small = small
+  kernel_keeps_bytes Kernel.takes_advice small = small
+  kernel_keeps_bytes (Kernel.has_advised _) small = small
+  kernel_keeps_bytes (Kernel.starts_discard _) small = small
+  kernel_keeps_bytes (Kernel.has_discarded _) small = small
+  kernel_keeps_bytes (Kernel.grants_thread _ _ _ _) small = small
+  kernel_keeps_bytes (Kernel.refuses_thread _) small = small
+  kernel_keeps_bytes Kernel.set_up small = small
+  kernel_keeps_bytes (Kernel.has_set_up _) small = small
+  kernel_keeps_bytes (Kernel.tells_size _ _) small = small
+  kernel_keeps_bytes (Kernel.has_told _) small = small
+  kernel_keeps_bytes Kernel.refuses_stack small = small
+  kernel_keeps_bytes Kernel.ends small = small
+  kernel_keeps_bytes (Kernel.sleeps _ _) small = small
+  kernel_keeps_bytes Kernel.retries small = small
+  kernel_keeps_bytes Kernel.settles small = small
+  kernel_keeps_bytes (Kernel.skips_sleep _) small = small
+  kernel_keeps_bytes (Kernel.stops_sleeping _) small = small
+  kernel_keeps_bytes (Kernel.has_yielded _) small = small
+  kernel_keeps_bytes (Kernel.has_paused _) small = small
+  kernel_keeps_bytes (Kernel.wakes_some _ _ _ _ _) small = small
+  kernel_keeps_bytes Kernel.gathers small = small
+  kernel_keeps_bytes Kernel.sends small = small
+  kernel_keeps_bytes (Kernel.replies _ _ _ _ _ _ _ _ _) small = small
+  kernel_keeps_bytes (Kernel.has_copied _) small = small
+  kernel_keeps_bytes Kernel.abandons small = small
+  kernel_keeps_bytes Kernel.withdraws small = small
+
+  step_keeps_bytes :
+      {now : Process processor} {id : ThreadId} {label : Label} {next : Process processor}
+      → ProcessStep host now id label next
+      → HasBytes now.memory
+      → HasBytes next.memory
+  step_keeps_bytes (by_user _ step) small = user_keeps_bytes step small
+  step_keeps_bytes (by_kernel _ step) small = kernel_keeps_bytes step small
+  step_keeps_bytes {now} {id = id} (flushes oldest rest is) small =
+      rebuffered_bytes now.memory id _ rest small
+        λ address. grind_qf only (small.in_ram address, rw is at (small.in_buffers id address))
+  step_keeps_bytes {now} {id = id} (flushes_early older patch newer stays_there is _) small =
+      let loose : Store = record { patch = patch; is_unordered = true } in
+      let left : Store = record { patch = cond stays_there patch no_patch; is_unordered = true } in
+      rebuffered_bytes now.memory id _ (older ++ left ∷ newer) small λ address.
+        let each =
+          sym (all_joined (stores_byte address) older (loose ∷ newer))
+          ∙ (rw is at (small.in_buffers id address)) in
+        (grind_qf only (small.in_ram address, each),
+          all_joined (stores_byte address) older (left ∷ newer) ∙ grind_qf only each)
+
+  pub steps_keep_bytes : {now next : Process processor} {labels : List Label}
+      → ProcessSteps host now labels next
+      → HasBytes now.memory
+      → HasBytes next.memory
+  steps_keep_bytes stays small = small
+  steps_keep_bytes (then_steps _ _ step rest) small =
+      steps_keep_bytes rest (step_keeps_bytes step small)

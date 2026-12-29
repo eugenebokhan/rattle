@@ -1,0 +1,218 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Every step of Darwin's process has steps of the shared machine's that follow it.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc
+from RattleDarwinProcess.Dyld use LibSysSym, sym_error
+from RattleDarwinProcess.Follows.Calls use Worked, asks_for, enters_so, fails_so, returns_too
+from RattleDarwinProcess.Follows.Endings use
+    ends_thread_too, exits_too, is_killed_too, no_broken_pipe, traps_too
+from RattleDarwinProcess.Follows.Failures use
+    asks_errno_too, both_are_ready, calls_only_errno, has_no_trap, runs_on_too
+from RattleDarwinProcess.Follows.Instructions use lands_too, runs_too
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Pages use maps_too, refuses_to_map, refuses_to_unmap, unmaps_too
+from RattleDarwinProcess.Follows.Relation use
+    Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of
+from RattleDarwinProcess.Follows.Replies use fails_too, succeeds_too
+from RattleDarwinProcess.Follows.Threads use
+    detaches_too, ignores_too, is_told, refuses_a_thread, starts_too
+from RattleDarwinProcess.Follows.Transfers use asks_too
+from RattleDarwinProcess.Follows.Waits use
+    refuses_to_wait, skips, sleeps_too, stops_too, wakes_nobody_too, wakes_too
+from RattleDarwinProcess.LibSystem use preserves_aapcs64, returned_bits, room_below
+from RattleDarwinProcess.Process use
+    Calls, DarwinProcess, DarwinStep, DarwinTask, Works, breaks_pipe, detaches, ends_process,
+    ends_thread, fails_wait, has_ended, ignores_pipe, is_killed, keeps_pages, lands, maps_pages,
+    ready, refuses_pages, refuses_thread, refuses_wait, replies, requests, returns, runs,
+    skips_wait, sleeps, starts_thread, stops_waiting, tells_errno, tells_thread, traps,
+    unmaps_pages, wakes_nobody, wakes_threads, with_result
+from RattleDenotation.Platform use replied
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Kernel use filled_with
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use Label, advancing, with_bytes
+from std.Bool use true
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} where
+  mod _ {before after : Registers} (junk : ℕ → ℕ)
+      (preserved : preserves_aapcs64 before after ≡ true)
+      (low_junk : (address : ℕ) → junk address < 256) where
+    abbrev Returned : DarwinProcess → Type 0
+    Returned next = Followed link left s (advancing id) (record next {
+      tasks = assigned next.tasks id (ready after);
+      memory.ram = with_bytes (room_below before) junk next.memory.ram;
+    })
+
+    returned : {value : ℕ} {next : DarwinProcess}
+        → after.x 0 ≡ value
+        → Worked link left s id before value next
+        → Returned next
+    returned {next = next} is worked =
+        returns_too junk reached
+          (subst (λ value. Worked link left s id before value next) (sym is) worked) preserved
+          low_junk
+
+    -- The wrapper of a failed call calls nothing but `___error`.
+    by_call : {symbol : LibSysSym} {value : ℕ} {next : DarwinProcess}
+        → after.x 0 ≡ value
+        → p.tasks id ≡ ready before
+        → Calls link.launch p id before symbol
+        → ¬ (symbol ≡ sym_error)
+        → (s.tasks id ≡ Shared.ready before
+            → IsHome link (area_of link p id) id before
+            → Worked link left s id before value next)
+        → Returned next
+    by_call is own calls differs works = elim (both_are_ready tied own) [
+      | inl (its, home) ↦ returned is (works its home)
+      | inr failing ↦ absurd (differs (calls_only_errno tied reached own failing calls.found))
+    ]
+
+    works_too : {task : DarwinTask} {value : ℕ} {next : DarwinProcess}
+        → Works link.launch p id task before value next
+        → p.tasks id ≡ task
+        → after.x 0 ≡ value
+        → Returned next
+    works_too (tells_errno calls) own is = elim (both_are_ready tied own) [
+      | inl (its, home) ↦
+          let (_, never) = asks_for tied reached its home calls.found refl calls.is_aligned in
+          absurd (cc only never)
+      | inr failing ↦
+          asks_errno_too tied reached own failing junk (enters_so calls) is preserved low_junk
+    ]
+    works_too (tells_thread query calls accepted told) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. is_told tied reached own its home query (enters_so calls) told
+    works_too (maps_pages start calls anonymous has_size aligned high low free) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home.
+            maps_too tied reached own its home start (enters_so calls) anonymous has_size aligned
+              high low free
+    works_too (refuses_pages error calls anonymous) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. refuses_to_map tied reached own its home error (enters_so calls) anonymous
+    works_too (unmaps_pages calls aligned has_size _) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. unmaps_too tied reached own its home (enters_so calls) aligned has_size
+    works_too (keeps_pages error calls _) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. refuses_to_unmap tied reached own its home error (enters_so calls)
+    works_too (starts_thread child area contents calls _ _ starts _ succeeds) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home.
+            starts_too tied reached own its home child area contents (enters_so calls) starts
+              succeeds
+    works_too (refuses_thread calls _ fails) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. refuses_a_thread tied reached own its home (enters_so calls) fails
+    works_too (detaches calls _) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. detaches_too tied reached own its home (enters_so calls)
+    works_too (ignores_pipe calls _ _) own is =
+        by_call is own calls (λ never. absurd (cc only never))
+          λ its home. ignores_too tied reached own its home (enters_so calls)
+    works_too (skips_wait symbol it calls waits _ _ _ _) own is =
+        by_call is own calls (λ same. absurd (cc only (rw same at waits)))
+          λ its home. skips tied reached home own its (enters_so calls) waits
+    works_too (refuses_wait symbol it error calls waits _ _) own is =
+        by_call is own calls (λ same. absurd (cc only (rw same at waits)))
+          λ its home. refuses_to_wait tied reached home own its error (enters_so calls) waits
+    works_too (wakes_threads symbol address is_woken calls wakes asleep enough _) own is =
+        by_call is own calls (λ same. absurd (cc only (rw same at wakes)))
+          λ its home.
+            wakes_too tied reached home own its is_woken (enters_so calls) wakes asleep enough
+    works_too (wakes_nobody symbol address error calls wakes _ nobody _) own is =
+        by_call is own calls (λ same. absurd (cc only (rw same at wakes)))
+          λ its home.
+            wakes_nobody_too tied reached home own its error (enters_so calls) wakes nobody
+    works_too (stops_waiting _) own is = returned is (stops_too tied (pos 0) reached own)
+    works_too (fails_wait error _ _) own is =
+        returned is (fails_so reached error (stops_too tied (negsuc error) reached own))
+    works_too
+          (replies {row = row} {it = it} {sent = sent} {value = value} event asked_so allowed fit _
+            same_value)
+          own is =
+        by_result event.result refl
+      where
+        next : DarwinProcess
+        next = record p {
+          memory.ram = filled_with it.filled event.received p.memory.ram;
+          trace = p.trace ++ [ replied id event ];
+        }
+
+        by_result : (result : ℤ)
+            → event.result ≡ result
+            → Returned (with_result link.launch before event.result next)
+        by_result (pos n) succeeds =
+            subst (λ result. Returned (with_result link.launch before result next)) (sym succeeds)
+              (returned is
+                (succeeds_too tied reached own event asked_so allowed fit succeeds same_value))
+        by_result (negsuc error) fails =
+            subst (λ result. Returned (with_result link.launch before result next)) (sym fails)
+              (fails_too tied reached own event asked_so allowed fit junk fails
+                (ap (trunc (returned_bits row.result)) is ∙ same_value) preserved low_junk)
+
+pub step_follows :
+    {link : Links} {left : ThreadId → ℕ} {p next : DarwinProcess} {s : SharedProcess link}
+    {label : Label}
+    → Tied link left p s
+    → Reached link s
+    → DarwinStep link.launch p label next
+    → Followed link left s label next
+step_follows tied reached (runs id before after instr it memory _ own found is _ done) =
+    elim (both_are_ready tied own) [
+      | inl (its, home) ↦ runs_too tied reached own its home found is done
+      | inr failing ↦ runs_on_too tied reached own failing found is done
+    ]
+step_follows tied reached (traps id before kind code _ own found) = elim (both_are_ready tied own) [
+  | inl (its, home) ↦ traps_too tied reached its home own found
+  | inr failing ↦ absurd (has_no_trap tied reached own failing found)
+]
+step_follows tied reached (lands id is_oldest memory _ landed) = lands_too tied reached landed
+step_follows tied reached (returns id task junk _ own works preserved _ low_junk) =
+    works_too tied reached junk preserved low_junk works own refl
+step_follows tied reached (sleeps id before symbol it _ own calls waits _ _ same_word) =
+    elim (both_are_ready tied own) [
+      | inl (its, home) ↦ sleeps_too tied reached home own its (enters_so calls) waits same_word
+      | inr failing ↦
+          let same = calls_only_errno tied reached own failing calls.found in
+          absurd (cc only (rw same at waits))
+    ]
+step_follows tied reached (requests id before symbol row it _ own calls has_row _ finds _ _) =
+    elim (both_are_ready tied own) [
+      | inl (its, home) ↦ asks_too tied reached own its home (enters_so calls) has_row finds
+      | inr failing ↦
+          let same = calls_only_errno tied reached own failing calls.found in
+          absurd (cc only (rw same at has_row))
+    ]
+step_follows {link = link} {left = left} {p = p} {s = s} tied reached
+      (breaks_pipe id before row it sent _ own raises) =
+    absurd (
+      no_broken_pipe tied reached
+        (subst
+          (λ (task : DarwinTask).
+            Paired link (area_of link p id) p.memory.ram (p.memory.buffers id) id (left id) task
+              (s.tasks id))
+          own (tied.threads id))
+        raises)
+step_follows tied reached (ends_thread id before is_freed _ own calls not_main) =
+    elim (both_are_ready tied own) [
+      | inl (its, home) ↦
+          ends_thread_too tied reached its home is_freed own (enters_so calls) not_main
+      | inr failing ↦ absurd (cc only (calls_only_errno tied reached own failing calls.found))
+    ]
+step_follows tied reached (ends_process id before _ own found) = elim (both_are_ready tied own) [
+  | inl (its, home) ↦ exits_too tied reached its home found
+  | inr failing ↦ absurd (cc only (calls_only_errno tied reached own failing found))
+]
+step_follows tied _ (is_killed _) = is_killed_too tied
+step_follows tied _ (has_ended _ ended) = absurd (cc only (tied.agrees.both_go_on.0, ended))

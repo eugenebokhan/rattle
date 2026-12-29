@@ -8,9 +8,8 @@ from Rattle.object.types use PointersEnd, PointersStart
 from RattleArm64.Step use Registers, advance, read_xzr, write_xzr
 from RattleArm64.Syntax use add_sub_shift, adr, logical_shift, op_orr
 from RattleArm64.Words use lsl
-from RattleDarwinProcess.Dyld use main_registers, sym_main_return_exit
+from RattleDarwinProcess.Launch use DarwinLaunch, first_registers, is_valid_launch, main_stack
 from RattleDarwinProcess.MachO use Destination, MachOFile
-from RattleDarwinProcess.Process use DarwinLaunch, init_process, is_valid_launch
 from RattleMini.Code use size_of, ◌++◌
 from RattleMiniArm64.Code use emit, mov64_fixed, mov_reg
 from RattleMiniArm64.Directory use Sizes, marker_offset
@@ -31,19 +30,12 @@ from std.Path use refl, ◌≡◌
 
 -- The size of the stack mapping alone does not bound the space below SP.
 abbrev pub StackRoom : MachOFile → DarwinLaunch → Type 0
-StackRoom file launch =
-    (init_process file launch).loaded.stack.start + reserve + stack_size ≤ launch.sp_init
+StackRoom file launch = (main_stack launch).start + reserve + stack_size ≤ launch.sp_init
 
 -- The first three instructions of Runtime.start_code save argc, argv and
 -- envp in X19..X21 before the relocation loop clobbers the argument registers.
 abbrev save_arg : (index : ℕ) → Registers → Registers
 save_arg index r = advance (write_xzr true (19 + index) (read_xzr r index) r)
-
-mod _ (file : MachOFile) (launch : DarwinLaunch) where
-  abbrev pub initial : Registers
-  initial =
-      main_registers (init_process file launch).loaded (length launch.args) launch.argv_addr
-        launch.envp_addr launch.sp_init
 
 mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
     (valid : is_valid_launch dest file launch ≡ true) (site : Site) where
@@ -54,7 +46,7 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
   pc = base + file.entryoff
 
   abbrev saved : Registers
-  saved = save_arg 2 (save_arg 1 (save_arg 0 (initial file launch)))
+  saved = save_arg 2 (save_arg 1 (save_arg 0 (first_registers file launch)))
 
   pub setup : (sizes : Sizes)
       → AtArm64 site.image (before_relocation sizes file.entryoff) pc
@@ -68,9 +60,9 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
         × (s.x 19 ≡ saved.x 19)
         × (s.x 20 ≡ saved.x 20)
         × (s.x 21 ≡ saved.x 21)
-        × (s.tpidrro ≡ launch.tls_base)
+        × (s.tpidrro ≡ launch.thread_pointer)
         × WordsWellFormed s
-        × Walk site (at (initial file launch) site.ram) (at s site.ram)
+        × Walk site (at (first_registers file launch) site.ram) (at s site.ram)
   unfolding image_base_at emit RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
   setup sizes code high =
       let args = mov_reg 19 0 ++ mov_reg 20 1 ++ mov_reg 21 2 in
@@ -115,10 +107,9 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
           × (launch.envp_addr < 2 ^ 64)
           × (launch.sp_init < 2 ^ 64) =
         grind_qf only valid in
-      let initial_words : (i : ℕ) → (initial file launch).x i < 2 ^ 64 = λ _.
-        grind_qf only (valid_inputs, launch.table.in_island sym_main_return_exit refl,
-          launch.table.aligned_island) in
-      let r0 = initial file launch in
+      let initial_words : (i : ℕ) → (first_registers file launch).x i < 2 ^ 64 =
+        λ _. grind_qf only (valid_inputs, valid) in
+      let r0 = first_registers file launch in
       let first = save_arg 0 r0 in
       let second = save_arg 1 first in
       let one = single site site.ram (at r7 site.ram) in
@@ -129,28 +120,27 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
         grind_qf only high, refl, refl, refl, refl, refl,
         (λ i _. grind_qf only (initial_words i), valid_inputs.3),
         save 0 r0 first (moved_arm64 (omega only) p0)
-          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl (omega only)
-          (grind_qf only (bit_or-bitwise 0 (read_xzr r0 0))) refl
+          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (omega only)
+          (grind_qf only (bit_or-bitwise 0 (read_xzr r0 0)))
           (save 1 first second (moved_arm64 (omega only) p1)
-            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl (omega only low)
-            (grind_qf only (low, bit_or-bitwise 0 (read_xzr first 1))) refl
+            (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (omega only low)
+            (grind_qf only (low, bit_or-bitwise 0 (read_xzr first 1)))
             (save 2 second saved (moved_arm64 (omega only) p2)
-              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl (omega only low)
-              (grind_qf only (low, bit_or-bitwise 0 (read_xzr second 2))) refl
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (omega only low)
+              (grind_qf only (low, bit_or-bitwise 0 (read_xzr second 2)))
               (one (adr false 0 22) (pc + 12) saved r1 (moved_arm64 (omega only) a)
-                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl (omega only low)
-                (grind_qf only low) refl
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (omega only low)
+                (grind_qf only low)
                 (move 17 delta (pc + 16) r1 omega (moved_arm64 (omega only) m) (omega only low) (
                   one sub_op (pc + 32) r2 r3 (moved_arm64 (omega only sm) sub)
-                    (rt_add_sub_shift64 true false 17 22 22) refl (omega only) (grind_qf only low)
-                    refl
+                    (rt_add_sub_shift64 true false 17 22 22) (omega only) (grind_qf only low)
                     (move 23 start (pc + 36) r3 omega (moved_arm64 (omega only sm) pos)
                       (omega only low)
                       (one i23 (pc + 52) r4 r5 (moved_arm64 (omega only (sm, ss)) add1)
-                        (rt_add_sub_shift64 false false 22 23 23) refl (omega only)
-                        (grind_qf only (high, low)) refl
+                        (rt_add_sub_shift64 false false 22 23 23) (omega only)
+                        (grind_qf only (high, low))
                         (move 24 end (pc + 56) r5 omega (moved_arm64 (omega only (sm, ss)) limit)
                           (omega only low)
                           (one i24 (pc + 72) r6 r7 (moved_arm64 (omega only (sm, ss, se)) add2)
-                            (rt_add_sub_shift64 false false 22 24 24) refl (omega only)
-                            (grind_qf only (high, low)) refl stands))))))))))
+                            (rt_add_sub_shift64 false false 22 24 24) (omega only)
+                            (grind_qf only (high, low)) stands))))))))))

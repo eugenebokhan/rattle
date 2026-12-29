@@ -15,8 +15,9 @@ from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-load
 from RattleArm64.Words use read_le
 from RattleBehavior.Proofs.Arrays use pointer_count
-from RattleDarwinProcess.Process use
-    DarwinLaunch, DarwinProcess, init_process, initial_byte, inputs_of_launch, string_byte
+from RattleDarwinProcess.Dyld use PageProt
+from RattleDarwinProcess.Launch use
+    DarwinLaunch, first_permissions, first_ram, initial_byte, inputs_of_launch, string_byte
 from RattleLinuxInputs.Inputs use input_bytes, terminated
 from RattleMiniArm64Proof.InitialMemory use end_of_vectors
 from RattleMiniArm64Proof.InputBounds use
@@ -83,8 +84,11 @@ mod _ (link : Loaded) where
   abbrev l : DarwinLaunch
   l = link.launch
 
-  abbrev p : DarwinProcess
-  p = init_process (file link) l
+  abbrev loaded : ℕ → ℕ
+  loaded = first_ram (file link) l
+
+  abbrev perms : ℕ → PageProt
+  perms = first_permissions (file link) l
 
   abbrev ram : ℕ → ℕ
   ram = at_main link
@@ -92,18 +96,18 @@ mod _ (link : Loaded) where
   pub has_bytes : AreBytes ram
   has_bytes a =
       let before =
-        filling_keeps_bytes (base link) (entries link) p.mem.ram
+        filling_keeps_bytes (base link) (entries link) loaded
           (initial_byte link.dest (file link) l link.valid) in
       rw (same_bounds l (input_address link) (initialized link) a)
         (bounds_keep_bytes (input_address link) (bounds l) (initialized link) before a)
 
-  kept : (a : ℕ) → l.sp_init ≤ a → a < l.stack_top → ram a ≡ p.mem.ram a
+  kept : (a : ℕ) → l.sp_init ≤ a → a < l.stack_top → ram a ≡ loaded a
   kept a low high =
       outside_bounds l (input_address link) (initialized link) a
         (omega only (low, high, (bounds_slot link).apart))
       ∙ (intact link).1 a low high
 
-  info : Inputs l p.mem.ram
+  info : Inputs l loaded
   info = loaded_inputs link.dest (file link) l link.valid
 
   -- An empty input block can use the address after envp. Neither vector
@@ -129,15 +133,15 @@ mod _ (link : Loaded) where
   pub vector_bytes : HoldsEach 8 ram (vector_words (strings l) l.args l.env) l.argv_addr
   vector_bytes =
       let rest = addresses_from (middle l) l.env ++ [] in
-      let first : Vector p.mem.ram l.argv_addr (strings l) l.args = elim start_or_empty [
+      let first : Vector loaded l.argv_addr (strings l) l.args = elim start_or_empty [
         | inl same ↦ rw same info.args
         | inr (args, _) ↦ rw args (rw args at info.args)
       ] in
-      let second : Vector p.mem.ram l.envp_addr (middle l) l.env = elim start_or_empty [
+      let second : Vector loaded l.envp_addr (middle l) l.env = elim start_or_empty [
         | inl same ↦ rw same info.env
         | inr (_, env) ↦ rw env (rw env at info.env)
       ] in
-      let read = vector p.mem.ram (initial_byte link.dest (file link) l link.valid) ram in
+      let read = vector loaded (initial_byte link.dest (file link) l link.valid) ram in
       let next =
         read l.envp_addr (middle l) l.env [] second
           (λ a lo hi.

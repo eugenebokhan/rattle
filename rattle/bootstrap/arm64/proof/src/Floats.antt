@@ -31,7 +31,7 @@ from RattleFunction.Simulation use State, assumes, plain_rights
 from RattleIeee.Bits use nan_bits, of_bits, to_bits, top
 use RattleIeee.Compare
 from RattleIeee.Convert use rounded
-from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, is_nan, nan
+from RattleIeee.Float use Float, Format, binary32, binary64, canonicalize, fin, inf, nan
 from RattleLanguage.Floats use
     FloatTy, as_float, as_float_type, common_type, float_result, is_pattern, some_nan
 from RattleLanguage.Operators use binary_mode, binary_value, float_binary, rounded_value
@@ -410,12 +410,6 @@ rt_fp_cvt_case binary64 binary64 _ never = absurd (cc only never)
 
 -- ## Result writing (shared with Atomics)
 
-pub size_of_keep_result_mod4 : (home : Home) → size_of (keep_result home) % 4 ≡ 0
-unfolding keep_result
-size_of_keep_result_mod4 (record { size = zero; .. }) = omega only size_of-nothing
-size_of_keep_result_mod4 (record { size = suc _; depth = depth; .. }) =
-    size_of_store_below_mod4 Bits64 r_fp depth r_acc
-
 mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev machine : RattleFunction.Processor.Processor
   machine = arm64 (mini_abi this.host)
@@ -738,8 +732,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             let ok : exec_instr (plain_rights machine this.host.setting st1) instr st1.cpu
                 ≡ some c2 =
               grind_qf only (pc1, ends_low_arm64 p_mov) in
-            emit_runs instr _ st1 c2 p_mov (λ w enc. rt_fp_mov_in_case fmt v w is_v enc) (λ _ f. f)
-              ok refl pc1
+            emit_runs instr _ st1 c2 p_mov (λ w enc. rt_fp_mov_in_case fmt v w is_v enc) ok refl pc1
               λ st2 m2 pc2 eq2.
                 let end_eq : past code pc ≡ past (emit instr) (past (put r_acc it) pc) =
                   ap (λ own. past own pc) (sym is_it) ∙ past-join (put r_acc it) (emit instr) pc in
@@ -780,8 +773,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
       } in
       let ok : exec_instr (plain_rights machine this.host.setting cur) instr cur.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed) in
-      emit_runs instr from cur c1 placed (λ w enc. rt_fp_mov_out_case fmt v w is_v enc) (λ _ f. f)
-        ok refl at_pc
+      emit_runs instr from cur c1 placed (λ w enc. rt_fp_mov_out_case fmt v w is_v enc) ok refl
+        at_pc
         λ st1 m1 pc1 eq1.
           next st1 m1 pc1
             (ap (λ (cp : Cpu Registers). cp.registers.x r_acc) eq1
@@ -837,8 +830,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
       let ok : exec_instr (plain_rights machine this.host.setting cur) (fp_bin fmt op 1 0 0) cur.cpu
           ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p0, is_op) in
-      emit_runs (fp_bin fmt op 1 0 0) from cur c1 p0 (λ w enc. rt_fp_bin_case fmt op w is_op enc)
-        (λ _ f. f) ok refl at_pc
+      emit_runs (fp_bin fmt op 1 0 0) from cur c1 p0 (λ w enc. rt_fp_bin_case fmt op w is_op enc) ok
+        refl at_pc
         λ st1 m1 pc1 eq1.
           let regs1 : HasRegisters this st1.cpu =
             subst (λ cp. HasRegisters this cp) (sym eq1)
@@ -914,7 +907,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             cur.cpu
           ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs (fp_cmp fmt false 1 0) from cur c1 p0 (rt_fp_cmp_case fmt) (λ _ f. f) ok refl at_pc
+      emit_runs (fp_cmp fmt false 1 0) from cur c1 p0 (rt_fp_cmp_case fmt) ok refl at_pc
         λ st1 m1 pc1 eq1.
           let wf1 = subst (λ cp. WordsWellFormed cp.registers) (sym eq1) regs.words in
           let bf1 = subst (λ cp. BytesWellFormed cp.bytes) (sym eq1) bf in
@@ -974,8 +967,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             (fp_cvt binary32 binary64 0 1) cur.cpu
           ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs (fp_cvt binary32 binary64 0 1) from cur c1 p0 (rt_fp_cvt_case binary32 binary64)
-        (λ _ f. f) ok refl at_pc
+      emit_runs (fp_cvt binary32 binary64 0 1) from cur c1 p0 (rt_fp_cvt_case binary32 binary64) ok
+        refl at_pc
         λ st1 m1 pc1 eq1.
           let regs1 =
             subst (λ cp. HasRegisters this cp) (sym eq1)
@@ -1016,8 +1009,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             (fp_cvt binary64 binary32 0 1) cur.cpu
           ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs (fp_cvt binary64 binary32 0 1) from cur c1 p0 (rt_fp_cvt_case binary64 binary32)
-        (λ _ f. f) ok refl at_pc
+      emit_runs (fp_cvt binary64 binary32 0 1) from cur c1 p0 (rt_fp_cvt_case binary64 binary32) ok
+        refl at_pc
         λ st1 m1 pc1 eq1.
           let regs1 =
             subst (λ cp. HasRegisters this cp) (sym eq1)

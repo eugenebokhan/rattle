@@ -10,11 +10,11 @@ from Rattle.runtime_theory.specs.Lemmas.Environment use bounds_from
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory use
     IsAt, bounds_stand, bytes_stand, has_position, vector_words, vectors_stand
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Arrays use
-    Array, EachStands, array_agrees, block_with, context_of, range_of, static_of, whole_layout
+    Array, EachStands, array_agrees, block_with, context_of, static_of, whole_layout
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
-from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, init_process
+from RattleDarwinProcess.Dyld use PageProt
+from RattleDarwinProcess.Launch use DarwinLaunch, first_permissions, first_ram
 from RattleFunction.Agreement use Encodes, has_byte
-from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use bind
 from RattleLemmas.Quantifiers use AllZip
 from RattleLinuxInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
@@ -22,12 +22,12 @@ from RattleMachine.Statics use position_of, value_of_constant
 from RattleMemory.Memory use Block, Memory, has_address
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64Proof.InitialMemory use
-    Blocks, Stored, after_vectors, all_real, array_layout_of, characters, encode, end_of_text,
-    end_of_vectors, inputs, limits, loaded_count, program, text, vectors
-from RattleMiniArm64Proof.InputBounds use loaded_inputs, may_read_inputs, strings
+    Blocks, Stored, all_real, array_layout_of, characters, encode, inputs, limits, loaded_count,
+    program, text, vectors
+from RattleMiniArm64Proof.InputBounds use strings
 from RattleMiniArm64Proof.LaunchBytes use bound_bytes, text_bytes, vector_bytes
 from RattleMiniArm64Proof.Linker use Loaded, base, core, file, host, of_static, static_location
-from RattleMiniArm64Proof.Relocations use at_main, bounds_permission, input_address
+from RattleMiniArm64Proof.Relocations use at_main, input_address
 from RattleMiniArm64Proof.Statics use place
 from RattleMiniProof.Host use Describes
 from std.Bool use true
@@ -39,8 +39,11 @@ mod _ (link : Loaded) where
   abbrev l : DarwinLaunch
   l = link.launch
 
-  abbrev p : DarwinProcess
-  p = init_process (file link) l
+  abbrev loaded : ℕ → ℕ
+  loaded = first_ram (file link) l
+
+  abbrev perms : ℕ → PageProt
+  perms = first_permissions (file link) l
 
   mod _ (blocks : Blocks link (encode link)) where
     abbrev memory : Memory
@@ -51,8 +54,7 @@ mod _ (link : Loaded) where
         (a : ℕ)
         → has_address b a ≡ true
         → Encodes (Describes (base link) (places link.hints)) memory (b.contents a) (at_main link a)
-          × ((p.perms a).readable ≡ true)
-          × (b.writable ≡ true → (p.perms a).writable ≡ true)
+          × (b.writable ≡ true → (perms a).writable ≡ true)
 
     input_at : (id index start : ℕ)
         → position_of id (inputs link) ≡ some index
@@ -75,10 +77,9 @@ mod _ (link : Loaded) where
             (place link)
             it.id it.one it.constants words
         → HoldsEach it.one.size (at_main link) words it.start
-        → ((a : ℕ) → in_range (range_of it) a ≡ true → (p.perms a).readable ≡ true)
         → (b : Block) → Stored link (encode link) (static_of it) b
         → Matches b
-    array_matches it words at stands held readable b stored =
+    array_matches it words at stands held b stored =
         let env : [] ≡ stored.environment = some-injective _ _ stored.instance in
         let layout = array_layout_of link it stored.layout (rw (← env) at stored.typed) in
         let bytes : bind
@@ -94,7 +95,7 @@ mod _ (link : Loaded) where
         rw written λ a inside.
           let access : has_byte a (block_with it stored.bytes) ≡ true =
             grind_qf only (inside, it.is_low) in
-          (matches a access, readable a (grind_qf only inside), λ never. absurd (cc only never))
+          (matches a access, λ never. absurd (cc only never))
 
     strings_at : IsAt memory (program link) (place link) input_bytes_id (strings l)
     strings_at = input_at input_bytes_id 0 (strings l) refl omega (rw blocks.free_names.0)
@@ -113,33 +114,19 @@ mod _ (link : Loaded) where
         check [ _, _ ] (_, (_, never)) = absurd never
         check (a ∷ b ∷ c ∷ _ ∷ _) (_, (_, (_, never))) = absurd never
         check [ a, b, c ] (first, (second, (third, _))) =
-            let info = loaded_inputs link.dest (file link) l link.valid in
             let desc = Describes (base link) (places link.hints) in
             let slot = core link in
             let address : of_static link input_bounds_id ≡ input_address link =
               static_location link input_bounds_id slot.bounds slot.has_bounds in
             (array_matches (characters link) (text link) strings_at.2
                 (bytes_stand desc memory (program link) (place link) (text link)) (text_bytes link)
-                (λ a inside.
-                  may_read_inputs link.dest (file link) l link.valid a
-                    (grind_qf only (inside, info.low, info.pointers, after_vectors link))
-                    (grind_qf only (inside, end_of_text link)))
                 a first,
               (array_matches (vectors link) (vector_words (strings l) l.args l.env) vectors_at.2
                 (vectors_stand desc memory (program link) (place link) strings_at l.args l.env)
-                (vector_bytes link)
-                (λ a inside.
-                  may_read_inputs link.dest (file link) l link.valid a
-                    (grind_qf only (inside, info.low))
-                    (grind_qf only
-                      (inside, end_of_vectors link, after_vectors link, end_of_text link)))
-                b second,
+                (vector_bytes link) b second,
               (array_matches (limits link)
                 (bound_words (bounds_from (strings l) l.argv_addr l.args l.env)) address
                 (bounds_stand desc memory (program link) (place link) strings_at vectors_at l.args
                   l.env)
-                (bound_bytes link)
-                (λ a inside.
-                  rw (bounds_permission link a (grind_qf only inside) (grind_qf only inside)))
-                c third,
+                (bound_bytes link) c third,
               tt)))

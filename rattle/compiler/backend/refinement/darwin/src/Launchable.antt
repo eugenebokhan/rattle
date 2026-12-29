@@ -1,0 +1,134 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- An executable that fits below the shared libraries can be launched: `sample_table` places
+-- libSystem's functions, and `launchable` the stack, the inputs and `errno`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDarwin.Rows use darwin_rows
+from RattleDarwinProcess.Dyld use
+    LibSysSym, TrampolineTable, fixed_imports, imports_resolve, is_valid_libsys_sym, stack_addr,
+    stack_extent, sym_error, sym_exit, sym_mmap, sym_munmap, sym_os_sync_wait,
+    sym_os_sync_wait_deadline, sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any,
+    sym_posix_row, sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit,
+    sym_signal, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
+from RattleDarwinProcess.Launch use DarwinLaunch, is_valid_launch
+from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size, is_valid_executable
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use []
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## A table
+
+abbrev slot_of : LibSysSym → ℕ
+slot_of sym_mmap = 0
+slot_of sym_munmap = 1
+slot_of sym_pthread_create = 2
+slot_of sym_pthread_detach = 3
+slot_of sym_pthread_exit = 4
+slot_of (sym_pthread thread_self) = 5
+slot_of sym_ulock_wait = 6
+slot_of sym_ulock_wait2 = 7
+slot_of sym_ulock_wake = 8
+slot_of sym_os_sync_wait = 9
+slot_of sym_os_sync_wait_deadline = 10
+slot_of sym_os_sync_wake_any = 11
+slot_of sym_os_sync_wake_all = 12
+slot_of sym_error = 13
+slot_of sym_exit = 14
+slot_of sym_os_sync_wait_timeout = 15
+slot_of (sym_pthread stack_addr) = 16
+slot_of (sym_pthread stack_extent) = 17
+slot_of sym_signal = 18
+slot_of (sym_posix_row idx) = length fixed_imports + idx
+
+abbrev in_slot : ℕ → Option LibSysSym
+in_slot slot =
+    let idx = slot - length fixed_imports in
+    cond (ltb slot (length fixed_imports)) (get_elem? fixed_imports slot)
+      (cond (ltb idx (length darwin_rows)) (some (sym_posix_row idx)) none)
+
+pub finds_its_slot : (s : LibSysSym) → is_valid_libsys_sym s ≡ true → in_slot (slot_of s) ≡ some s
+finds_its_slot (sym_posix_row idx) valid =
+    let back : (length fixed_imports + idx) - length fixed_imports ≡ idx = omega in
+    let past : ltb (length fixed_imports + idx) (length fixed_imports) ≡ false = grind_qf in
+    let valid : ltb idx (length darwin_rows) ≡ true = valid in grind_qf only (back, past, valid)
+finds_its_slot (sym_pthread thread_self) _ = refl
+finds_its_slot (sym_pthread stack_addr) _ = refl
+finds_its_slot (sym_pthread stack_extent) _ = refl
+finds_its_slot _ _ = refl
+
+pub slots_fit : length fixed_imports + length darwin_rows ≤ 4096
+slots_fit = omega
+
+pub has_room : (s : LibSysSym) → is_valid_libsys_sym s ≡ true → slot_of s < 4096
+has_room s valid = grind_qf only (slots_fit, finds_its_slot s valid)
+
+-- Images are loaded from 4 GiB, and those of `launchable` end below the libraries.
+abbrev pub libraries : ℕ
+libraries = 0x180000000
+
+unfoldable pub sample_table : TrampolineTable
+sample_table = record {
+  island = range libraries darwin_page_size;
+  addr_of = λ s. libraries + 4 * slot_of s;
+  resolve = λ addr.
+      cond (in_range (range libraries darwin_page_size) addr && eqb ((addr - libraries) % 4) 0)
+        (in_slot ((addr - libraries) / 4)) none;
+  aligned_island = (refl, refl, omega, omega);
+  in_island = λ s valid. grind_qf only (has_room s valid);
+  aligned_addr = λ s _. omega;
+  round_trip = λ s valid.
+      let small = has_room s valid in
+      let is_entry : in_range (range libraries darwin_page_size) (libraries + 4 * slot_of s)
+            && eqb ((libraries + 4 * slot_of s - libraries) % 4) 0
+          ≡ true =
+        grind_qf only small in
+      let back : (libraries + 4 * slot_of s - libraries) / 4 ≡ slot_of s = omega in
+      subst
+        (λ test. cond test (in_slot ((libraries + 4 * slot_of s - libraries) / 4)) none ≡ some s)
+        (sym is_entry) (ap in_slot back ∙ finds_its_slot s valid);
+  outside_island = λ addr out.
+      subst
+        (λ test.
+          cond (test && eqb ((addr - libraries) % 4) 0) (in_slot ((addr - libraries) / 4)) none
+          ≡ none)
+        (sym out) refl;
+}
+
+-- ## A launch
+
+abbrev top_of_stack : ℕ
+top_of_stack = 0x280000000
+
+abbrev pub sample_launch : MachOFile → DarwinLaunch
+sample_launch file = record {
+  args = [];
+  env = [];
+  slide = 0;
+  stack_top = top_of_stack;
+  stack_size = file.requested_stack + 2 * darwin_page_size;
+  thread_pointer = top_of_stack + 2 * darwin_page_size;
+  handle_of = λ thread_pointer. thread_pointer;
+  errno_of = λ thread_pointer. thread_pointer;
+  argv_addr = top_of_stack - 16;
+  envp_addr = top_of_stack - 8;
+  strings_addr = top_of_stack;
+  sp_init = top_of_stack - 32;
+  return_to = 0;
+  table = sample_table;
+  ignores_pipe = false;
+}
+
+pub launchable : (dest : Destination) (file : MachOFile)
+    → is_valid_executable dest file ≡ true
+    → imports_resolve file.got ≡ true
+    → file.data_seg.vmaddr + file.data_seg.vmsize ≤ libraries
+    → file.requested_stack ≤ 2 ^ 31
+    → is_valid_launch dest file (sample_launch file) ≡ true
+unfolding sample_table
+launchable dest file valid resolves low small = grind_qf only (valid, resolves, low, small)

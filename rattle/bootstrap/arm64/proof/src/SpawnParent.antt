@@ -28,14 +28,14 @@ from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use region_size
 from RattleMiniArm64Proof.Decode use rt_adr
-from RattleMiniArm64Proof.Linker use Loaded, base, cpu
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, is_small
 from RattleMiniArm64Proof.Placed use size_of_emit_mod4, size_of_emit_some, size_of_join_mod4
 from RattleMiniArm64Proof.Requests use core_of
 from RattleMiniArm64Proof.Services use Carries
 from RattleMiniArm64Proof.Straight use
-    Core, Own, Reaches, Straight, adds, compares, constant, copies, ends_with, finds_base,
-    gets_pair, gets_pc, goes_back, joins, lowers_sp, put, puts_pair, raises_sp, selects, shifts,
-    size_of_call_mod4, small, subtracts, tests_minus
+    Core, Own, Reaches, Straight, adds, adds_small, compares, constant, copies, ends_with,
+    finds_base, gets_pair, gets_pc, goes_back, joins, lowers_sp, put, puts_pair, raises_sp, selects,
+    shifts, size_of_call_mod4, small, subtracts, tests_minus
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join
 from native.Bool use eqb, ltb
 from std.Bool use cond, false, true, ◌&&◌
@@ -391,12 +391,18 @@ mod _ {link : Loaded} {stack : Range} {start : State (cpu link)} {Goal : State (
       → message + (locals_bytes link.hints.sizes + message_size) ≡ address + size
       → address + size < 2 ^ 64
       → Straight link stack start Goal (spawn_finds_message link.hints.sizes) pc core (
-          put 3 message
-            (put 16 (locals_bytes link.hints.sizes + message_size) (put 3 (address + size) core)))
+          put 5 (message + 16) (
+            put 4 (message + 8) (
+              put 3 message (
+                put 16
+                  (locals_bytes link.hints.sizes + message_size)
+                  (put 3 (address + size) core)))))
   finds_message address size message at sized few is fits =
       joins (adds 3 0 21 (address + size) omega omega omega (omega only (at, sized, fits))) (
-        joins (constant 16 (locals_bytes link.hints.sizes + message_size) omega (omega only few))
-          (subtracts 3 3 16 message omega omega omega (omega only (is, fits, few))))
+        joins (constant 16 (locals_bytes link.hints.sizes + message_size) omega (omega only few)) (
+          joins (subtracts 3 3 16 message omega omega omega (omega only (is, fits, few))) (
+            joins (adds_small 4 3 8 (message + 8) omega omega omega refl (omega only (is, fits)))
+              (adds_small 5 3 16 (message + 16) omega omega omega refl (omega only (is, fits))))))
 
   -- X3 already holds the message's address.
   pub asks_thread : (address child cell : ℕ) {pc : ℕ} {core : Core}
@@ -455,7 +461,7 @@ framed_with {core = core} {bytes = bytes} framed at same kept =
     }
 
 pub locals_are_few : (link : Loaded) → locals_bytes link.hints.sizes < 2 ^ 47
-locals_are_few link = let small = link.small in grind_qf only small
+locals_are_few link = let small = is_small link in grind_qf only small
 
 pub size_of_returns_mod4 : (answer : ℕ) → size_of (spawn_returns answer) % 4 ≡ 0
 size_of_returns_mod4 _ = omega (size_of-join, size_of_emit_mod4)

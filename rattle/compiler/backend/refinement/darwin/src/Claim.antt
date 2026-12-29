@@ -18,12 +18,13 @@ from RattleDarwin.SystemCalls use darwin_calls
 from RattleDarwinProcess.Executable use
     IsCompiledFrom, LoadedSlicesPreserved, MayShow, RunsAs, codesign_preserves_compiled,
     darwin_config_at, darwin_launched, darwin_source_of
+from RattleDarwinProcess.Launch use DarwinLaunch, inputs_of_launch, is_valid_launch
 from RattleDarwinProcess.MachO use
     CodeSignature, Destination, HasNoWritableCode, MachOFile, is_valid_executable,
     with_code_signature
 from RattleDarwinProcess.Process use
-    DarwinFairRun, DarwinLaunch, DarwinProcess, DarwinRun, Defined, HasWxFreePerms, IsDarwinStart,
-    Reachable, inputs_of_launch, is_valid_launch, run_unkilled_when_alive, snapshot
+    DarwinFairRun, DarwinProcess, DarwinRun, DarwinSteps, Defined, HasWxFreePerms, IsDarwinStart,
+    alive_run_is_unkilled, snapshot
 from RattleDarwinProcess.Traces use
     HeldBeforeExit, before_exit, count_grows, count_in, no_exit_at_start, only_grows, same_parts
 from RattleDenotation.Operations use Builtin, abort, await_reply, on_world
@@ -68,13 +69,14 @@ pub record KeepsClaim {κ μ} (claim : Claim {κ, μ}) (seen : Snapshot) : Type 
   pub limit : ShowsOnly claim.limit seen
 
 pub record RunsWell {κ μ} (source : Source) (claim : Claim {κ, μ}) (may_hang : HangingCalls)
-    (start : DarwinProcess) : Type (κ ⊔ μ) where
-  pub is_defined : Defined start
-  pub wx_free : (now : DarwinProcess) → Reachable start now → HasWxFreePerms now
-  pub keeps : (now : DarwinProcess) → Reachable start now → KeepsClaim claim (snapshot now)
-  pub is_explained : (now : DarwinProcess) → Reachable start now → MayShow source (snapshot now)
-  pub has_cause : (run : DarwinRun start)
-      → DarwinFairRun may_hang run
+    (launch : DarwinLaunch) (start : DarwinProcess) : Type (κ ⊔ μ) where
+  pub is_defined : Defined launch start
+  pub wx_free : (now : DarwinProcess) → DarwinSteps launch start now → HasWxFreePerms now
+  pub keeps : (now : DarwinProcess) → DarwinSteps launch start now → KeepsClaim claim (snapshot now)
+  pub is_explained :
+      (now : DarwinProcess) → DarwinSteps launch start now → MayShow source (snapshot now)
+  pub has_cause : (run : DarwinRun launch start)
+      → DarwinFairRun launch may_hang run
       → ((time : ℕ) → (run.state time).was_killed ≡ false)
       → ∥ Explanation source may_hang (λ time. snapshot (run.state time)) ∥₁
   pub ends : (assumed : Assumptions)
@@ -82,7 +84,7 @@ pub record RunsWell {κ μ} (source : Source) (claim : Claim {κ, μ}) (may_hang
       → ((name : String) (arguments : List ℕ)
           → assumed.returns name arguments ≡ true
           → may_hang name arguments ≡ false)
-      → (run : DarwinRun start) → DarwinFairRun may_hang run
+      → (run : DarwinRun launch start) → DarwinFairRun launch may_hang run
       → (since : ℕ)
       → ((time : ℕ)
           → since ≤ time
@@ -102,7 +104,7 @@ pub record MeetsClaim {κ μ} (defaults : RuntimeConfig) (program : Program) (ma
       → RunsWell
           (darwin_launched launch locals_size (darwin_source_of defaults program main))
           (claim (inputs_of_launch launch))
-          may_hang start
+          may_hang launch start
 
 -- ## Internal lemmas
 
@@ -134,10 +136,6 @@ is_unfinished_of now alive _ =
     go : (b : Bool) → IsUnfinished (std.Bool.cond b Status.deadlocked Status.running)
     go true = tt
     go false = tt
-
-is_unkilled_of :
-    (now : DarwinProcess) → now.ended ≡ none → now.was_killed ≡ false → now.was_killed ≡ false
-is_unkilled_of _ _ h = h
 
 mod _ {κ μ} (claim : Claim {κ, μ}) where
   can_show : (outcome : Outcome) (trace : List Event)
@@ -374,11 +372,11 @@ mod _ {κ μ} (config : RuntimeConfig) (program : Program) (main : FunctionId) {
             shown later, shown since, settled later omega))
         (RattleBehavior.Proofs.Behavior.never_halts why.run endless)
 
-  runs_well : {may_hang : HangingCalls} {start : DarwinProcess}
+  runs_well : {may_hang : HangingCalls} {launch : DarwinLaunch} {start : DarwinProcess}
       → start.was_killed ≡ false
       → program.system_calls ≡ darwin_calls
-      → RunsAs source may_hang start
-      → RunsWell source claim may_hang start
+      → RunsAs source may_hang launch start
+      → RunsWell source claim may_hang launch start
   runs_well {may_hang} start_unkilled on_darwin runs = record {
     is_defined = runs.is_defined;
     wx_free = runs.wx_free;
@@ -390,8 +388,7 @@ mod _ {κ μ} (config : RuntimeConfig) (program : Program) (main : FunctionId) {
     is_explained = runs.is_explained;
     has_cause = runs.is_allowed;
     ends = λ assumed is_total grants run is_fair since settled endless.
-        let unkilled =
-          λ (time : ℕ). run_unkilled_when_alive run start_unkilled time (endless time) in
+        let unkilled = λ (time : ℕ). alive_run_is_unkilled run start_unkilled endless time in
         ∥∥₁_elim (runs.is_allowed run is_fair unkilled) ⊥_prop λ why.
           must_halt assumed is_total may_hang grants why since settled (
             keeps_termination why

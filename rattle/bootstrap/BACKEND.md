@@ -2,7 +2,7 @@
 
 The compiler is written in Rattle, so something else has to compile it first. AnTT does that from source. [The reference](../reference/stage0/README.md) makes MIR, and a small backend here turns it into an x86-64 Linux executable. That page has the command.
 
-The backend is proved. Plain AnTT checks the proof, so it rests on no Rattle binary.
+[Another one](#apple-arm64) makes an arm64 Mach-O file. The backend is proved. Plain AnTT checks the proof, so it rests on no Rattle binary.
 
 | Part | What it does |
 |---|---|
@@ -21,6 +21,12 @@ The backend is proved. Plain AnTT checks the proof, so it rests on no Rattle bin
 The executable is computed in pieces, each by an AnTT process of its own. If the MIR is for x86-64 and every piece has a value, the pieces in order are a file that [`IsCompiledFrom`](../compiler/backend/refinement/DETAILS.md) the MIR. That is the compiler's own theorem, with the same assumptions and limits. So it says nothing if the MIR can fault on any run, as by calling something that the front end left out. It also holds of a file whose functions all overflow, so only running it shows that it works.
 
 The program is the front end's MIR, with the statics that the build lists. For `reference/` that is all of them, and there is a `main` that turns the status into a byte. Contracts aren't proved of the reference's MIR, so nothing carries them over to stage 1. `pieces_meet_claim` does that only for the MIR that a verdict is about.
+
+## Apple arm64
+
+`arm64/` has a backend for macOS and iOS that shares all but the last step with the one above: `arm64/backend` has the A64 code, the runtime and the Mach-O linker, and `arm64/proof` their proof. If every piece has a value and the file still has the pieces' bytes outside its header page and `__LINKEDIT`, [`pieces_are_compiled`](arm64/proof/src/Theorem.antt) shows that it [`IsCompiledFrom`](../compiler/backend/refinement/darwin/README.md) its MIR, on every launch and every run that the Darwin model allows. The other limits are those of x86-64. A program that asks to remap pages is always refused, as Darwin has no call for it, and an image is at most 2 GiB.
+
+`assemble.sh` signs the file first, and then has AnTT check that theorem for the signed bytes, with that the file is valid and that signing kept what it had to. As for x86-64, it rests on the pieces that `antt nf` printed. `arm64/smoke.sh` tests all of it on a small program.
 
 ## How it stays small
 
@@ -49,4 +55,5 @@ A function with any of these overflows as it starts, which the theorem allows. `
 - `mounts/generate.sh`, the model's lock file and the project files, which choose the modules that those names mean.
 - AnTT with its libraries, its evaluator, its cache, and the toolchain that built it. It uses the allocator and memory functions in `image/`.
 - `../bootstrap.sh` and `steps.sh`, with what they run and read. They pick the crates, write the table of system calls, and hash the logic that the compiler will accept.
+- For Apple targets, the models of A64 and Darwin in the place of those of x86-64 and Linux, and `codesign`.
 - `modules.sh`, `imports`, `Compiled.antt`, and the lines of `assemble.sh` that check the proof, list the statics, and print and join the pieces. Also the shell's tools.

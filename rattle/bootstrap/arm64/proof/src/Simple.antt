@@ -15,7 +15,6 @@ from RattleDenotation.Denotation use
 use RattleDenotation.Expressions as Mir
 from RattleDenotation.Expressions use Locals, update, with_bits
 from RattleDenotation.Intrinsics use as_struct, intrinsic_action
-from RattleDenotation.Tables use late_method
 from RattleFunction.Agreement use IsPublic, IsWellFormed, is_private
 from RattleFunction.Frames use frames_after
 from RattleFunction.Operations use HasFaulted, resumed
@@ -105,11 +104,6 @@ from_operands (Rvalue.intrinsic Intrinsic.with_addr _) = true
 from_operands (Rvalue.intrinsic Intrinsic.funnel_shl _) = true
 from_operands (Rvalue.intrinsic Intrinsic.funnel_shr _) = true
 from_operands _ = false
-
-pub no_late_method :
-    (target : Local) (rv : Rvalue) → from_operands rv ≡ true → late_method (assign target rv) ≡ none
-no_late_method _ (Rvalue.function_pointer _) never = absurd (cc only never)
-no_late_method _ _ _ = refl
 
 abbrev pub is_scalar : Rvalue → Bool
 is_scalar (Rvalue.choose_bits _ _) = true
@@ -404,28 +398,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
         (λ c.
           read_word (ctx_as_x86 this.prepared.context) this.prepared.plan this.host.places a
           ≡ read_word c this.prepared.plan this.host.places a)
-        (ctx_as_arm64_eq this.prepared.context on_arm64) refl
-
-  pub type_of_agrees : (a : Operand)
-      → type_of (ctx_as_x86 this.prepared.context) this.prepared.plan this.host.places a
-        ≡ type_of this.prepared.context this.prepared.plan this.host.places a
-  unfolding type_of local
-  type_of_agrees a =
-      subst
-        (λ c.
-          type_of (ctx_as_x86 this.prepared.context) this.prepared.plan this.host.places a
-          ≡ type_of c this.prepared.plan this.host.places a)
-        (ctx_as_arm64_eq this.prepared.context on_arm64) refl
-
-  pub source_agrees : (a : Operand)
-      → source (ctx_as_x86 this.prepared.context) this.prepared.plan this.host.places a
-        ≡ source this.prepared.context this.prepared.plan this.host.places a
-  unfolding source local
-  source_agrees a =
-      subst
-        (λ c.
-          source (ctx_as_x86 this.prepared.context) this.prepared.plan this.host.places a
-          ≡ source c this.prepared.plan this.host.places a)
         (ctx_as_arm64_eq this.prepared.context on_arm64) refl
 
   pub local_found : (index : Local) (it : Object)

@@ -1,0 +1,272 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Whole runs of the smoke program, which must show what its MIR shows.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+from RattleArm64.Step use write_xzr
+from RattleArm64.Words use read_le
+from RattleBehavior.Behavior use exited, overflowed
+from RattleBehavior.Budget use mapped_bytes, unmappings
+from RattleDarwinProcess.Launch use DarwinLaunch
+from RattleDarwinProcess.MachO use MachOFile, darwin_page_size
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinStep, DarwinSteps, absent, code_word, init_process, ready
+from RattleDarwinProcessTests.Launches use test_launch
+from RattleDarwinProcessTests.Running use
+    Answer, Reached, answer_call, continue_from, is_at, run_calls, run_until, runtime_call,
+    test_page
+from RattleGuarantees.Calls use is_named
+from RattleGuarantees.Guarantee use main_call
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Syntax use call, eq, u8
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use MayEnd, Outcome, returned
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachineTests.Run use ReplyChoice, by_running_with, ending_with, placement
+from RattleMachineTests.Script use no_scripts
+from RattleMiniArm64.Directory use entry
+from RattleMiniArm64.MachO use main_stack_size, stack_size
+from RattleMiniArm64.Runtime use reserve
+from RattleMiniArm64Tests.Smoke use message, msg_bytes, msg_static, smoke_program, smoke_source
+from RattleThreads.Machine use advancing
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- ---- Imports
+-- The runtime calls each of these through its GOT slot.
+
+-- Compare runs at the same relocated addresses, including the pointer
+-- passed to write. MIR chooses its own internal heap and TLS addresses.
+abbrev base_launch : DarwinLaunch
+base_launch = record test_launch { stack_size = main_stack_size; slide = 0x40000 }
+
+abbrev errno : ℕ
+errno = base_launch.errno_of base_launch.thread_pointer
+
+abbrev smoke_places : MachOFile → Placement apple_arm64
+smoke_places file =
+    let defaults = placement smoke_program (no_scripts smoke_program) in
+    record defaults {
+      of_static = λ id.
+          cond (eqb id msg_static.id) (base_launch.slide + file.data_seg.vmaddr - darwin_page_size)
+            (base_launch.slide + file.data_seg.vmaddr);
+    }
+
+-- Start just before the first prologue. One case underflows SP. The other has
+-- enough address space for subtraction, but no stack left above the limit.
+abbrev pub constrained_stack : Bool → DarwinProcess → DarwinProcess
+constrained_stack wrap p = record p {
+  tasks = λ _. elim (p.tasks 0) [
+    | ready r ↦ ready (record (write_xzr true 27 (cond wrap 0 r.sp) r) { sp = cond wrap 16 r.sp })
+    | _ ↦ absent
+  ];
+}
+
+pub record Overflowed (launch : DarwinLaunch) (start : DarwinProcess) (path : Reached launch start)
+    : Type 0 where
+  pub no_writes : path.0.memory ≡ start.memory
+  pub no_calls : path.0.trace ≡ start.trace
+  pub trapped : DarwinStep launch path.0 (advancing 0) (record path.0 { ended = some overflowed })
+
+pub data Scenario : Type 0 where
+  success short_write closed_stdout other_fd interrupted_dup valid_dup : Scenario
+
+-- Include an empty argument and multiple environment strings so neither
+-- the first nor the last nonzero pointer alone determines every bound.
+abbrev pub smoke_launch : Scenario → DarwinLaunch
+smoke_launch scenario =
+    let (has_args, has_env) = elim scenario as (λ _. Bool × Bool) [
+      | success ↦ (true, true)
+      | short_write ↦ (true, false)
+      | closed_stdout ↦ (false, true)
+      | _ ↦ (false, false)
+    ] in
+    let args : List (List ℕ) = cond has_args [ [ 65 ], [] ] [] in
+    let env : List (List ℕ) = cond has_env [ [ 75, 61, 66 ], [ 88, 61 ] ] [] in
+    let strings = base_launch.stack_top - 64 in
+    let past = base_launch.stack_top - 80 in
+    let envp = past - 8 * (length env + 1) in
+    record base_launch {
+      args = args;
+      env = env;
+      strings_addr = strings;
+      envp_addr = envp;
+      argv_addr = envp - 8 * (length args + 1);
+      -- Exercise equality in the startup stack check on a full run.
+      sp_init = elim scenario [
+        | valid_dup ↦ base_launch.stack_top - main_stack_size + stack_size + reserve
+        | _ ↦ base_launch.stack_top - 144
+      ];
+    }
+
+abbrev pub short_stack : DarwinLaunch
+short_stack = record (smoke_launch valid_dup) { sp_init = (smoke_launch valid_dup).sp_init - 16 }
+
+abbrev pub run_guard : (file : MachOFile) (handler : ℕ) → Answer (smoke_launch success)
+run_guard file handler =
+    run_until (smoke_launch success) (is_at (base_launch.slide + file.text.vmaddr + handler)) 24
+
+abbrev pub query_stack :
+    (file : MachOFile) (launch : DarwinLaunch) → Option (Reached launch (init_process file launch))
+query_stack file launch =
+    let call = runtime_call launch in
+    run_calls launch [ call, call, call ] (init_process file launch)
+
+abbrev pub run_to_overflow : Answer short_stack
+run_to_overflow =
+    run_until short_stack
+      (λ p. elim (p.tasks 0) [
+        | ready r ↦ elim (code_word p.perms p.memory.ram r.pc) [
+          | some w ↦ eqb w 0xd4200020
+          | none ↦ false
+        ]
+        | _ ↦ false
+      ])
+      8
+
+abbrev prepared : (scenario : Scenario) (file : MachOFile) (address : ℕ) → DarwinProcess → Bool
+prepared scenario file address p =
+    let launch = smoke_launch scenario in
+    let past = launch.envp_addr + 8 * (length launch.env + 1) in
+    let first : ℕ = elim launch.args [
+      | [] ↦ elim launch.env [ [] ↦ past | _ ↦ launch.strings_addr ]
+      | _ ↦ launch.strings_addr
+    ] in
+    let middle = first + elim launch.args [ [] ↦ 0 | _ ↦ 3 ] in
+    let end = middle + elim launch.env [ [] ↦ 0 | _ ↦ 7 ] in
+    let base = base_launch.slide + file.text.vmaddr in
+    let bounds = base_launch.slide + file.data_seg.vmaddr + file.data_seg.filesize in
+    let static = (smoke_places file).of_static in
+    is_at address p
+    && eqb (read_le 8 p.memory.ram (static message.id)) (length msg_bytes)
+    && eqb (read_le 8 p.memory.ram (static message.id + 8)) (static msg_static.id)
+    && eqb (read_le 8 p.memory.ram bounds) first
+    && eqb (read_le 8 p.memory.ram (bounds + 8)) middle
+    && eqb (read_le 8 p.memory.ram (bounds + 16)) end
+    && eqb (read_le 8 p.memory.ram (bounds + 24)) launch.argv_addr
+    && eqb (read_le 8 p.memory.ram (bounds + 32)) launch.envp_addr
+    && eqb (read_le 8 p.memory.ram (bounds + 40)) past
+    && elim (p.tasks 0) [
+      | ready r ↦ eqb (r.x 22) base && eqb (r.x 27) (r.sp - stack_size) && eqb (r.x 28) 0
+      | _ ↦ false
+    ]
+
+abbrev status : Scenario → ℕ
+status success = 42
+status short_write = 1
+status closed_stdout = 1
+status other_fd = 2
+status interrupted_dup = 3
+status valid_dup = 3
+
+abbrev wrote : Scenario → ℤ
+wrote short_write = pos 2
+wrote closed_stdout = negsuc 8
+wrote _ = pos 16
+
+abbrev descriptor : Scenario → ℤ
+descriptor other_fd = pos 101
+descriptor _ = pos 100
+
+abbrev duplicate : Scenario → ℤ
+duplicate interrupted_dup = negsuc 3
+duplicate valid_dup = pos 3
+duplicate _ = negsuc 8
+
+abbrev replies : Scenario → ReplyChoice
+replies scenario _ _ pending =
+    let name = pending.request.name in
+    ([],
+      cond (is_named name "write") (wrote scenario)
+        (cond (is_named name "fcntl") (descriptor scenario) (duplicate scenario)))
+
+-- Calls through the GOT, in order. The failure paths in fn_main return
+-- early. Both dup errors pass through ___error before reaching __exit.
+abbrev pub actions : (scenario : Scenario) → List (Answer (smoke_launch scenario))
+actions scenario =
+    let launch = smoke_launch scenario in
+    let own = runtime_call launch in
+    answer_call launch (wrote scenario) ∷ elim scenario [
+      | short_write ↦ [ own ]
+      | closed_stdout ↦ [ own, own ]
+      | full ↦ own ∷ own ∷ answer_call launch (descriptor full) ∷ elim full [
+        | other_fd ↦ [ own ]
+        | valid_dup ↦ [ answer_call launch (duplicate valid_dup), own ]
+        | remaining ↦ [ answer_call launch (duplicate remaining), own, own ]
+      ]
+    ]
+
+abbrev observed : MachOFile → Scenario → DarwinProcess → Bool
+observed _ short_write p = eqb (p.ledger.asked mapped_bytes) 0
+observed _ closed_stdout p =
+    eqb (p.ledger.asked mapped_bytes) 0 && eqb (read_le 4 p.memory.ram errno) 9
+observed file scenario p =
+    let locals = base_launch.slide + file.linkedit.vmaddr - darwin_page_size in
+    let err : ℕ = elim scenario [ success ↦ 9 | interrupted_dup ↦ 4 | _ ↦ 0 ] in
+    eqb (read_le 8 p.memory.ram locals) 42
+    && eqb (read_le 4 p.memory.ram errno) err
+    && eqb (p.ledger.asked mapped_bytes) darwin_page_size
+    && eqb (p.ledger.asked unmappings) 1
+    && not (p.perms test_page).readable
+    && not (p.perms test_page).writable
+
+mod _ (file : MachOFile) (main_offset : ℕ) where
+  abbrev address : ℕ
+  address = base_launch.slide + file.text.vmaddr + main_offset
+
+  mod _ (scenario : Scenario) where
+    abbrev launch : DarwinLaunch
+    launch = smoke_launch scenario
+
+    abbrev pub startup : Option (Reached launch (init_process file launch))
+    startup =
+        -- With enough stack, the last of its calls ignores SIGPIPE.
+        continue_from launch
+          (continue_from launch (query_stack file launch)
+            (run_calls launch [ runtime_call launch ]))
+          (run_until launch (is_at address) 64)
+
+    abbrev result : Outcome
+    result = returned (Value.int u8 (pos (status scenario)))
+
+    pub record MatchesMIR : Type 0 where
+      pub entered : DarwinProcess
+      pub initialized : DarwinSteps launch (init_process file launch) entered
+      pub relocated : prepared scenario file address entered ≡ true
+      pub last : DarwinProcess
+      pub execution : DarwinSteps launch entered last
+      pub exit_status : last.ended ≡ some (exited (status scenario))
+      pub effects : observed file scenario last ≡ true
+      pub same_trace : MayEnd smoke_program (main_call smoke_source.main) result last.trace
+
+    pub match_run :
+        (entry : Reached launch (init_process file launch)) (path : Reached launch entry.0)
+        → prepared scenario file address entry.0 ≡ true
+        → path.0.ended ≡ some (exited (status scenario))
+        → observed file scenario path.0 ≡ true
+        → ending_with smoke_program
+            (no_scripts smoke_program)
+            (main_call smoke_source.main)
+            []
+            (replies scenario)
+            (initial_memory smoke_program (smoke_places file))
+          ≡ some (result, path.0.trace)
+        → MatchesMIR
+    match_run (first, prelude) (p, run) ready_main ended effects mirror = record {
+      entered = first;
+      initialized = prelude;
+      relocated = ready_main;
+      last = p;
+      execution = run;
+      exit_status = ended;
+      effects = effects;
+      same_trace =
+          by_running_with smoke_program (no_scripts smoke_program) (main_call smoke_source.main) []
+            (smoke_places file) (replies scenario) (result, p.trace) mirror;
+    }

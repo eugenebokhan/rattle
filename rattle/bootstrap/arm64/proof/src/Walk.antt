@@ -4,26 +4,19 @@
 -- The entry code before its first libSystem call. Only one thread runs, and each instruction has one
 -- outcome, so the code walks from one state of the processor to the next.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from RattleArm64.Decode use decode, encode
-from RattleArm64.Memory use empty_arm64_memory, plain_store
-from RattleArm64.Step use Registers, exec_instr, fetch_word, is_stxr_fail, write_xzr
-from RattleArm64.Syntax use Instr, atomic_cas, atomic_rmw, mov_wide, store_exclusive
-from RattleArm64.Words use write_le
+from RattleArm64.Step use Registers, exec_instr, fetch_word, write_xzr
+from RattleArm64.Syntax use Instr, mov_wide
 from RattleDarwinProcess.MachO use word
-from RattleDarwinProcess.Process use MemStep
 from RattleFunction.Processor use Cpu, Image, Rights, plain
-from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Bytes use end_of
-from RattleLanguage.Options use bind, only_if
-from RattleMachine.Proofs.Progress use by_option
 from RattleMini.Code use Code, bytes_of
 from RattleMiniArm64.Code use emit, mov64_fixed
-from RattleMiniArm64Proof.Placed use AtArm64, emit_at
-from RattleMiniArm64Proof.Step use constant_steps
-from std.Bool use Bool, false, false≢true, true
-from std.Option use Option, none-ne-some, some
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from RattleMiniArm64Proof.Placed use AtArm64
+from RattleMiniArm64Proof.Step use checked_opcode, constant_steps
+from std.Bool use Bool, true
+from std.Option use some
+from std.Path use refl, ◌≡◌
 
 -- What memory holds as the entry code starts, and what the code may do with it.
 pub record Site : Type 0 where
@@ -43,16 +36,6 @@ pub record Located (site : Site) (pc : ℕ) (body : Code) (width : ℕ) : Type 0
   pub fetch :
       (i : ℕ) → i % 4 ≡ 0 → i < width → fetch_word site.image (pc + i) ≡ some (opcode body i)
 
--- An atomic instruction needs other rights, and an exclusive store may fail.
-abbrev pub is_ordinary : Instr → Bool
-is_ordinary (atomic_cas _ _ _ _ _ _) = false
-is_ordinary (atomic_rmw _ _ _ _ _ _ _) = false
-is_ordinary (store_exclusive _ _ _ _ _) = false
-is_ordinary _ = true
-
-abbrev pub ordinary : (word : ℕ) → Option Instr
-ordinary w = bind (decode w) λ instr. only_if (is_ordinary instr) instr
-
 abbrev pub at : Registers → (ℕ → ℕ) → Cpu Registers
 at r bytes = record { registers = r; bytes = bytes }
 
@@ -60,23 +43,12 @@ mod _ (site : Site) where
   abbrev pub rights : Rights
   rights = plain site.readable site.writable
 
-  pub data Move : (before after : Cpu Registers) → Type 0 where
-    moves : (r s : Registers) (bytes : ℕ → ℕ) (w : ℕ) (instr : Instr)
-        → fetch_word site.image r.pc ≡ some w
-        → ordinary w ≡ some instr
-        → exec_instr rights instr (at r bytes) ≡ some (at s bytes)
-        → MemStep (empty_arm64_memory bytes) 0 instr r s (empty_arm64_memory bytes)
-        → Move (at r bytes) (at s bytes)
-    stores : (r s : Registers) (bytes : ℕ → ℕ) (w : ℕ) (instr : Instr) (place value : ℕ)
-        → end_of site.image.code ≤ place
-        → fetch_word site.image r.pc ≡ some w
-        → ordinary w ≡ some instr
-        → exec_instr rights instr (at r bytes) ≡ some (at s (write_le 8 value place bytes))
-        → MemStep
-            (empty_arm64_memory bytes)
-            0 instr r s
-            (plain_store (empty_arm64_memory bytes) 0 place 8 value)
-        → Move (at r bytes) (at s (write_le 8 value place bytes))
+  pub record Move (before after : Cpu Registers) : Type 0 where
+    pub word : ℕ
+    pub instr : Instr
+    pub fetched : fetch_word site.image before.registers.pc ≡ some word
+    pub decoded : decode word ≡ some instr
+    pub runs : exec_instr rights instr before ≡ some after
 
   pub data Walk : (before after : Cpu Registers) → Type 0 where
     stands : {cpu : Cpu Registers} → Walk cpu cpu
@@ -86,45 +58,23 @@ pub walks_on : {site : Site} {a b c : Cpu Registers} → Walk site a b → Walk 
 walks_on stands after = after
 walks_on (walks move more) after = walks move (walks_on more after)
 
-mod _ {site : Site} {pc : ℕ} {body : Code} {width : ℕ} (placed : Located site pc body width)
-    (bytes : ℕ → ℕ) (r : Registers) (i : ℕ) (instr : Instr) (s : Registers) (here : r.pc ≡ pc + i)
-    (aligned : i % 4 ≡ 0) (inside : i < width)
-    (decoded : ordinary (opcode body i) ≡ some instr) where
-  pub next :
-      exec_instr (rights site) instr (at r bytes) ≡ some (at s bytes)
-      → MemStep (empty_arm64_memory bytes) 0 instr r s (empty_arm64_memory bytes)
-      → Move site (at r bytes) (at s bytes)
-  next = moves r s bytes (opcode body i) instr (rw here (placed.fetch i aligned inside)) decoded
-
-  pub writes : (place value : ℕ)
-      → end_of site.image.code ≤ place
-      → exec_instr (rights site) instr (at r bytes) ≡ some (at s (write_le 8 value place bytes))
-      → MemStep
-          (empty_arm64_memory bytes)
-          0 instr r s
-          (plain_store (empty_arm64_memory bytes) 0 place 8 value)
-      → Move site (at r bytes) (at s (write_le 8 value place bytes))
-  writes place value above =
-      stores r s bytes (opcode body i) instr place value above
-        (rw here (placed.fetch i aligned inside)) decoded
-
-pub is_known : (w : ℕ) {instr : Instr}
-    → ordinary w ≡ some instr
-    → (decode w ≡ some instr) × (is_ordinary instr ≡ true)
-is_known w {instr} found =
-    by_option (decode w) (λ missing. absurd (grind_qf only (missing, found)))
-      λ it known.
-        by_test (is_ordinary it)
-          (λ yes.
-            let same : it ≡ instr = cc only (rw (known, yes) at found) in
-            (known ∙ ap some same, rw (← same) yes))
-          λ no. absurd (none-ne-some instr (rw (known, no) at found))
-
-pub never_fails : (instr : Instr) (before after : Cpu Registers)
-    → is_ordinary instr ≡ true
-    → ¬ is_stxr_fail instr before after
-never_fails (store_exclusive _ _ _ _ _) _ _ never = absurd (false≢true never)
-never_fails _ _ _ _ = λ never. never
+pub next :
+    {site : Site} {pc : ℕ} {body : Code} {width : ℕ} {left : ℕ → ℕ}
+    (placed : Located site pc body width) (bytes : ℕ → ℕ) (r : Registers) (i : ℕ) (instr : Instr)
+    (s : Registers)
+    → r.pc ≡ pc + i
+    → i % 4 ≡ 0
+    → i < width
+    → decode (opcode body i) ≡ some instr
+    → exec_instr (rights site) instr (at r bytes) ≡ some (at s left)
+    → Move site (at r bytes) (at s left)
+next {body = body} placed bytes r i instr s here aligned inside decoded runs = record {
+  word = opcode body i;
+  instr = instr;
+  fetched = rw here (placed.fetch i aligned inside);
+  decoded = decoded;
+  runs = runs;
+}
 
 mod _ (site : Site) (bytes : ℕ → ℕ) (goal : Cpu Registers) where
   abbrev From : Registers → Type 0
@@ -133,17 +83,20 @@ mod _ (site : Site) (bytes : ℕ → ℕ) (goal : Cpu Registers) where
   pub single : (instr : Instr) (addr : ℕ) (r s : Registers)
       → AtArm64 site.image (emit instr) addr
       → ((w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some instr))
-      → is_ordinary instr ≡ true
       → r.pc ≡ addr
       → exec_instr (rights site) instr (at r bytes) ≡ some (at s bytes)
-      → MemStep (empty_arm64_memory bytes) 0 instr r s (empty_arm64_memory bytes)
       → From s
       → From r
-  single instr addr r s code round plainly here ok no_store later =
-      let (w, enc, found) = emit_at instr code in
-      let (low, dec) = round w enc in
+  single instr addr r s code round here runs later =
+      let (w, fetched, decoded) = checked_opcode instr instr code round in
       walks
-        (moves r s bytes w instr (grind_qf only (here, found, low)) (rw (dec, plainly)) ok no_store)
+        (record {
+          word = w;
+          instr = instr;
+          fetched = rw here fetched;
+          decoded = decoded;
+          runs = runs;
+        })
         later
 
   pub constant : (rd val addr : ℕ) (r : Registers)
@@ -155,5 +108,5 @@ mod _ (site : Site) (bytes : ℕ → ℕ) (goal : Cpu Registers) where
   constant rd val addr r inside code here =
       constant_steps site.image rd val addr r inside code here From
         λ op hw h location before after has round does now.
-          let instr = mov_wide true op hw h rd in
-          single instr location before after has round refl now (does (rights site) bytes) refl
+          single (mov_wide true op hw h rd) location before after has round now
+            (does (rights site) refl bytes)

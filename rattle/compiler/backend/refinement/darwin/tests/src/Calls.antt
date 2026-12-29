@@ -1,0 +1,251 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the kernel may answer, and what a process that asks badly cannot do.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌
+from Prim.Native.String use String
+from RattleArm64.Step use Registers, effect
+from RattleArm64.Syntax use Instr, trap
+from RattleArm64.Words use read_le, write_le
+from RattleDarwin.SystemCalls use darwin_row, to_system_call
+from RattleDarwinProcess.Dyld use
+    LibSysSym, imports_resolve, lookup_libsys_name, sym_exit, sym_posix_row
+from RattleDarwinProcess.Launch use DarwinLaunch, first_registers, with_inputs
+from RattleDarwinProcess.Launchable use sample_table
+from RattleDarwinProcess.LibSystem use posix_row_of
+from RattleDarwinProcess.Process use
+    Calls, DarwinProcess, DarwinStep, DarwinTask, DefinedAt, Works, absent, awaiting, blocked,
+    breaks_pipe, detaches, ends_process, ends_thread, fails_wait, has_ended, ignores_pipe,
+    init_process, instruction_at, is_asleep_at, is_killed, is_task_stuck, keeps_pages, lands,
+    maps_pages, pages_permit, ready, refuses_pages, refuses_thread, refuses_wait, replies, requests,
+    returns, runs, skips_wait, sleeps, starts_thread, stops_waiting, tells_errno, tells_thread,
+    traps, unmaps_pages, wake_task, wakes_nobody, wakes_threads
+from RattleDarwinProcessTests.Files use test_exec_macho
+from RattleDarwinProcessTests.Launches use test_launch
+from RattleDarwinProcessTests.Running use Reached, answer_call
+from RattleDenotation.Platform use Event, Exchange, SystemRequest, replied, requested
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use bind, is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Kernel use filled_with, fits_buffers
+from RattleThreads.Machine use Label, advancing
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, true≢false, ◌&&◌, ◌||◌
+from std.List use List, [], flat_map, ◌∷◌
+from std.Option use Option, map, none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## Names
+
+pub names_resolve :
+    (lookup_libsys_name "_write" ≡ some (sym_posix_row 4))
+    × (lookup_libsys_name "_fcntl" ≡ some (sym_posix_row 16))
+    × (bind (lookup_libsys_name "_sched_yield") posix_row_of ≡ darwin_row "sched_yield")
+    × (imports_resolve [ record { vmaddr = 0; dylib_ordinal = 1; symbol = "__rattle_main_exit" } ]
+        ≡ false)
+names_resolve = (refl, refl, refl, refl)
+
+-- ## Calls from the main thread, whose data starts with `ABC`
+
+abbrev data_base : ℕ
+data_base = test_exec_macho.data_seg.vmaddr
+
+abbrev start : DarwinProcess
+start = init_process test_exec_macho test_launch
+
+-- It calls the function of row `idx` with these words.
+abbrev asking : (idx : ℕ) (words : List ℕ) → DarwinProcess
+asking idx words = record start {
+  tasks = λ _. ready (record (first_registers test_exec_macho test_launch) {
+    pc = sample_table.addr_of (sym_posix_row idx);
+    x = λ i. cond (eqb i 30) 0x100000404 (get_or words i 0);
+  });
+  memory.ram = write_le 3 0x434241 data_base λ _. 0;
+}
+
+abbrev answered : (idx : ℕ) (words : List ℕ) → ℤ → Option (Reached test_launch (asking idx words))
+answered idx words answer = answer_call test_launch answer (asking idx words)
+
+abbrev trace_after :
+    {start : DarwinProcess} → Option (Reached test_launch start) → Option (List Event)
+trace_after = map λ it. it.0.trace
+
+-- X0 and `errno`.
+abbrev told : {start : DarwinProcess} → Option (Reached test_launch start) → Option (ℕ × ℕ)
+told path = bind path λ it. elim (it.0.tasks 0) [
+  | ready r ↦ some (r.x 0, read_le 4 it.0.memory.ram (test_launch.errno_of r.tpidrro))
+  | _ ↦ none
+]
+
+abbrev wrote : (name : String) (arguments : List ℕ) → ℤ → Option (List Event)
+wrote name arguments answer =
+    let request : SystemRequest = record {
+      name = name;
+      arguments = arguments;
+      sent = [ [ 65, 66, 67 ] ];
+    } in
+    some [ requested 0 request,
+      replied 0 (record { request = request; result = answer; received = [] }) ]
+
+-- The upper half of the descriptor's register is junk. A report shows by its own name, though it is
+-- a write too, and only to standard error.
+pub writes_what_it_points_to :
+    (trace_after (answered 4 [ 2 ^ 32 + 1, data_base, 3 ] (pos 2)) ≡ wrote "write" [ 1, 3 ] (pos 2))
+    × (told (answered 4 [ 1, data_base, 3 ] (pos 2)) ≡ some (2, 0))
+    × (told (answered 4 [ 1, data_base, 3 ] (negsuc 31)) ≡ some (2 ^ 64 - 1, 32))
+    × (trace_after (answered 2 [ 2, data_base, 3 ] (pos 3)) ≡ wrote "report" [ 3 ] (pos 3))
+unfolding sample_table with_inputs flat_map
+writes_what_it_points_to = (refl, refl, refl, refl)
+
+-- No kernel writes more than it was given, reads from an unmapped page or fills code.
+pub rejects_bad_transfers :
+    (trace_after (answered 4 [ 1, data_base, 3 ] (pos 4)) ≡ none)
+    × (trace_after (answered 4 [ 1, 0, 3 ] (pos 3)) ≡ none)
+    × (trace_after (answered 2 [ 1, data_base, 3 ] (pos 3)) ≡ none)
+    × (trace_after (answered 3 [ 1, test_exec_macho.text.vmaddr, 3 ] (pos 0)) ≡ none)
+unfolding sample_table with_inputs flat_map
+rejects_bad_transfers = (refl, refl, refl, refl)
+
+abbrev read_exchange : ℤ → List ℕ → Exchange
+read_exchange result bytes = record {
+  request = record { name = "read"; arguments = [ 1, 3 ]; sent = [] };
+  result = result;
+  received = [ bytes ];
+}
+
+abbrev may_read : ℤ → List ℕ → Bool
+may_read result bytes =
+    elim (darwin_row "read") [
+      | some row ↦ (to_system_call row).allows [] (read_exchange result bytes)
+      | none ↦ false
+    ]
+    && fits_buffers [ range data_base 3 ] [ bytes ]
+
+-- A read may be short, and one that fails may still have filled its buffer. It never tells of more
+-- than it read, or of what is no byte.
+pub reads_are_honest :
+    (may_read (pos 1) [ 90 ] ≡ true)
+    × (may_read (negsuc 3) [ 90 ] ≡ true)
+    × (may_read (pos 3) [ 90 ] ≡ false)
+    × (may_read (pos 4) [ 1, 2, 3, 4 ] ≡ false)
+    × (may_read (pos 1) [ 256 ] ≡ false)
+reads_are_honest = (refl, refl, refl, refl, refl)
+
+pub short_read_preserves_tail :
+    read_le 3
+      (filled_with [ range data_base 3 ] [ [ 90 ] ] (write_le 3 0x434241 data_base λ _. 0))
+      data_base
+    ≡ 0x43425a
+short_read_preserves_tail = refl
+
+-- ## Wakes
+
+-- A wake that reaches a waiter doesn't leave it blocked for good.
+pub woken_cannot_stay : {address : ℕ} (task : DarwinTask)
+    → is_asleep_at address task ≡ true
+    → is_task_stuck (wake_task task) ≡ false
+woken_cannot_stay (blocked _ _ _) _ = refl
+woken_cannot_stay (ready _) awake = absurd (cc only awake)
+woken_cannot_stay (awaiting _ _ _ _) awake = absurd (cc only awake)
+woken_cannot_stay absent awake = absurd (cc only awake)
+
+-- ## A process that can't go on
+
+mod _ (launch : DarwinLaunch) (now : DarwinProcess) where
+  is_call : {id : ThreadId} {before : Registers} {symbol : LibSysSym} (r : Registers)
+      → Calls launch now id before symbol
+      → ready before ≡ ready r
+      → is_some (launch.table.resolve r.pc) ≡ true
+  is_call r call same =
+      subst (λ it. elim it [ ready r ↦ is_some (launch.table.resolve r.pc) ≡ true | _ ↦ Unit ]) same
+        (rw call.found refl)
+
+  returns_from_call :
+      {id : ThreadId} {task : DarwinTask} {before : Registers} {value : ℕ} {next : DarwinProcess}
+      (r : Registers)
+      → Works launch now id task before value next
+      → task ≡ ready r
+      → is_some (launch.table.resolve r.pc) ≡ true
+  returns_from_call r (tells_errno call) = is_call r call
+  returns_from_call r (tells_thread _ call _ _) = is_call r call
+  returns_from_call r (maps_pages _ call _ _ _ _ _ _) = is_call r call
+  returns_from_call r (refuses_pages _ call _) = is_call r call
+  returns_from_call r (unmaps_pages call _ _ _) = is_call r call
+  returns_from_call r (keeps_pages _ call _) = is_call r call
+  returns_from_call r (starts_thread _ _ _ call _ _ _ _ _) = is_call r call
+  returns_from_call r (refuses_thread call _ _) = is_call r call
+  returns_from_call r (detaches call _) = is_call r call
+  returns_from_call r (ignores_pipe call _ _) = is_call r call
+  returns_from_call r (skips_wait _ _ call _ _ _ _ _) = is_call r call
+  returns_from_call r (refuses_wait _ _ _ call _ _ _) = is_call r call
+  returns_from_call r (wakes_threads _ _ _ call _ _ _ _) = is_call r call
+  returns_from_call r (wakes_nobody _ _ _ call _ _ _ _) = is_call r call
+  returns_from_call _ (stops_waiting _) = λ never. absurd (cc only never)
+  returns_from_call _ (fails_wait _ _ _) = λ never. absurd (cc only never)
+  returns_from_call _ (replies _ _ _ _ _ _) = λ never. absurd (cc only never)
+
+  abbrev pub is_trap : Instr → Bool
+  is_trap (trap _ _) = true
+  is_trap _ = false
+
+  -- What it takes for a thread with these registers to go on.
+  abbrev pub may_go_on : Registers → Bool
+  may_go_on r = is_some (launch.table.resolve r.pc) || elim (instruction_at launch.table now r.pc) [
+    | some instr ↦
+        is_trap instr
+        || elim (effect instr r) [ some it ↦ pages_permit now.perms it | none ↦ false ]
+    | none ↦ false
+  ]
+
+  own_task : (id other : ThreadId) {r before : Registers}
+      → now.tasks id ≡ ready r
+      → advancing other ≡ advancing id
+      → now.tasks other ≡ ready before
+      → ready before ≡ ready r
+  own_task id other task same is = cc only (same, is, task)
+
+  goes_on : (id : ThreadId) (r : Registers) {label : Label} {next : DarwinProcess}
+      → now.tasks id ≡ ready r
+      → DarwinStep launch now label next
+      → label ≡ advancing id
+      → may_go_on r ≡ true
+  goes_on id r task (runs other before _ instr it _ _ is there does permitted _) same =
+      let own : before ≡ r = cc only (own_task id other task same is) in
+      let runs : may_go_on before ≡ true = rw (there, does, permitted) grind_qf in
+      subst (λ it. may_go_on it ≡ true) own runs
+  goes_on id r task (traps other before _ _ _ is there) same =
+      let own : before ≡ r = cc only (own_task id other task same is) in
+      let ends : may_go_on before ≡ true = rw there grind_qf in
+      subst (λ it. may_go_on it ≡ true) own ends
+  goes_on id r task (returns other _ _ _ is works _ _ _) same =
+      let own : now.tasks other ≡ ready r = cc only (same, task) in
+      rw (returns_from_call r works (cc only (own, is))) refl
+  goes_on id r task (sleeps other _ _ _ _ is call _ _ _ _) same =
+      rw (is_call r call (own_task id other task same is)) refl
+  goes_on id r task (requests other _ _ _ _ _ is call _ _ _ _ _) same =
+      rw (is_call r call (own_task id other task same is)) refl
+  goes_on id r task (breaks_pipe other _ _ _ _ _ is _) same = absurd (cc only (same, is, task))
+  goes_on id r task (ends_thread other _ _ _ is call _) same =
+      rw (is_call r call (own_task id other task same is)) refl
+  goes_on id r task (ends_process other before _ is found) same =
+      let own : before ≡ r = cc only (own_task id other task same is) in
+      let there : launch.table.resolve r.pc ≡ some sym_exit =
+        subst (λ it. launch.table.resolve it.pc ≡ some sym_exit) own found in
+      rw there refl
+  goes_on _ _ _ (lands _ true _ _ _) never = absurd (cc only never)
+  goes_on _ _ _ (lands _ false _ _ _) never = absurd (cc only never)
+  goes_on _ _ _ (is_killed _) never = absurd (cc only never)
+  goes_on _ _ _ (has_ended _ _) never = absurd (cc only never)
+
+  pub is_stuck : (r : Registers)
+      → now.ended ≡ none
+      → now.tasks 0 ≡ ready r
+      → now.memory.buffers 0 ≡ []
+      → may_go_on r ≡ false
+      → ¬ DefinedAt launch now
+  is_stuck r live task drained stuck defined =
+      let (_, step) = defined live 0 (rw task refl) drained in
+      absurd (true≢false (sym (goes_on 0 r task step refl) ∙ stuck))

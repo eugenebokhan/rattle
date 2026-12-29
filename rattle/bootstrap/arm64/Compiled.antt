@@ -1,84 +1,33 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- The loader and execution theorems for the source and layout used by this build.
+-- The backend's theorem, for the program and the hints of one run of `assemble.sh`.
 
 from Build.Layout use value as hints
-from Build.Statics use value as ids
+from Build.Statics use value as statics
 from Build.Whole use value as source
-from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
-from RattleDarwinProcess.MachO use Destination
-from RattleDarwinProcess.Process use DarwinLaunch, is_valid_launch
-from RattleFunction.Function use Implements
-from RattleMiniArm64.Directory use end_of_image, file_end
+from Prim.Native.Nat use ℕ
+from RattleDarwinProcess.Executable use IsCompiledFrom
+from RattleDarwinProcess.MachO use Destination, is_valid_executable
+from RattleMiniArm64.Directory use file_end
 from RattleMiniArm64.Linker use bytes_from_pieces
 from RattleMiniArm64.MachO use payload
-from RattleMiniArm64Proof.Entering use linked_implements
-from RattleMiniArm64Proof.Execution use Begins, from_entry
-from RattleMiniArm64Proof.Linker use Built, Loaded, cpu, executable, host
-from RattleMiniArm64Proof.Main use runs_main
-from RattleMiniArm64Proof.Relocations use
-    LoadedData, Relocates, Starts, Table, data_loaded, enters_main, quieted, relocates, same_byte,
-    startup, table_loaded
-from RattleMiniArm64Proof.StaticBytes use MainMemory, main_memory
-from RattleMiniArm64Proof.Tables use has_tables
-from std.Bool use false, true
+from RattleMiniArm64.Program use program_of, usual_config
+from RattleMiniArm64Proof.Linker use Built, executable
+from RattleMiniArm64Proof.Theorem use pieces_are_compiled
+from std.Bool use true
 from std.List use List
 from std.Path use refl, ◌≡◌
 
 abbrev pub contents : List ℕ → List ℕ
 contents = payload (file_end hints.sizes)
 
-mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch : DarwinLaunch)
-    (built : Built source ids hints dest pieces)
-    (valid : is_valid_launch dest (executable hints dest bytes) launch ≡ true)
-    (small : end_of_image hints.sizes ≤ 2 ^ 31)
-    (preserved : contents (bytes_from_pieces pieces) ≡ contents bytes) where
-  abbrev program : Loaded
-  program = record {
-    source = source;
-    ids = ids;
-    hints = hints;
-    dest = dest;
-    pieces = pieces;
-    published = bytes;
-    launch = launch;
-    sees_returns = false;
-    built = built;
-    valid = valid;
-    arm = refl;
-    small = small;
-    text = λ a lo hi.
-        same_byte (file_end hints.sizes) (bytes_from_pieces pieces) bytes preserved a lo
-          (omega only hi);
-  }
-
-  -- Main runs once the process ignores SIGPIPE.
-  abbrev main_program : Loaded
-  main_program = quieted program
-
-  abbrev pub Contract : Type 1
-  Contract =
-      LoadedData program
-      × Table program
-      × Relocates program
-      × Starts program
-      × MainMemory main_program
-      × ((id : ℕ) → Implements (cpu main_program) (host main_program).setting id)
-      × Begins main_program refl launch
-
-  pub compiled : Contract
-  compiled =
-      let loaded = data_loaded program preserved in
-      let listed = table_loaded program loaded in
-      let moved = relocates program listed in
-      let started = startup program moved in
-      let main_loaded = data_loaded main_program preserved in
-      let memory = main_memory main_program main_loaded in
-      let setting = (host main_program).setting in
-      let implements =
-        linked_implements main_program (has_tables main_program main_loaded) setting.stack
-          setting.thread_pointer in
-      (loaded, listed, moved, started, memory, implements,
-        from_entry main_program refl
-          (runs_main main_program (enters_main program started) memory implements))
+-- `published` is the pieces' own bytes, or those that `codesign` left.
+pub compiled : (dest : Destination) (pieces : List (List ℕ)) (published : List ℕ)
+    → Built source statics hints dest pieces
+    → contents (bytes_from_pieces pieces) ≡ contents published
+    → is_valid_executable dest (executable hints dest published) ≡ true
+    → IsCompiledFrom usual_config (program_of source statics) source.main dest
+        (executable hints dest published)
+compiled dest pieces published =
+    pieces_are_compiled source statics hints dest pieces published refl

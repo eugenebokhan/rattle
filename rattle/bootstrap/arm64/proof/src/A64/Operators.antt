@@ -114,18 +114,6 @@ make_pure_gpr wf bf _ v_lt s0_lt s1_lt b_eq xr xo st = record {
   cpu_bytes = subst BytesWellFormed (sym b_eq) bf;
 }
 
-pub pure_gpr_trans :
-    {r v1 v2 : ℕ} {a b c : Cpu Registers} → PureGpr r v1 a b → PureGpr r v2 b c → PureGpr r v2 a c
-pure_gpr_trans ab bc = record {
-  bytes = bc.bytes ∙ ab.bytes;
-  target = bc.target;
-  other = λ i ner ns0 ns1. bc.other i ner ns0 ns1 ∙ ab.other i ner ns0 ns1;
-  state = (bc.state.0 ∙ ab.state.0, bc.state.1 ∙ ab.state.1, bc.state.2 ∙ ab.state.2,
-      bc.state.3 ∙ ab.state.3, bc.state.4 ∙ ab.state.4);
-  words = bc.words;
-  cpu_bytes = bc.cpu_bytes;
-}
-
 -- ## Single-instruction flag/arithmetic helpers
 
 mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} where
@@ -153,7 +141,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) (cset rd c) now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, rd_lt, inv_eq) in
-      emit_runs (cset rd c) from now c1 placed (rt_csinc64 31 inv 31 rd) (λ _ f. f) ok refl at_pc
+      emit_runs (cset rd c) from now c1 placed (rt_csinc64 31 inv 31 rd) ok refl at_pc
         λ later m pc eq. next later m pc (
           make_pure_gpr wf bf rd_lt val_lt (grind_qf only (eq, wf.0 scratch0 omega))
             (grind_qf only (eq, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
@@ -186,7 +174,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0, rn_lt, rm_lt) in
-      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true rm rn 31) (λ _ f. f) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true rm rn 31) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let wf1 : WordsWellFormed st1.cpu.registers =
             (λ i lt. grind_qf only (wf.0 i lt, eq1), grind_qf only (wf.1, eq1)) in
@@ -241,7 +229,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0, rn_lt, imm_lt) in
-      emit_runs i0 from now c0 p0 (rt_add_sub_imm 1 1 1 0 imm12 rn 31) (λ _ f. f) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_add_sub_imm 1 1 1 0 imm12 rn 31) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let wf1 : WordsWellFormed st1.cpu.registers =
             (λ i lt. grind_qf only (wf.0 i lt, eq1), grind_qf only (wf.1, eq1)) in
@@ -343,17 +331,16 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) m0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p_m0) in
-      emit_runs m0 from now c0 p_m0 (rt_movz 0 0 scratch0) (λ _ f. f) ok0 refl at_pc
-        λ st1 m1 pc1 eq1.
-          let xr1 : st1.cpu.registers.x r ≡ now.cpu.registers.x r = grind_qf only (eq1, ne0) in
-          turns p_t' p_jif' p_sub' p_and' p_inc' p_jb' p_mv' sz_m0 sz_t sz_jif' sz_sub sz_and sz_inc
-            sz_jb' sz_mv (suc (now.cpu.registers.x r)) st1 m1
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq1)
-            (subst (λ x. st1.cpu.registers.pc ≡ x) (ap (from +◌) sz_m0) pc1) (omega only xr1)
-            (grind_qf only (eq1, ne0)) (grind_qf only eq1)
-            (λ i ner ns0 ns1. grind_qf only (eq1, ns0)) (grind_qf only eq1, grind_qf only eq1,
-              grind_qf only eq1, grind_qf only eq1, grind_qf only eq1)
-            (λ i lt. grind_qf only (wf.0 i lt, eq1), grind_qf only (wf.1, eq1))
+      emit_runs m0 from now c0 p_m0 (rt_movz 0 0 scratch0) ok0 refl at_pc λ st1 m1 pc1 eq1.
+        let xr1 : st1.cpu.registers.x r ≡ now.cpu.registers.x r = grind_qf only (eq1, ne0) in
+        turns p_t' p_jif' p_sub' p_and' p_inc' p_jb' p_mv' sz_m0 sz_t sz_jif' sz_sub sz_and sz_inc
+          sz_jb' sz_mv (suc (now.cpu.registers.x r)) st1 m1
+          (ap (λ (cp : Cpu Registers). cp.bytes) eq1)
+          (subst (λ x. st1.cpu.registers.pc ≡ x) (ap (from +◌) sz_m0) pc1) (omega only xr1)
+          (grind_qf only (eq1, ne0)) (grind_qf only eq1) (λ i ner ns0 ns1. grind_qf only (eq1, ns0))
+          (grind_qf only eq1, grind_qf only eq1, grind_qf only eq1, grind_qf only eq1,
+            grind_qf only eq1)
+          (λ i lt. grind_qf only (wf.0 i lt, eq1), grind_qf only (wf.1, eq1))
     where
       turns :
           AtArm64 setting.image (emit (add_sub_imm 1 1 1 0 0 r 31)) (from + 4)
@@ -414,7 +401,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_t, r_lt) in
           emit_runs (add_sub_imm 1 1 1 0 0 r 31) (from + 4) st c_t p_t
-            (rt_add_sub_imm 1 1 1 0 0 r 31) (λ _ f. f) ok_t omega pc_st
+            (rt_add_sub_imm 1 1 1 0 0 r 31) ok_t omega pc_st
             λ st1 m1 pc1 eq1.
               let eq_c : cond_holds eq st1.cpu.registers.nzcv ≡ eqb xr 0 =
                 grind_qf only (eq1, wfs.0 r r_lt) in
@@ -488,7 +475,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                       ≡ some c_sub =
                     grind_qf only (pc2, ends_low_arm64 p_sub, r2, eq1, r_lt, xr_pos, xr_lt) in
                   emit_runs (add_sub_imm 1 1 0 0 1 r scratch1) _ st2 c_sub p_sub
-                    (rt_add_sub_imm 1 1 0 0 1 r scratch1) (λ _ f. f) ok_sub omega pc2
+                    (rt_add_sub_imm 1 1 0 0 1 r scratch1) ok_sub omega pc2
                     λ st3 m3 pc3 eq3.
                       let nxr = bit_and xr (xr - 1) in
                       let c_and : Cpu Registers = record c_sub {
@@ -504,7 +491,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                           eq1, shr_lt) in
                       emit_runs (logical_shift true op_and false lsl scratch1 0 r r)
                         (from + 12 + jump_if_size) st3 c_and p_and
-                        (rt_logical_shift64 op_and scratch1 r r) (λ _ f. f) ok_and (omega only)
+                        (rt_logical_shift64 op_and scratch1 r r) ok_and (omega only)
                         (subst (λ x. st3.cpu.registers.pc ≡ x) (omega only sz_sub) pc3)
                         λ st4 m4 pc4 eq4.
                           let ns0 = st.cpu.registers.x scratch0 + 1 in
@@ -524,8 +511,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                               (eq4, pc4, ends_low_arm64 p_inc, sz_and, r2, eq1, ne0, ns0_lt) in
                           emit_runs (add_sub_imm 1 0 0 0 1 scratch0 scratch0)
                             (from + 16 + jump_if_size) st4 c_inc p_inc
-                            (rt_add_sub_imm 1 0 0 0 1 scratch0 scratch0) (λ _ f. f) ok_inc
-                            (omega only)
+                            (rt_add_sub_imm 1 0 0 0 1 scratch0 scratch0) ok_inc (omega only)
                             (subst (λ x. st4.cpu.registers.pc ≡ x) (omega only sz_and) pc4)
                             λ st5 m5 pc5 eq5.
                               jump_back_runs (4 + jump_if_size + 12 + jump_size)
@@ -594,14 +580,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, ubfm_zero_extend_8 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_ubfm64 0 7 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits8) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_ubfm64 0 7 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits8) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (zero_extend Bits16) r from now r_lt ne0 ne1 wf bf placed at_pc next =
       let x = now.cpu.registers.x r in
       let x_lt = wf.0 r r_lt in
@@ -615,14 +599,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, ubfm_zero_extend_16 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_ubfm64 0 15 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits16) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_ubfm64 0 15 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits16) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (zero_extend Bits32) r from now r_lt ne0 ne1 wf bf placed at_pc next =
       let x = now.cpu.registers.x r in
       let x_lt = wf.0 r r_lt in
@@ -636,14 +618,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, ubfm_zero_extend_32 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_ubfm64 0 31 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits32) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_ubfm64 0 31 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits32) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (zero_extend Bits64) r from now r_lt _ _ wf bf placed at_pc next =
       runs_nothing from now at_pc λ l m p eq. next l m p (
         make_pure_gpr wf bf r_lt (unary_is_word (zero_extend Bits64) _)
@@ -665,14 +645,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, sbfm_sign_extend_8 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_sbfm64 0 7 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits8) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_sbfm64 0 7 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits8) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (sign_extend_from Bits16) r from now r_lt ne0 ne1 wf bf placed at_pc next =
       let x = now.cpu.registers.x r in
       let x_lt = wf.0 r r_lt in
@@ -686,14 +664,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, sbfm_sign_extend_16 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_sbfm64 0 15 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits16) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_sbfm64 0 15 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits16) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (sign_extend_from Bits32) r from now r_lt ne0 ne1 wf bf placed at_pc next =
       let x = now.cpu.registers.x r in
       let x_lt = wf.0 r r_lt in
@@ -707,14 +683,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, sbfm_sign_extend_32 x x_lt) in
-      emit_runs i0 from now c1 placed (rt_sbfm64 0 31 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits32) x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_sbfm64 0 31 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits32) x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs (sign_extend_from Bits64) r from now r_lt _ _ wf bf placed at_pc next =
       runs_nothing from now at_pc λ l m p eq. next l m p (
         make_pure_gpr wf bf r_lt (unary_is_word (sign_extend_from Bits64) _)
@@ -737,14 +711,12 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, r_lt, clz_op_eq 64 x x_lt,
           unary_is_word leading_zeros x) in
-      emit_runs i0 from now c1 placed (rt_clz64 r r) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
-          make_pure_gpr wf bf r_lt (unary_is_word leading_zeros x)
-            (grind_qf only (eq, ne0, wf.0 scratch0 omega))
-            (grind_qf only (eq, ne1, wf.0 scratch1 omega))
-            (ap (λ (cp : Cpu Registers). cp.bytes) eq) (grind_qf only eq)
-            (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq, grind_qf only eq,
-              grind_qf only eq, grind_qf only eq, grind_qf only eq))
+      emit_runs i0 from now c1 placed (rt_clz64 r r) ok refl at_pc λ l m p eq. next l m p (
+        make_pure_gpr wf bf r_lt (unary_is_word leading_zeros x)
+          (grind_qf only (eq, ne0, wf.0 scratch0 omega))
+          (grind_qf only (eq, ne1, wf.0 scratch1 omega)) (ap (λ (cp : Cpu Registers). cp.bytes) eq)
+          (grind_qf only eq) (λ i ner _ _. grind_qf only (eq, ner)) (grind_qf only eq,
+            grind_qf only eq, grind_qf only eq, grind_qf only eq, grind_qf only eq))
   unary_code_runs trailing_zeros r from now r_lt ne0 ne1 wf bf placed at_pc next =
       let x = now.cpu.registers.x r in
       let x_lt = wf.0 r r_lt in
@@ -764,33 +736,30 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only
           (at_pc, ends_low_arm64 p0, r_lt, rb_lt, mod-eq_of_lt x_lt, mod-eq_of_lt rb_lt) in
-      emit_runs i0 from now c0 p0 (rt_rbit64 r r) (λ _ f. f) ok0 refl at_pc
-        λ st1 m1 pc1 eq1.
-          let v = apply_unary trailing_zeros x in
-          let c1 : Cpu Registers = record c0 {
-            registers = record c0.registers {
-              pc = past (emit i0) from + 4;
-              x = λ i. cond (eqb i r) v (c0.registers.x i);
-            };
-          } in
-          let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
-            grind_qf only (eq1, pc1, ends_low_arm64 p1, sz0, r_lt, clz_rbit_eq 64 x x_lt,
-              unary_is_word trailing_zeros x) in
-          emit_runs i1 _ st1 c1 p1 (rt_clz64 r r) (λ _ f. f) ok1 refl pc1
-            λ st2 m2 pc2 eq2.
-              let end_eq : past (unary_code trailing_zeros r) from
-                  ≡ past (emit i1) (past (emit i0) from) =
-                past-join (emit i0) _ from
-                ∙ past-join (emit i1) nothing _
-                ∙ omega only size_of-nothing in
-              next st2 (same_meta_trans m1 m2)
-                (subst (λ p. st2.cpu.registers.pc ≡ p) (sym end_eq) pc2)
-                (make_pure_gpr wf bf r_lt (unary_is_word trailing_zeros x)
-                  (grind_qf only (eq2, ne0, wf.0 scratch0 omega))
-                  (grind_qf only (eq2, ne1, wf.0 scratch1 omega))
-                  (ap (λ (cp : Cpu Registers). cp.bytes) eq2) (grind_qf only eq2)
-                  (λ i ner _ _. grind_qf only (eq2, ner)) (grind_qf only eq2, grind_qf only eq2,
-                    grind_qf only eq2, grind_qf only eq2, grind_qf only eq2))
+      emit_runs i0 from now c0 p0 (rt_rbit64 r r) ok0 refl at_pc λ st1 m1 pc1 eq1.
+        let v = apply_unary trailing_zeros x in
+        let c1 : Cpu Registers = record c0 {
+          registers = record c0.registers {
+            pc = past (emit i0) from + 4;
+            x = λ i. cond (eqb i r) v (c0.registers.x i);
+          };
+        } in
+        let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
+          grind_qf only (eq1, pc1, ends_low_arm64 p1, sz0, r_lt, clz_rbit_eq 64 x x_lt,
+            unary_is_word trailing_zeros x) in
+        emit_runs i1 _ st1 c1 p1 (rt_clz64 r r) ok1 refl pc1 λ st2 m2 pc2 eq2.
+          let end_eq : past (unary_code trailing_zeros r) from
+              ≡ past (emit i1) (past (emit i0) from) =
+            past-join (emit i0) _ from
+            ∙ past-join (emit i1) nothing _
+            ∙ omega only size_of-nothing in
+          next st2 (same_meta_trans m1 m2) (subst (λ p. st2.cpu.registers.pc ≡ p) (sym end_eq) pc2)
+            (make_pure_gpr wf bf r_lt (unary_is_word trailing_zeros x)
+              (grind_qf only (eq2, ne0, wf.0 scratch0 omega))
+              (grind_qf only (eq2, ne1, wf.0 scratch1 omega))
+              (ap (λ (cp : Cpu Registers). cp.bytes) eq2) (grind_qf only eq2)
+              (λ i ner _ _. grind_qf only (eq2, ner)) (grind_qf only eq2, grind_qf only eq2,
+                grind_qf only eq2, grind_qf only eq2, grind_qf only eq2))
   unary_code_runs count_ones r from now r_lt ne0 ne1 wf bf placed at_pc next =
       popcount_code_runs r from now r_lt ne0 ne1 wf bf placed at_pc next
 
@@ -842,7 +811,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                   ≡ some c1 =
                 grind_qf only (pc, ends_low_arm64 (rw c_eq at placed), r_lt, bv_lt, wf.0 r r_lt) in
               emit_runs (add_sub_imm 1 0 0 0 bv r r) from now c1 (rw c_eq at placed)
-                (rt_add_sub_imm 1 0 0 0 bv r r) (λ _ f. f) ok refl pc
+                (rt_add_sub_imm 1 0 0 0 bv r r) ok refl pc
                 λ l m lp le.
                   next l m
                     (subst (λ p. l.cpu.registers.pc ≡ p) (ap (λ f. past (f r) from) (sym c_eq)) lp)
@@ -871,7 +840,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                   ≡ some c1 =
                 grind_qf only (pc, ends_low_arm64 (rw c_eq at placed), r_lt, bv_lt, wf.0 r r_lt) in
               emit_runs (add_sub_imm 1 1 0 0 bv r r) from now c1 (rw c_eq at placed)
-                (rt_add_sub_imm 1 1 0 0 bv r r) (λ _ f. f) ok refl pc
+                (rt_add_sub_imm 1 1 0 0 bv r r) ok refl pc
                 λ l m lp le.
                   next l m
                     (subst (λ p. l.cpu.registers.pc ≡ p) (ap (λ f. past (f r) from) (sym c_eq)) lp)
@@ -904,7 +873,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 grind_qf only (pc, ends_low_arm64 (rw c_eq at placed), r_lt, bv_lt, wf.0 r r_lt,
                   ubfm_shl x bv (wf.0 r r_lt)) in
               emit_runs (bitfield true ubfm immr imms r r) from now c1 (rw c_eq at placed)
-                (rt_ubfm64 immr imms r r) (λ _ f. f) ok refl pc
+                (rt_ubfm64 immr imms r r) ok refl pc
                 λ l m lp le.
                   next l m
                     (subst (λ p. l.cpu.registers.pc ≡ p) (ap (λ f. past (f r) from) (sym c_eq)) lp)
@@ -935,7 +904,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 grind_qf only (pc, ends_low_arm64 (rw c_eq at placed), r_lt, bv_lt, wf.0 r r_lt,
                   ubfm_shr x bv (wf.0 r r_lt)) in
               emit_runs (bitfield true ubfm (bv % 64) 63 r r) from now c1 (rw c_eq at placed)
-                (rt_ubfm64 (bv % 64) 63 r r) (λ _ f. f) ok refl pc
+                (rt_ubfm64 (bv % 64) 63 r r) ok refl pc
                 λ l m lp le.
                   next l m
                     (subst (λ p. l.cpu.registers.pc ≡ p) (ap (λ f. past (f r) from) (sym c_eq)) lp)
@@ -966,7 +935,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 grind_qf only (pc, ends_low_arm64 (rw c_eq at placed), r_lt, bv_lt, wf.0 r r_lt,
                   sbfm_asr x bv (wf.0 r r_lt)) in
               emit_runs (bitfield true sbfm (bv % 64) 63 r r) from now c1 (rw c_eq at placed)
-                (rt_sbfm64 (bv % 64) 63 r r) (λ _ f. f) ok refl pc
+                (rt_sbfm64 (bv % 64) 63 r r) ok refl pc
                 λ l m lp le.
                   next l m
                     (subst (λ p. l.cpu.registers.pc ≡ p) (ap (λ f. past (f r) from) (sym c_eq)) lp)
@@ -1056,8 +1025,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega) in
-      emit_runs i0 from now c1 placed (rt_add_sub_shift64 false false r_sec r_acc r_acc) (λ _ f. f)
-        ok refl at_pc
+      emit_runs i0 from now c1 placed (rt_add_sub_shift64 false false r_sec r_acc r_acc) ok refl
+        at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega (apply_is_word add a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1077,8 +1046,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega) in
-      emit_runs i0 from now c1 placed (rt_add_sub_shift64 true false r_sec r_acc r_acc) (λ _ f. f)
-        ok refl at_pc
+      emit_runs i0 from now c1 placed (rt_add_sub_shift64 true false r_sec r_acc r_acc) ok refl
+        at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word subtract a b (wf.0 r_acc omega) (wf.0 r_sec omega))
@@ -1099,8 +1068,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega) in
-      emit_runs i0 from now c1 placed (rt_mul_add_sub64 false r_sec 31 r_acc r_acc) (λ _ f. f) ok
-        refl at_pc
+      emit_runs i0 from now c1 placed (rt_mul_add_sub64 false r_sec 31 r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word multiply a b (wf.0 r_acc omega) (wf.0 r_sec omega))
@@ -1123,8 +1091,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           umulh_eq a b (wf.0 r_acc omega) (wf.0 r_sec omega),
           mul_high_lt a b (wf.0 r_acc omega) (wf.0 r_sec omega)) in
-      emit_runs i0 from now c1 placed (rt_mul_high true r_sec r_acc r_acc) (λ _ f. f) ok refl at_pc
-        λ l m p eq. next l m p (
+      emit_runs i0 from now c1 placed (rt_mul_high true r_sec r_acc r_acc) ok refl at_pc λ l m p eq.
+        next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word multiply_high a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1145,7 +1113,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           udiv_eq a b (wf.0 r_acc omega) (wf.0 r_sec omega) pos) in
-      emit_runs i0 from now c1 placed (rt_div true false r_sec r_acc r_acc) (λ _ f. f) ok refl at_pc
+      emit_runs i0 from now c1 placed (rt_div true false r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega (apply_is_word divide a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1170,7 +1138,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0, ha, hb, udiv_eq a b ha hb pos) in
-      emit_runs i0 from now c0 p0 (rt_div true false r_sec r_acc scratch0) (λ _ f. f) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_div true false r_sec r_acc scratch0) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let v = apply remainder a b in
           let c1 : Cpu Registers = record c0 {
@@ -1181,8 +1149,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
             grind_qf only (eq1, pc1, ends_low_arm64 p1, sz0, ha, hb, msub_rem a b ha hb pos) in
-          emit_runs i1 _ st1 c1 p1 (rt_mul_add_sub64 true r_sec r_acc scratch0 r_acc) (λ _ f. f) ok1
-            refl pc1
+          emit_runs i1 _ st1 c1 p1 (rt_mul_add_sub64 true r_sec r_acc scratch0 r_acc) ok1 refl pc1
             λ st2 m2 pc2 eq2.
               let end_eq : past (on_registers remainder) from
                   ≡ past (emit i1) (past (emit i0) from) =
@@ -1211,8 +1178,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           apply_is_word and a b (wf.0 r_acc omega) (wf.0 r_sec omega)) in
-      emit_runs i0 from now c1 placed (rt_logical_shift64 op_and r_sec r_acc r_acc) (λ _ f. f) ok
-        refl at_pc
+      emit_runs i0 from now c1 placed (rt_logical_shift64 op_and r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega (apply_is_word and a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1233,8 +1199,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           apply_is_word or a b (wf.0 r_acc omega) (wf.0 r_sec omega)) in
-      emit_runs i0 from now c1 placed (rt_logical_shift64 op_orr r_sec r_acc r_acc) (λ _ f. f) ok
-        refl at_pc
+      emit_runs i0 from now c1 placed (rt_logical_shift64 op_orr r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega (apply_is_word or a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1255,8 +1220,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           apply_is_word xor a b (wf.0 r_acc omega) (wf.0 r_sec omega)) in
-      emit_runs i0 from now c1 placed (rt_logical_shift64 op_eor r_sec r_acc r_acc) (λ _ f. f) ok
-        refl at_pc
+      emit_runs i0 from now c1 placed (rt_logical_shift64 op_eor r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega (apply_is_word xor a b (wf.0 r_acc omega) (wf.0 r_sec omega))
             (grind_qf only (eq, wf.0 scratch0 omega)) (grind_qf only (eq, wf.0 scratch1 omega))
@@ -1277,8 +1241,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           shift_lsl_eq a b (wf.0 r_acc omega)) in
-      emit_runs i0 from now c1 placed (rt_shift_var64 lsl r_sec r_acc r_acc) (λ _ f. f) ok refl
-        at_pc
+      emit_runs i0 from now c1 placed (rt_shift_var64 lsl r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word shift_left a b (wf.0 r_acc omega) (wf.0 r_sec omega))
@@ -1300,8 +1263,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           shift_lsr_eq a b (wf.0 r_acc omega)) in
-      emit_runs i0 from now c1 placed (rt_shift_var64 lsr r_sec r_acc r_acc) (λ _ f. f) ok refl
-        at_pc
+      emit_runs i0 from now c1 placed (rt_shift_var64 lsr r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word shift_right a b (wf.0 r_acc omega) (wf.0 r_sec omega))
@@ -1323,8 +1285,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       let ok : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 placed, wf.0 r_acc omega, wf.0 r_sec omega,
           shift_asr_eq a b (wf.0 r_acc omega)) in
-      emit_runs i0 from now c1 placed (rt_shift_var64 asr r_sec r_acc r_acc) (λ _ f. f) ok refl
-        at_pc
+      emit_runs i0 from now c1 placed (rt_shift_var64 asr r_sec r_acc r_acc) ok refl at_pc
         λ l m p eq. next l m p (
           make_pure_gpr wf bf omega
             (apply_is_word shift_right_signed a b (wf.0 r_acc omega) (wf.0 r_sec omega))

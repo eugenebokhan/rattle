@@ -5,17 +5,17 @@
 -- has claimed that.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.link.types use Tables
+from Rattle.link.types use Data, Tables
 from RattleArm64.Processor use fetch_same_code, in_image, not_outside
-from RattleArm64.Step use Registers, exec_instr, fetch_word, step_outcome
-from RattleArm64.Syntax use Instr, add_sub_ext, add_sub_imm, add_sub_shift, branch_cond, brk, trap
-from RattleArm64.Words use cond_holds, cs, lsl, sub_with_borrow, uxtx
+from RattleArm64.Step use Registers, step_outcome
+from RattleArm64.Syntax use add_sub_ext, add_sub_imm, add_sub_shift, branch_cond, brk, trap
+from RattleArm64.Words use cond_holds, cs, lsl, sub_with_borrow, trunc, uxtx
 from RattleBehavior.Behavior use Source
 from RattleDarwinProcess.Dyld use
     LibSysSym, PthreadQuery, is_valid_libsys_sym, slid_range, stack_addr, stack_extent, sym_pthread,
     thread_self
+from RattleDarwinProcess.Launch use main_stack
 from RattleDarwinProcess.LibSystem use posix_row_of, preserves_aapcs64, thread_value
-from RattleDarwinProcess.Process use init_process
 from RattleDarwinProcess.Services use
     OwnAnswer, gone_back, is_on_own_stack, on_the_way, own_service, spoils
 from RattleFunction.Processor use Cpu
@@ -26,15 +26,15 @@ from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use is_some
 from RattleMini.Code use Code, before, given, nothing, parts_of, size_of, ◌++◌
 from RattleMiniArm64.Code use add_imm, emit, mov64, mov_reg, sub_imm
-from RattleMiniArm64.Directory use Sizes, start_of
+from RattleMiniArm64.Directory use Sizes, file_end, start_of
 from RattleMiniArm64.MachO use stack_size
 from RattleMiniArm64.Runtime use call_got_x22, check_limit, reserve, stack_probe
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use Others, beginning, linked_build, no_code_there, setup
 from RattleMiniArm64Proof.Decode use rt_add_sub_ext64
-from RattleMiniArm64Proof.Footprint use is_loaded, is_loaded_writable, stack_not_loaded
+from RattleMiniArm64Proof.Footprint use stack_not_loaded
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, checked, cpu, data_table_byte_some, file, host, same_code
+    Loaded, base, checked, cpu, data_table_byte_some, file, host, may_load, may_store, same_code
 from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, moved_arm64, size_of_emit_mod4, split_arm64
 from RattleMiniArm64Proof.Relocations use at_main, site
@@ -45,8 +45,7 @@ from RattleMiniArm64Proof.Startup use StackRoom
 from RattleMiniArm64Proof.Straight use
     Core, Reaches, Stage, before_rest, branches, calls_named, compares, copies, ends_with, imported,
     joins, put, sets, size_of_named_mod4, small, subtracts, with_slot
-from RattleMiniArm64Proof.Walk use
-    Move, Site, Walk, is_known, moves, never_fails, ordinary, rights, stands, stores, walks
+from RattleMiniArm64Proof.Walk use Move, Walk, rights, stands, walks
 from RattleMiniProof.Machine.Placed use past, size_of-join
 from RattleThreads.Kernel use pauses
 from RattleThreads.Machine use Host, stack_above, with_bytes
@@ -64,11 +63,17 @@ from std.Path use refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 abbrev pub first_others : Loaded → Source → Others
 first_others link source = record {
   source = source;
-  is_loaded = is_loaded (file link) link.launch;
-  is_loaded_writable = is_loaded_writable (file link) link.launch;
+  is_loaded = may_load link;
+  is_loaded_writable = may_store link;
   stack_room = let stack = whole_stack link in range (stack.start - 4096) (stack.size + 4096);
   slots = base link + start_of link.hints.sizes Tables + 16;
 }
+
+-- Where the variables that the file has bytes for are.
+abbrev variables : Loaded → Range
+variables link =
+    let sizes = link.hints.sizes in
+    range (base link + start_of sizes Data) (file_end sizes - start_of sizes Data)
 
 pub image_in_segments : (link : Loaded) (a n : ℕ)
     → (host link).setting.image.bytes a ≡ some n
@@ -76,7 +81,7 @@ pub image_in_segments : (link : Loaded) (a n : ℕ)
       let slide = link.launch.slide in
       in_range (slid_range slide f.text) a
         || in_range (slid_range slide f.data_const) a
-        || in_range (slid_range slide f.data_seg) a
+        || in_range (variables link) a
       ≡ true
 image_in_segments link a n present =
     let f = file link in
@@ -87,25 +92,15 @@ image_in_segments link a n present =
         let (k, d, inside, (_, within, _)) =
           data_table_byte_some link a n (rw not_sealed at present) in
         let limits = (checked link).variables.1.in_order.within k d inside in
-        let in_data : in_range (slid_range slide f.data_seg) a ≡ true =
-          grind_qf only (limits, within, link.valid) in
+        let in_data : in_range (variables link) a ≡ true = grind_qf only (limits, within) in
         grind_qf only in_data
 
-runs_in : {site : Site} {before after : Cpu Registers}
-    → Move site before after
-    → (word : ℕ) × (instr : Instr) × (fetch_word site.image before.registers.pc ≡ some word)
-      × (ordinary word ≡ some instr)
-      × (exec_instr (rights site) instr before ≡ some after)
-runs_in (moves _ _ _ word instr fetched known does _) = (word, instr, fetched, known, does)
-runs_in (stores _ _ _ word instr _ _ _ fetched known does _) = (word, instr, fetched, known, does)
-
-pub image_in_program : (link : Loaded) (a n : ℕ)
-    → (host link).setting.image.bytes a ≡ some n
-    → is_loaded (file link) link.launch a ≡ true
+pub image_in_program :
+    (link : Loaded) (a n : ℕ) → (host link).setting.image.bytes a ≡ some n → may_load link a ≡ true
 image_in_program link a n present = grind_qf only (image_in_segments link a n present)
 
 stack_is_in_range : (link : Loaded)
-    → let stack = (init_process (file link) link.launch).loaded.stack in
+    → let stack = main_stack link.launch in
       (end_of stack < 2 ^ 47)
       × (stack_size ≤ link.launch.sp_init)
       × (link.launch.sp_init < 2 ^ 47)
@@ -184,34 +179,32 @@ mod _ (link : Loaded) (source : Source) where
         → Prepared after
         → Prepared before
     moves_on {before} {after} move later =
-        let (word, instr, fetched, known, does) = runs_in move in
-        let (decoded, plainly) = is_known word known in
         let here =
           fetch_same_code (site link).image first_host.image before.registers.pc (same_code link)
-          ∙ fetched in
+          ∙ move.fetched in
         prepares_within (rights (site link))
           (record {
             reads = λ _ reads. rw reads refl;
             writes = λ _ writes. rw writes refl;
             reads_enough = λ a _ either.
-                by_test (is_loaded_writable (file link) link.launch a)
-                  (λ may_write. grind_qf only may_write)
+                by_test (may_store link a) (λ may_write. grind_qf only may_write)
                   λ not_data.
                     by_option (first_host.image.bytes a)
                       (λ missing. absurd (grind_qf only (missing, not_data, either)))
                       λ n found. image_in_program link a n found;
           })
           (inl (record {
-            word = word;
-            instr = instr;
+            word = move.word;
+            instr = move.instr;
             fetched = here;
-            decoded = decoded;
-            runs = rw does refl;
+            decoded = move.decoded;
+            runs = rw move.runs refl;
           }))
-          λ last step _. elim (step_outcome here decoded (in_image here step)) [
-            | inl result ↦ subst Prepared (some-injective _ _ (sym does ∙ result)) later
-            | inr fails ↦ absurd (never_fails instr before last plainly fails)
-          ]
+          λ _ step _.
+            subst Prepared
+              (some-injective _ _
+                (sym move.runs ∙ step_outcome here move.decoded (in_image here step)))
+              later
 
     pub walk_on : {before after : Cpu Registers}
         → Walk (site link) before after
@@ -281,9 +274,12 @@ mod _ (link : Loaded) (source : Source) where
     pub words : WordsWellFormed now.registers
     pub sp : now.registers.sp ≡ link.launch.sp_init
     pub image_at : now.registers.x 22 ≡ base link
-    pub tpidrro : now.registers.tpidrro ≡ link.launch.tls_base
+    pub tpidrro : now.registers.tpidrro ≡ link.launch.thread_pointer
     pub are_bytes : (a : ℕ) → now.bytes a < 256
     pub kept : (a : ℕ) → in_range main_pages a ≡ false → now.bytes a ≡ at_main link a
+
+  pub is_aligned : {now : Cpu Registers} → Settled now → now.registers.sp % 16 ≡ 0
+  is_aligned it = grind_qf only (it.sp, link.valid)
 
   pub program_stays :
       {now : Cpu Registers} → HasProgram (at_main link) → Settled now → HasProgram now.bytes
@@ -294,14 +290,13 @@ mod _ (link : Loaded) (source : Source) where
             let free =
               stack_not_loaded (file link) link.launch link.dest link.valid a (grind_qf only inside)
                 (grind_qf only inside) in
-            absurd (false≢true (sym free ∙ image_in_program link a n found)))
+            absurd (false≢true (sym free ∙ grind_qf only (image_in_program link a n found))))
           λ outside. outside in
       it.kept a outside ∙ has a n found
 
   -- The kernel has answered, and libSystem goes back to the code.
   pub comes_back :
       {Then : Range → Cpu Registers → Type 0} (asking : Cpu Registers) (answered : Registers)
-      → link.sees_returns ≡ true
       → Settled asking
       → on_the_way ≤ answered.pc
       → preserves_aapcs64 asking.registers (gone_back answered) ≡ true
@@ -310,25 +305,27 @@ mod _ (link : Loaded) (source : Source) where
           → Back asking.registers last.registers (answered.x 0)
           → Prepared Then (some main_pages) last)
       → Prepared Then (some main_pages) (record asking { registers = answered })
-  comes_back asking answered sees it high saves next =
+  comes_back asking answered it high saves next =
       let back = is_back {before = asking.registers} it.words.1 saves in
       let missing = no_code_there link answered.pc high in
       let given = some main_pages in
-      let on_stack : (a : ℕ) → spoils answered a ≡ true → in_range main_pages a ≡ true =
+      let on_stack : (a : ℕ)
+          → spoils link.launch.thread_pointer answered a ≡ true
+          → in_range main_pages a ≡ true =
         λ a spoiled. grind_qf only (spoiled, back.sp, it.sp, link.valid) in
       prepares_within (rights_with first_host given)
         (record {
           reads = λ _ reads. reads;
           writes = λ _ writes. writes;
           reads_enough = λ a _ either.
-              by_test (is_loaded_writable (file link) link.launch a || in_range main_pages a)
+              by_test (may_store link a || in_range main_pages a)
                 (λ may_write. grind_qf only may_write)
                 λ not_written.
                   by_option (first_host.image.bytes a)
                     (λ none_there. absurd (grind_qf only (none_there, not_written, either)))
                     λ n found. rw (image_in_program link a n found) refl;
         })
-        (inr (missing, (sees, (high, tt, λ a spoiled. rw (on_stack a spoiled) (grind_qf only tt)))))
+        (inr (missing, (high, tt, λ a spoiled. rw (on_stack a spoiled) (grind_qf only tt))))
         λ last step only.
           let (_, (is_home, keeps)) = not_outside missing step in
           next last
@@ -343,7 +340,7 @@ mod _ (link : Loaded) (source : Source) where
               ];
               kept = λ a outside.
                   keeps a (
-                    by_test (spoils answered a)
+                    by_test (spoils link.launch.thread_pointer answered a)
                       (λ spoiled. absurd (true≢false (sym (on_stack a spoiled) ∙ outside)))
                       λ not_spoiled. not_spoiled)
                   ∙ it.kept a outside;
@@ -402,12 +399,11 @@ mod _ (link : Loaded) (source : Source) where
       }
 
   apart_from_own_stack : (r : Registers)
-      → r.sp ≡ link.launch.sp_init
-      → r.tpidrro ≡ link.launch.tls_base
-      → is_on_own_stack r ≡ false
-  apart_from_own_stack r sp tpidrro = grind_qf only (sp, tpidrro, link.valid)
+      → r.tpidrro ≡ link.launch.thread_pointer
+      → is_on_own_stack link.launch.thread_pointer r ≡ false
+  apart_from_own_stack r tpidrro = grind_qf only tpidrro
 
-  claimed_is_main : stack_above first_host (main_pages.start - 4096) ≡ main_pages
+  pub claimed_is_main : stack_above first_host (main_pages.start - 4096) ≡ main_pages
   claimed_is_main =
       let start : ((main_pages.start - 4096) / 4096 + 1) * 4096 ≡ main_pages.start =
         grind_qf only link.valid in
@@ -416,7 +412,10 @@ mod _ (link : Loaded) (source : Source) where
       rw (start, size) refl
 
   abbrev known_stack : Range
-  known_stack = (init_process (file link) link.launch).loaded.stack
+  known_stack = main_stack link.launch
+
+  abbrev handle : ℕ
+  handle = trunc 64 (link.launch.handle_of link.launch.thread_pointer)
 
   mod _ {Then : Range → Cpu Registers → Type 0} where
     abbrev Going : State (cpu link) → Type 0
@@ -430,7 +429,6 @@ mod _ (link : Loaded) (source : Source) where
 
     -- Asking who it is claims the stack.
     claims : {now : Cpu Registers} {code rest : Code} {after : Core} {idx back : ℕ}
-        → link.sees_returns ≡ true
         → HasProgram (at_main link)
         → Settled now
         → AtArm64 first_host.image code now.registers.pc
@@ -445,16 +443,18 @@ mod _ (link : Loaded) (source : Source) where
         → AtArm64 first_host.image rest back
         → Leaves now after
         → ((last : Cpu Registers)
-            → Told after rest back (link.launch.handle_of link.launch.tls_base) last
+            → Told after rest back handle last
             → Prepared Then (some main_pages) last)
         → Prepared Then none now
-    claims {now} sees has it placed code rest_at leaves next =
+    claims {now} has it placed code rest_at leaves next =
         to_call Then none (program_stays has it) it.words placed code rest_at refl λ asking asks.
           let others = first_others link source in
           let settled = settled_asking it leaves asks in
-          let elsewhere = apart_from_own_stack asking.registers settled.sp settled.tpidrro in
+          let elsewhere = apart_from_own_stack asking.registers settled.tpidrro in
+          let aligned = is_aligned settled in
           asks_for_stack (main_pages.start - 4096)
-            (asks_kernel link others {r = asking.registers} asks.found refl (rw elsewhere refl))
+            (asks_kernel link others {r = asking.registers} asks.found aligned refl
+              (rw elsewhere refl))
             (grind_qf only link.valid)
             (λ after resumed.
               let (_, _, answer) =
@@ -465,8 +465,7 @@ mod _ (link : Loaded) (source : Source) where
               let (high, saves, answer) =
                 answers link others {before = asking.registers} {after = after} asks.found refl
                   resumed in
-              let handle : after.x 0 ≡ link.launch.handle_of link.launch.tls_base =
-                answer.1 ∙ rw settled.tpidrro refl in
+              let answered : after.x 0 ≡ handle = answer.1 ∙ rw settled.tpidrro refl in
               let same = claimed_is_main in
               let given : Cpu Registers = record asking {
                 bytes = with_bytes main_pages bytes asking.bytes;
@@ -476,7 +475,7 @@ mod _ (link : Loaded) (source : Source) where
                   Prepared Then (some part)
                     (record { registers = after; bytes = with_bytes part bytes asking.bytes }))
                 same
-                (comes_back given after sees
+                (comes_back given after
                   (record {
                     words = settled.words;
                     sp = settled.sp;
@@ -491,17 +490,17 @@ mod _ (link : Loaded) (source : Source) where
                     kept = λ a outside. rw outside (settled.kept a outside);
                   })
                   high saves
-                  λ last home_settled home. next last (told asks home_settled (rw handle at home)))
+                  λ last home_settled home.
+                    next last (told asks home_settled (rw answered at home)))
 
     pauses_for :
         {now asking : Cpu Registers} {after : Core} {rest : Code} {back answer : ℕ}
         {symbol : LibSysSym}
-        → link.sees_returns ≡ true
         → Settled now
         → Leaves now after
         → posix_row_of symbol ≡ none
         → (asking.registers.x 0 ≡ after.x 0
-            → asking.registers.tpidrro ≡ link.launch.tls_base
+            → asking.registers.tpidrro ≡ link.launch.thread_pointer
             → own_service (setup link) symbol asking.registers ≡ some pauses)
         → ((result : ℤ) (returned : ℕ)
             → OwnAnswer (setup link) symbol asking.registers result returned
@@ -511,24 +510,23 @@ mod _ (link : Loaded) (source : Source) where
             → Prepared Then (some main_pages) last)
         → Asks now after symbol rest back asking
         → Prepared Then (some main_pages) asking
-    pauses_for {asking = asking} sees it leaves own is_pause is_answer next asks =
+    pauses_for {asking = asking} it leaves own is_pause is_answer next asks =
         let others = first_others link source in
         let settled = settled_asking it leaves asks in
         asks_of_itself
-          (asks_kernel link others {r = asking.registers} asks.found own
+          (asks_kernel link others {r = asking.registers} asks.found (is_aligned settled) own
             (is_pause (asks.x 0 omega omega omega) settled.tpidrro))
           λ result after resumed.
             let (high, saves, answer) =
               answers link others {before = asking.registers} {after = after} asks.found own
                 resumed in
-            comes_back asking after sees settled high saves λ last home_settled home.
+            comes_back asking after settled high saves λ last home_settled home.
               next last (told asks home_settled (rw (is_answer result _ answer) at home))
 
     -- The other questions about itself.
     queries :
         {now : Cpu Registers} {code rest : Code} {after : Core} {idx back : ℕ}
         {query : PthreadQuery}
-        → link.sees_returns ≡ true
         → HasProgram (at_main link)
         → Settled now
         → AtArm64 first_host.image code now.registers.pc
@@ -542,22 +540,22 @@ mod _ (link : Loaded) (source : Source) where
         → AtArm64 first_host.image rest back
         → Leaves now after
         → query ≢ thread_self
-        → after.x 0 ≡ link.launch.handle_of link.launch.tls_base
+        → after.x 0 ≡ handle
         → ((last : Cpu Registers)
             → Told after rest back (thread_value query 0 known_stack) last
             → Prepared Then (some main_pages) last)
         → Prepared Then (some main_pages) now
-    queries {query = thread_self} _ _ _ _ _ _ _ other _ _ = absurd (other refl)
-    queries {query = stack_addr} sees has it placed code rest_at leaves _ handle next =
+    queries {query = thread_self} _ _ _ _ _ _ other _ _ = absurd (other refl)
+    queries {query = stack_addr} has it placed code rest_at leaves _ is_handle next =
         to_call Then (some main_pages) (program_stays has it) it.words placed code rest_at refl
           λ asking.
-            pauses_for {asking = asking} sees it leaves refl
-              (λ x0 tpidrro. rw (x0, handle, tpidrro) (grind_qf only tt)) (λ _ _ is. is) next
-    queries {query = stack_extent} sees has it placed code rest_at leaves _ handle next =
+            pauses_for {asking = asking} it leaves refl
+              (λ x0 tpidrro. rw (x0, is_handle, tpidrro) (grind_qf only tt)) (λ _ _ is. is) next
+    queries {query = stack_extent} has it placed code rest_at leaves _ is_handle next =
         to_call Then (some main_pages) (program_stays has it) it.words placed code rest_at refl
           λ asking.
-            pauses_for {asking = asking} sees it leaves refl
-              (λ x0 tpidrro. rw (x0, handle, tpidrro) (grind_qf only tt)) (λ _ _ is. is) next
+            pauses_for {asking = asking} it leaves refl
+              (λ x0 tpidrro. rw (x0, is_handle, tpidrro) (grind_qf only tt)) (λ _ _ is. is) next
 
     -- With too little room for its stack, the program gives up.
     checks_limit : {now : Cpu Registers}
@@ -592,12 +590,11 @@ mod _ (link : Loaded) (source : Source) where
             (ends_with
               (joins (small 16 reserve omega omega) (
                 sets (add_sub_ext true false false 16 uxtx 0 24 24) 24 need omega
-                  (rt_add_sub_ext64 false false 16 24 24) (λ _ _ never. never)
+                  (rt_add_sub_ext64 false false 16 24 24)
                   λ now stage below. (omega only bounds,
                     grind_qf only (stage.at, below, bounds, stage.x 24 omega, stage.x 16 omega))))
               (ends_with
                 (sets set 27 limit omega (λ w enc. rw (← some-injective _ w enc) (omega, refl))
-                  (λ _ _ never. never)
                   λ now stage below.
                     (omega only bounds, grind_qf only (stage.at, below, bounds, stage.sp, it.sp)))
                 (ends_with (compares 27 24 omega omega) (
@@ -634,7 +631,6 @@ mod _ (link : Loaded) (source : Source) where
 
     -- The entry code's calls before `main`, but for the last.
     pub gets_stack : {now : Cpu Registers} {rest : Code}
-        → link.sees_returns ≡ true
         → HasProgram (at_main link)
         → Settled now
         → AtArm64 first_host.image
@@ -646,7 +642,7 @@ mod _ (link : Loaded) (source : Source) where
             → last.registers.x 27 ≡ link.launch.sp_init - stack_size
             → Prepared Then (some main_pages) last)
         → Prepared Then none now
-    gets_stack {now} {rest} sees has it placed next =
+    gets_stack {now} {rest} has it placed next =
         let sizes = link.hints.sizes in
         let self_mod4 = size_of_named_mod4 sizes "_pthread_self" refl in
         let addr_mod4 = size_of_named_mod4 sizes "_pthread_get_stackaddr_np" refl in
@@ -655,16 +651,15 @@ mod _ (link : Loaded) (source : Source) where
           split_arm64 (stack_probe sizes stack_size) rest (size_of_probe_mod4 sizes) placed in
         let (_, asks_addr) =
           split_arm64 (call_got_x22 sizes "_pthread_self") _ self_mod4 probe_at in
-        claims {after = core_of now} {idx = 8} sees has it probe_at
+        claims {after = core_of now} {idx = 8} has it probe_at
           (before_rest self_mod4
             (calls_named "_pthread_self" refl (imported 8 omega refl refl refl refl) it.image_at))
           asks_addr (record { sp = refl; image_at = refl; bytes = refl })
           λ first is_first.
-            let handle = link.launch.handle_of link.launch.tls_base in
             let (_, more) = split_arm64 (mov_reg 23 0) _ (size_of_emit_mod4 _) is_first.placed in
             let (_, asks_size) =
               split_arm64 (call_got_x22 sizes "_pthread_get_stackaddr_np") _ addr_mod4 more in
-            queries {after = put 23 handle (core_of first)} {idx = 9} {query = stack_addr} sees has
+            queries {after = put 23 handle (core_of first)} {idx = 9} {query = stack_addr} has
               is_first.settled is_first.placed
               (ends_with (copies 23 0 handle omega omega is_first.answers) (
                 before_rest addr_mod4 (
@@ -681,7 +676,7 @@ mod _ (link : Loaded) (source : Source) where
                 let (_, checks) =
                   split_arm64 (call_got_x22 sizes "_pthread_get_stacksize_np") _ size_mod4 more in
                 queries {after = put 0 handle (put 24 top (core_of second))} {idx = 10}
-                  {query = stack_extent} sees has is_second.settled is_second.placed
+                  {query = stack_extent} has is_second.settled is_second.placed
                   (ends_with (copies 24 0 top omega omega is_second.answers) (
                     ends_with (copies 0 23 handle omega omega kept_handle) (
                       before_rest size_mod4 (

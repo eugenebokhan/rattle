@@ -3,20 +3,22 @@
 
 -- What the rows mean for MIR.
 
-from Prim.Native.Nat use zero, ℕ, ◌^◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌^◌
 from Prim.Native.String use String
 from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, exit_r, pointer_r, small_r, zero_r
 from RattleDenotation.Operands use call_by_kinds
 from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Options use bind, find
+from RattleLanguage.Options use any, bind, find
 from RattleLanguage.Proofs.Options use bind_found
 from native.Bool use ltb
-from std.Bool use Bool, false, true, ◌&&◌
-from std.List use List
+from native.List use get_elem?
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
 from std.Option use Option, some, some-injective
 from std.Path use refl, subst, ◌≡◌
 from text.Text use ◌==◌
+from text.TextPositions use compare_refl
 
 abbrev pub is_success : ResultKind → (result : ℕ) → Bool
 is_success exit_r _ = false
@@ -50,3 +52,39 @@ darwin_ignores_refusals name row trace it is_row =
     let (own, _, same) = bind_found (darwin_row name) _ is_row in
     subst (λ (call : SystemCall). call.allows trace it ≡ call.allows (calls_in trace) it)
       (some-injective _ _ same) refl
+
+-- No two rows share a name, so a name finds its own row.
+abbrev have_own_names : List DarwinRow → Bool
+have_own_names [] = true
+have_own_names (row ∷ rest) =
+    not (any (λ (other : DarwinRow). row.name == other.name) rest) && have_own_names rest
+
+found_by_name : (rows : List DarwinRow) (idx : ℕ) (row : DarwinRow)
+    → have_own_names rows ≡ true
+    → get_elem? rows idx ≡ some row
+    → find (λ (other : DarwinRow). other.name == row.name) rows ≡ some row
+found_by_name [] _ _ _ never = absurd (cc only never)
+found_by_name (first ∷ _) zero row _ is =
+    let same : first ≡ row = some-injective _ _ is in
+    let itself : (first.name == row.name) ≡ true =
+      subst (λ (it : DarwinRow). (first.name == it.name) ≡ true) same
+        (rw (compare_refl first.name) refl) in
+    rw itself is
+found_by_name (first ∷ rest) (suc idx) row apart is =
+    let differs : (first.name == row.name) ≡ false = not_among rest idx (grind_qf only apart) is in
+    rw differs (found_by_name rest idx row (grind_qf only apart) is)
+  where
+    not_among : (rest : List DarwinRow) (idx : ℕ)
+        → any (λ (other : DarwinRow). first.name == other.name) rest ≡ false
+        → get_elem? rest idx ≡ some row
+        → (first.name == row.name) ≡ false
+    not_among [] _ _ never = absurd (cc only never)
+    not_among (other ∷ _) zero none_same is =
+        subst (λ (it : DarwinRow). (first.name == it.name) ≡ false) (some-injective _ _ is)
+          (grind_qf only none_same)
+    not_among (_ ∷ later) (suc idx) none_same is = not_among later idx (grind_qf only none_same) is
+
+pub call_of_row : (idx : ℕ) (row : DarwinRow)
+    → get_elem? darwin_rows idx ≡ some row
+    → darwin_calls row.name ≡ some (to_system_call row)
+call_of_row idx row is = rw (found_by_name darwin_rows idx row refl is) refl

@@ -13,13 +13,13 @@ from RattleArm64.Step use Registers, advance, write_xzr
 from RattleArm64.Syntax use
     a8, add_sub_imm, add_sub_shift, branch_cond, branch_imm, load_store, load_u, store_m,
     unsigned_off
-from RattleArm64.Words use cc, lsl, read_congr, sub_with_borrow
+from RattleArm64.Words use cc, lsl, read_congr, sub_with_borrow, write_le
 from RattleLanguage.Bytes use end_of, range
 from RattleMini.Code use bytes_before
 from RattleMiniArm64.Code use emit, jump, jump_back, jump_if, load_at, store_at
 from RattleMiniArm64.Runtime use relocation_loop
 from RattleMiniArm64Proof.Step use read_le_eq_load, write_le_eq_stored
-from RattleMiniArm64Proof.Walk use Located, Same, Site, Walk, at, next, stands, walks, writes
+from RattleMiniArm64Proof.Walk use Located, Same, Site, Walk, at, next, stands, walks
 from native.Bool use all_below_of_forall
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌∷◌
@@ -65,13 +65,13 @@ mod _ (site : Site) (pc base end : ℕ) (sealed : end_of site.image.code ≤ end
         walks
           (next placed bytes r 0 (add_sub_shift true true true lsl 24 0 23 31) test
             (omega only here) refl omega refl
-            (grind_qf only (done, at_cursor, limit, here, bound, low)) refl)
+            (grind_qf only (done, at_cursor, limit, here, bound, low)))
           (walks
             (next placed bytes test 4 (branch_cond 2 cc) skip refl refl omega refl
-              (grind_qf only (done, bound, low)) refl)
+              (grind_qf only (done, bound, low)))
             (walks
               (next placed bytes skip 8 (branch_imm false 8) out refl refl omega refl
-                (grind_qf only low) refl)
+                (grind_qf only low))
               stands)))
   run (entry ∷ rest) cursor r bytes (may, values, bounds, more) same bound here has_base at_cursor
         limit =
@@ -106,34 +106,32 @@ mod _ (site : Site) (pc base end : ℕ) (sealed : end_of site.image.code ≤ end
           (grind_qf only (bounds, bound)) limit in
       let test_step =
         next placed bytes r 0 (add_sub_shift true true true lsl 24 0 23 31) test (omega only here)
-          refl omega refl (grind_qf only (bounds, at_cursor, limit, here, bound, low)) refl in
+          refl omega refl (grind_qf only (bounds, at_cursor, limit, here, bound, low)) in
       let enter =
         next placed bytes test 4 (branch_cond 2 cc) body refl refl omega refl
-          (grind_qf only (bounds, bound, low)) refl in
+          (grind_qf only (bounds, bound, low)) in
       let load_place =
         next placed bytes body 12 (load_store a8 load_u (unsigned_off 0) 23 16) dest refl refl omega
-          refl (grind_qf only (first, at_cursor, bounds, bound, allowed _ _ may.0)) refl in
+          refl (grind_qf only (first, at_cursor, bounds, bound, allowed _ _ may.0)) in
       let load_target =
         next placed bytes dest 16 (load_store a8 load_u (unsigned_off 2) 23 17) rel (omega only low)
-          refl omega refl (grind_qf only (second, at_cursor, bounds, bound, allowed _ _ may.1))
-          refl in
+          refl omega refl (grind_qf only (second, at_cursor, bounds, bound, allowed _ _ may.1)) in
       let add_place =
         next placed bytes rel 20 (add_sub_shift true false false lsl 22 0 16 16) write_to
-          (omega only low) refl omega refl (grind_qf only (has_base, may.2.is_low)) refl in
+          (omega only low) refl omega refl (grind_qf only (has_base, may.2.is_low)) in
       let add_target =
         next placed bytes write_to 24 (add_sub_shift true false false lsl 22 0 17 17) both
-          (omega only low) refl omega refl (grind_qf only (has_base, bounds)) refl in
+          (omega only low) refl omega refl (grind_qf only (has_base, bounds)) in
       let put = rw (write_le_eq_stored 8 target place bytes) at (
-        writes placed bytes both 28 (load_store a8 store_m (unsigned_off 0) 16 17) saved
-          (omega only low) refl omega refl place target (omega only (bounds, sealed))
-          (grind_qf only (may.2.is_low, bounds, allowed _ _ may.2))
-          (grind_qf only (may.2.is_low, bounds))) in
+        next {left = write_le 8 target place bytes} placed bytes both 28
+          (load_store a8 store_m (unsigned_off 0) 16 17) saved (omega only low) refl omega refl
+          (grind_qf only (may.2.is_low, bounds, allowed _ _ may.2))) in
       let advance_by =
         next placed changed saved 32 (add_sub_imm 1 0 0 0 24 23 23) increment (omega only low) refl
-          omega refl (grind_qf only (at_cursor, bounds, bound)) refl in
+          omega refl (grind_qf only (at_cursor, bounds, bound)) in
       let back =
         next placed changed increment 36 (branch_imm false (2 ^ 64 - 9)) again (omega only low) refl
-          omega refl (grind_qf only low) refl in
+          omega refl (grind_qf only low) in
       (s, last,
         kept_then r again s (refl, refl, refl, refl, refl, λ _ ok. grind_qf only ok, refl) regs,
         walks test_step (

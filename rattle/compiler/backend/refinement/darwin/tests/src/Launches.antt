@@ -1,0 +1,91 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a launch may be, and what it puts on the stack.
+
+from Prim.Native.Nat use ◌+◌, ◌-◌
+from RattleArm64.Words use read_le
+from RattleBehavior.Budget use RuntimeConfig
+from RattleDarwinProcess.Executable use darwin_config_at
+from RattleDarwinProcess.Launch use DarwinLaunch, is_valid_launch, with_inputs
+from RattleDarwinProcess.Launchable use launchable, sample_launch, sample_table
+from RattleDarwinProcess.MachO use device, is_valid_executable, matches_executable_bytes
+from RattleDarwinProcess.Process use init_process
+from RattleDarwinProcessTests.Files use test_exec_bytes, test_exec_is_valid, test_exec_macho
+from native.List use set
+from std.Bool use Bool, false, true
+from std.List use [], flat_map, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub test_launch : DarwinLaunch
+test_launch = sample_launch test_exec_macho
+
+abbrev accepted : DarwinLaunch → Bool
+accepted = is_valid_launch device test_exec_macho
+
+pub test_launch_is_valid : accepted test_launch ≡ true
+unfolding flat_map
+test_launch_is_valid = launchable device test_exec_macho test_exec_is_valid refl omega omega
+
+-- A small main stack doesn't lower what other threads get by default.
+pub keeps_default_stack : (defaults : RuntimeConfig)
+    → (darwin_config_at (record test_launch { stack_size = 1 }) 0 defaults).stack_size
+      ≡ defaults.stack_size
+keeps_default_stack _ = refl
+
+-- The two vectors are consecutive. The strings need not follow them immediately.
+abbrev with_args : DarwinLaunch
+with_args =
+    let top = test_launch.stack_top in
+    record test_launch {
+      args = [ [ 65 ], [] ];
+      env = [ [ 75, 61, 66 ] ];
+      sp_init = top - 4096;
+      argv_addr = top - 256;
+      envp_addr = top - 232;
+      strings_addr = top - 32;
+    }
+
+pub input_arrays :
+    let ram = (init_process test_exec_macho with_args).memory.ram in
+    let argv = with_args.argv_addr in
+    let envp = with_args.envp_addr in
+    let start = with_args.strings_addr in
+    (accepted with_args ≡ true)
+    × (read_le 8 ram argv ≡ start)
+    × (read_le 8 ram (argv + 8) ≡ start + 2)
+    × (read_le 8 ram (argv + 16) ≡ 0)
+    × (read_le 8 ram envp ≡ start + 3)
+    × (read_le 8 ram (envp + 8) ≡ 0)
+    × (read_le 3 ram start ≡ 65)
+    × (read_le 4 ram (start + 3) ≡ 0x00423d4b)
+unfolding sample_table flat_map matches_executable_bytes with_inputs
+input_arrays = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The last one has SP on the lowest page of the stack, which dyld needs.
+pub rejects_invalid_inputs :
+    (accepted (record with_args { envp_addr = 1 }) ≡ false)
+    × (accepted (record with_args { sp_init = with_args.argv_addr }) ≡ false)
+    × (accepted (record with_args { strings_addr = with_args.envp_addr + 8 }) ≡ false)
+    × (accepted (record with_args { strings_addr = with_args.stack_top - 6 }) ≡ false)
+    × (accepted (record with_args { sp_init = with_args.stack_top - with_args.stack_size + 16368 })
+        ≡ false)
+unfolding sample_table flat_map matches_executable_bytes
+rejects_invalid_inputs = (refl, refl, refl, refl, refl)
+
+-- `errno` is neither on the stack nor in the image.
+pub places_errno_apart :
+    (accepted (record test_launch { errno_of = λ _. test_launch.sp_init }) ≡ false)
+    × (accepted (record test_launch { errno_of = λ _. test_exec_macho.text.vmaddr }) ≡ false)
+unfolding sample_table flat_map matches_executable_bytes
+places_errno_apart = (refl, refl)
+
+-- A valid LC_MAIN asking for three pages cannot launch on the two-page stack.
+pub rejects_small_stack :
+    let file = record test_exec_macho {
+      requested_stack = 49152;
+      bytes = set test_exec_bytes 593 192;
+    } in
+    (is_valid_executable device file ≡ true) × (is_valid_launch device file test_launch ≡ false)
+unfolding sample_table flat_map matches_executable_bytes
+rejects_small_stack = (refl, refl)

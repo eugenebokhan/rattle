@@ -1,0 +1,345 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a wrapper's call receives, and how a successful one goes back.
+
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_write_le_same, trunc, write_le_outside
+from RattleDarwin.Rows use DarwinRow, ResultKind
+from RattleDarwin.SystemCalls use darwin_calls, is_valid_result, to_system_call
+from RattleDarwinProcess.Follows.Calls use KeepsCaller, Worked, keeps_caller, leaves_errno
+from RattleDarwinProcess.Follows.Failures use Failed, spoils_failed, still_fails
+from RattleDarwinProcess.Follows.Frame use Amid, amid, at_other, at_own, goes_quietly
+from RattleDarwinProcess.Follows.Links use FailsIn, Links
+from RattleDarwinProcess.Follows.Relation use
+    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_wait, goes_on,
+    is_present, stays_home
+from RattleDarwinProcess.Follows.Returning use reaches
+from RattleDarwinProcess.Follows.Rows use allows_valid, is_named, is_small, keeps_name
+from RattleDarwinProcess.Follows.Writing use
+    filled_alike, filled_bytes, filled_outside, has_spoiled, has_written, is_known_there,
+    is_spoiled, is_written, not_errno, written
+from RattleDarwinProcess.LibSystem use preserves_aapcs64, result_value, returned_bits, room_below
+from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, awaiting, failed, ready
+from RattleDenotation.Platform use Event, Exchange, replied
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Options use only_if
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use IsWithin, Patch, assigned, seen_by
+from RattleThreads.Kernel use
+    Transfer, filled_with, fits_buffers, in_ranges, kernel_writes, request_for, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    advancing, answered, asking, copying, in_kernel, landing, other_step, with_bytes, with_task
+from RattleThreads.Proofs.Bytes use steps_keep_bytes
+from RattleThreads.Runs use ProcessSteps, kernel_step, steps_append
+from native.Bool use eqb
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+is_small_error : (kind : ResultKind) (error : ℕ)
+    → is_valid_result kind (negsuc error) ≡ true
+    → suc error < 2 ^ 32
+is_small_error _ _ valid = grind_qf only valid
+
+-- A thread that waits for a reply does so in both machines.
+pub record Waiting (link : Links) (left : ThreadId → ℕ) (p : DarwinProcess) (s : SharedProcess link)
+    (id : ThreadId) (before : Registers) (row : DarwinRow) (it : Transfer) (sent : List (List ℕ))
+    : Type 0 where
+  pub its : s.tasks id ≡ in_kernel before (transfers it) (asking sent)
+  pub home : IsHome link (area_of link p id) id before
+  pub asked : Asked link before row it
+  pub empty : p.memory.buffers id ≡ []
+  pub owed : left id ≡ link.longest
+
+pub both_are_waiting :
+    {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    {id : ThreadId} {before : Registers} {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
+    → Tied link left p s
+    → p.tasks id ≡ awaiting row it sent before
+    → Waiting link left p s id before row it sent
+both_are_waiting {link} {left} {p} {s} {id} {before} {row} {it} {sent} tied own =
+    go
+      (subst
+        (λ (task : DarwinTask).
+          Paired link (area_of link p id) p.memory.ram (p.memory.buffers id) id (left id) task
+            (s.tasks id))
+        own (tied.threads id))
+      refl refl
+  where
+    go : {owed : ℕ} {shared : Shared.Task (arm64 link.abi)}
+        → Paired link
+            (area_of link p id)
+            p.memory.ram
+            (p.memory.buffers id)
+            id owed
+            (awaiting row it sent before)
+            shared
+        → s.tasks id ≡ shared
+        → left id ≡ owed
+        → Waiting link left p s id before row it sent
+    go (both_wait home asked empty) its owed = record {
+      its = its;
+      home = home;
+      asked = asked;
+      empty = empty;
+      owed = owed;
+    }
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+    {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
+    (own : p.tasks id ≡ awaiting row it sent before) (event : Exchange)
+    (asked_so : event.request ≡ request_for it sent)
+    (allowed : (to_system_call row).allows p.trace event ≡ true)
+    (fit : fits_buffers it.filled event.received ≡ true) where
+  waiting : Waiting link left p s id before row it sent
+  waiting = both_are_waiting tied own
+
+  present : is_present (p.tasks id) ≡ true
+  present = rw own refl
+
+  alive : s.ended ≡ none
+  alive = tied.agrees.both_go_on.1
+
+  abbrev pub wanted : ℕ → ℕ
+  wanted = filled_with it.filled event.received (seen_by s.memory id)
+
+  abbrev replying : Shared.Task (arm64 link.abi)
+  replying = in_kernel before (transfers it) (copying wanted event.result)
+
+  abbrev told : DarwinProcess
+  told = record p { trace = p.trace ++ [ replied id event ] }
+
+  abbrev answering : SharedProcess link
+  answering = with_task (record s { trace = s.trace ++ [ replied id event ] }) id replying
+
+  has_replied : ProcessSteps link.host s [ other_step ] answering
+  has_replied = kernel_step alive waiting.its (
+      Shared.replies (to_system_call row) event.received event.result event
+        (ap
+          (λ request. record {
+            request = request;
+            received = event.received;
+            result = event.result;
+          })
+          asked_so)
+        (link.calls it.name
+          ∙ ap darwin_calls (keeps_name row before waiting.asked.bytes waiting.asked.asks).0
+          ∙ is_named waiting.asked.symbol waiting.asked.has_row)
+        (ap (λ trace. (to_system_call row).allows trace event) tied.agrees.same_trace ∙ allowed)
+        (is_small row.result event.result (allows_valid row p.trace event allowed)) fit)
+
+  still_busy : Amid link left told answering id
+  still_busy =
+      goes_quietly (amid tied id) reached (present, present)
+        (λ other differ. (refl, at_other s.tasks id other replying differ, refl)) (λ _. inl refl)
+        tied.agrees.same_ram tied.agrees.same_buffers
+        (ap (λ (trace : List Event). trace ++ [ replied id event ]) tied.agrees.same_trace,
+          tied.agrees.same_ledger)
+        tied.agrees.is_set_up
+
+  abbrev reply : Patch
+  reply address =
+      only_if (in_ranges it.filled address)
+        (filled_with it.filled event.received p.memory.ram address)
+
+  there : Reached link answering
+  there = reaches reached has_replied
+
+  its : answering.tasks id ≡ replying
+  its = at_own s.tasks id replying
+
+  -- What the reply overwrites is alike in both memories.
+  same_there : (address : ℕ)
+      → in_ranges it.filled address ≡ true
+      → p.memory.ram address ≡ s.memory.ram address
+  same_there address inside =
+      tied.agrees.same_ram address
+        (is_known_there still_busy there its waiting.empty address (grind_qf only inside))
+
+  within : IsWithin reply (kernel_writes (transfers it))
+  within address given =
+      by_test (in_ranges it.filled address) (λ inside. grind_qf only inside)
+        λ outside. absurd (grind_qf only (rw outside at given))
+
+  bytes : (address n : ℕ) → reply address ≡ some n → n < 256
+  bytes address n is =
+      by_test (in_ranges it.filled address)
+        (λ inside.
+          let small = (steps_keep_bytes reached.steps link.first_has_bytes).in_ram address in
+          let low =
+            filled_bytes it.filled event.received p.memory.ram address fit
+              (subst (λ n. n < 256) (sym (same_there address inside)) small) in
+          grind_qf only (rw inside at is, low))
+        λ outside. absurd (grind_qf only (rw outside at is))
+
+  abbrev pub filled : DarwinProcess
+  filled = record told { memory.ram = filled_with it.filled event.received p.memory.ram }
+
+  pub copied : SharedProcess link
+  copied = written still_busy there its waiting.empty reply within bytes
+
+  pub has_filled : ProcessSteps link.host s [ other_step, other_step, landing id ] copied
+  unfolding copied
+  has_filled =
+      steps_append has_replied (has_written still_busy there its waiting.empty reply within bytes)
+
+  pub is_filled : Amid link left filled copied id
+  unfolding copied
+  is_filled =
+      is_written still_busy there its waiting.empty reply within bytes
+        (λ address.
+          by_test (in_ranges it.filled address) (λ inside. rw inside refl)
+            λ outside.
+              filled_outside it.filled event.received p.memory.ram address fit outside
+              ∙ rw outside refl)
+        (present, present) λ _ _. refl
+
+  pub is_copying : copied.tasks id ≡ replying
+  unfolding copied
+  is_copying = at_own answering.tasks id replying
+
+  pub has_reply : (address : ℕ)
+      → in_ranges it.filled address ≡ true
+      → filled.memory.ram address ≡ wanted address
+  has_reply address inside =
+      filled_alike it.filled event.received p.memory.ram (seen_by s.memory id) address
+        (same_there address inside ∙ rw (tied.agrees.same_buffers id ∙ waiting.empty) refl)
+
+  -- The wrapper of a failed call goes on alone. The shared machine's kernel has written its reply, and
+  -- answers once that wrapper returns.
+  pub fails_too : {after : Registers} {error : ℕ} (junk : ℕ → ℕ)
+      → event.result ≡ negsuc error
+      → trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result event.result
+      → preserves_aapcs64 before after ≡ true
+      → ((address : ℕ) → junk address < 256)
+      → Followed link left s
+          (advancing id)
+          let next = failed link.launch before (suc error) filled in
+            record next {
+              tasks = assigned next.tasks id (ready after);
+              memory.ram = with_bytes (room_below before) junk next.memory.ram;
+            }
+  unfolding copied
+  fails_too {after} {error} junk is_failure same_value preserved low_junk = record {
+    labels = _;
+    now = _;
+    steps = steps_append has_filled (
+        has_spoiled busy now_there has_error.its waiting.empty present waiting.home waiting.asked
+          junk low_junk);
+    still_left = assigned left id went_on.0;
+    related = goes_on (
+        still_fails
+          (is_spoiled busy now_there has_error.its waiting.empty present waiting.home waiting.asked
+            junk low_junk)
+          (reaches now_there (
+            has_spoiled busy now_there has_error.its waiting.empty present waiting.home
+              waiting.asked junk low_junk))
+          (spoils_failed busy now_there has_error junk low_junk) home_after went_on.2);
+    advances = λ other.
+        by_test (eqb other id)
+          (λ same.
+            let same : other ≡ id = grind_qf only same in
+            let less = went_on.1 in
+            inr
+              (rw same (rw (at_own left id went_on.0, waiting.owed) (omega only less, λ _. less))))
+          λ differ. inr (grind_qf only differ, λ its. absurd (grind_qf only (differ, its)));
+    lands = λ _ never. absurd (cc only never);
+  }
+    where
+      with_error : DarwinProcess
+      with_error = failed link.launch before (suc error) filled
+
+      now_there : Reached link copied
+      now_there = reaches reached has_filled
+
+      busy : Amid link left with_error copied id
+      busy = leaves_errno (suc error) is_filled now_there present waiting.home
+
+      valid : is_valid_result row.result (negsuc error) ≡ true
+      valid = rw is_failure at (allows_valid row p.trace event allowed)
+
+      copying_error :
+          copied.tasks id ≡ in_kernel before (transfers it) (copying wanted (negsuc error))
+      copying_error =
+          is_copying
+          ∙ ap (λ result. in_kernel before (transfers it) (copying wanted result)) is_failure
+
+      has_error : Failed link with_error copied id before row it wanted error
+      has_error = record {
+        its = copying_error;
+        present = present;
+        home = waiting.home;
+        asked = waiting.asked;
+        empty = waiting.empty;
+        is_valid = valid;
+        is_filled = λ address inside.
+            let apart =
+              not_errno is_filled now_there is_copying waiting.empty present waiting.home
+                waiting.asked address (grind_qf only inside) in
+            write_le_outside 4 (suc error) (link.launch.errno_of before.tpidrro) address
+              filled.memory.ram (grind_qf only apart)
+            ∙ has_reply address inside;
+        tells =
+            read_write_le_same 4 (suc error) (link.launch.errno_of before.tpidrro) filled.memory.ram
+            ∙ let small = is_small_error row.result error valid in omega only small;
+      }
+
+      keeps : KeepsCaller before after
+      keeps = keeps_caller {before = before} {after = after} preserved
+
+      home_after : IsHome link (area_of link p id) id after
+      home_after = stays_home link waiting.home keeps.same_pointer keeps.words keeps.is_low
+
+      went_on : (left : ℕ) × (left < link.longest) × FailsIn link row before error (suc left) after
+      went_on =
+          link.fails {symbol = waiting.asked.symbol} waiting.asked.has_row waiting.asked.no_exit
+            waiting.asked.from_wrapper (waiting.home.words 30 omega) valid preserved
+            (same_value ∙ ap (result_value row.result) is_failure)
+
+  pub succeeds_too : {value n : ℕ}
+      → event.result ≡ pos n
+      → trunc (returned_bits row.result) value ≡ result_value row.result event.result
+      → Worked link left s id before value filled
+  unfolding copied
+  succeeds_too {value} {n} is_success same_value =
+      let last = in_kernel before (transfers it) (answered event.result) in
+      record {
+        labels = _;
+        now = _;
+        steps = steps_append has_filled (
+            kernel_step alive is_copying (
+              Shared.has_copied λ address inside.
+                rw (is_filled.agrees.same_buffers id ∙ waiting.empty) refl
+                ∙ sym (
+                    is_filled.agrees.same_ram address (
+                      is_known_there still_busy there its waiting.empty address
+                        (grind_qf only inside)))
+                ∙ has_reply address inside));
+        busy =
+            goes_quietly is_filled (reaches reached has_filled) (present, present)
+              (λ other differ. (refl, at_other copied.tasks id other last differ, refl))
+              (λ _. inl refl) is_filled.agrees.same_ram is_filled.agrees.same_buffers
+              (is_filled.agrees.same_trace, is_filled.agrees.same_ledger)
+              is_filled.agrees.is_set_up;
+        service = transfers it;
+        result = event.result;
+        asked = at_own copied.tasks id last;
+        present = present;
+        empty = waiting.empty;
+        home = waiting.home;
+        answers = λ after preserved is.
+            let valid = allows_valid row p.trace event allowed in
+            rw (waiting.asked.found, waiting.asked.has_row, is_success) (rw is_success at valid,
+                preserved,
+                ap (trunc (returned_bits row.result)) is
+                  ∙ same_value
+                  ∙ ap (result_value row.result) is_success);
+      }

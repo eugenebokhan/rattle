@@ -11,23 +11,22 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use each_at
 from RattleArm64.Step use Registers
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDarwinProcess.Dyld use slid_range
-from RattleDarwinProcess.Process use init_process
+from RattleDarwinProcess.Launch use first_ram
 from RattleFunction.Agreement use has_byte
 from RattleFunction.Processor use Cpu
-from RattleFunction.Proofs.Blocks use any_at, any_found, by_equality, by_test
+from RattleFunction.Proofs.Blocks use any_found, by_equality, by_test
 from RattleLanguage.Bytes use Range, end_of, in_range
-from RattleLanguage.Options use any, is_some
+from RattleLanguage.Options use any
 from RattleMemory.Memory use Block, Memory
 from RattleMini.Item use local_item
 from RattleMiniArm64.Directory use Sizes, end_of_image, places, start_of
 from RattleMiniArm64Proof.Entry use Settled, image_in_program, image_in_segments, program_stays
-from RattleMiniArm64Proof.Footprint use
-    image_start, is_loaded, is_loaded_writable, loaded_in_user_space, loaded_may_be_written
-from RattleMiniArm64Proof.InitialMemory use Blocks, Resident, encode, launched
+from RattleMiniArm64Proof.Footprint use image_start, loaded_in_user_space, loaded_may_be_written
+from RattleMiniArm64Proof.InitialMemory use Blocks, Resident, encode, launched, off_stack, static_at
 from RattleMiniArm64Proof.InputLoop use outside_bounds
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, checked, core, cpu, data_table_byte, data_table_byte_none, file, offered,
-    static_before_tables, zero_byte
+    Loaded, base, checked, core, cpu, data_table_byte, data_table_byte_none, file, may_load,
+    may_store, offered, static_before_tables, zero_byte
 from RattleMiniArm64Proof.MainThread use main_build, main_region
 from RattleMiniArm64Proof.Relocations use at_main, initialized, input_address, unchanged
 from RattleMiniArm64Proof.Services use whole_stack
@@ -38,7 +37,7 @@ from RattleThreads.Loaded use IsLaidOut, IsLoaded, local_place
 from RattleThreads.Proofs.Solo.Systems use by_option
 from native.List use get_elem?
 from native.Nat use dvd_of_mod-eq-zero, dvd_trans, mod-eq-zero_of_dvd
-from std.Bool use false, true, ◌&&◌, ◌||◌
+from std.Bool use false, true, ◌||◌
 from std.List use ◌++◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some, some-injective
@@ -66,9 +65,9 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
   abbrev pages : Range
   pages = whole_stack link
 
-  -- The part of the data segment that has the tables and the thread locals.
+  -- The part of the data segment that has the slots and the thread locals, after a new thread's id.
   abbrev Late : (address : ℕ) → Type 0
-  Late address = tables_at ≤ address × address < image_end
+  Late address = tables_at + 8 ≤ address × address < image_end
 
   image_is_low : (4096 ≤ base link) × (image_end + 4096 < 2 ^ 47) × (base link % 16384 ≡ 0)
   image_is_low =
@@ -90,14 +89,11 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
   image_is_apart = grind_qf only link.valid
 
   -- Its segments leave no gaps.
-  all_is_loaded : (address : ℕ)
-      → base link ≤ address
-      → address < image_end
-      → is_loaded (file link) link.launch address ≡ true
+  all_is_loaded :
+      (address : ℕ) → base link ≤ address → address < tables_at → may_load link address ≡ true
   all_is_loaded address low high = grind_qf only (low, high)
 
-  late_is_data :
-      (address : ℕ) → Late address → is_loaded_writable (file link) link.launch address ≡ true
+  late_is_data : (address : ℕ) → Late address → may_store link address ≡ true
   late_is_data address late = grind_qf only late
 
   late_not_image : (address : ℕ) → Late address → build.host.image.bytes address ≡ none
@@ -123,7 +119,7 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
       outside_bounds link.launch (input_address link) (initialized link) address
         (inr (omega only (late, (core link).input_slot)))
       ∙ unchanged link address (inr (omega only late))
-      ∙ subst (λ a. (init_process (file link) link.launch).mem.ram a ≡ 0) is_there zero
+      ∙ subst (λ a. (first_ram (file link) link.launch) a ≡ 0) is_there zero
 
   stack_not_image : (address : ℕ)
       → pages.start ≤ address
@@ -188,10 +184,10 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
                 let apart = rw (one.has_size, two.has_size) at apart in
                 grind_qf only (differ, apart, one.is_inside, two.is_inside));
     is_in_user_space = λ address present.
-        by_test (is_loaded (file link) link.launch address)
-          (λ inside.
-            omega only
-              (loaded_in_user_space (file link) link.launch link.dest link.valid address inside))
+        by_test (may_load link address)
+          (λ inside. omega only (
+            loaded_in_user_space (file link) link.launch link.dest link.valid address
+              (grind_qf only inside)))
           λ outside. grind_qf only (outside, present, stack_is_low);
     writable_is_loaded = λ address may. grind_qf only may;
     image_is_loaded = λ address present.
@@ -229,15 +225,14 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
     lies_loaded : (index : ℕ) (block : Block) (address : ℕ)
         → get_elem? statics index ≡ some block
         → has_byte address block ≡ true
-        → is_loaded (file link) link.launch address ≡ true
+        → may_load link address ≡ true
     lies_loaded index block address found has = elim (lies index block address found has) [
       | inl in_image ↦ all_is_loaded address in_image.0 (omega only in_image.1)
-      | inr on_stack ↦ grind_qf only on_stack
+      | inr on_stack ↦ grind_qf only (on_stack, image_is_apart, stack_is_low)
     ]
 
     holds_none : (address : ℕ)
-        → (tables_at ≤ address × address < image_end)
-          ⊎ (pages.start ≤ address × address ≤ link.launch.sp_init)
+        → Late address ⊎ (pages.start ≤ address × address ≤ link.launch.sp_init)
         → any (has_byte address) statics ≡ false
     holds_none address elsewhere =
         by_test (any (has_byte address) statics)
@@ -264,12 +259,14 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
       pub is_loaded_now : IsLoaded build region statics tt now.bytes
       is_loaded_now = record {
         has_bytes = settled.are_bytes;
-        has_image =
-            program_stays link (launched link config) agreement.well_formed.has_image settled;
+        has_image = program_stays link (launched link config) agreement.has_image settled;
         has_cache = λ _ never. absurd (grind_qf only never);
-        has_statics = agreement.well_formed.has_statics;
+        has_statics = λ id block item found.
+            static_at link block (each_at (Resident link) statics blocks.locations id block found)
+              item;
         statics_agree = λ id block address found has.
-            let away = agreement.stack id block address found (grind_qf only has) in
+            let located = each_at (Resident link) statics blocks.locations id block found in
+            let away = off_stack link block located address (grind_qf only has) in
             let kept = settled.kept address (grind_qf only away) in
             rw kept (agreement.bytes id block address found has);
         statics_are_loaded = λ id block address found has.
@@ -277,27 +274,17 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
             (grind_qf only tt,
               by_test block.writable
                 (λ is.
-                  let may =
-                    (agreement.permissions id block address found (grind_qf only has)).1 is in
-                  let writable =
+                  let (not_image, may) = agreement.if_writable id block address found has is in
+                  let writable : may_store link address ≡ true = grind_qf only (loaded,
                     loaded_may_be_written (file link) link.launch link.dest link.valid address
-                      loaded may in
-                  let held : any (λ (it : Block). has_byte address it && it.writable) statics
-                      ≡ true =
-                    any_at (λ (it : Block). has_byte address it && it.writable) statics id block
-                      found (rw (has, is) refl) in
-                  let apart = agreement.well_formed.image_is_apart address in
-                  let no_image : is_some (build.host.image.bytes address) ≡ false =
-                    by_test (is_some (build.host.image.bytes address))
-                      (λ there. absurd (grind_qf only (held, apart (rw there refl))))
-                      λ none_there. none_there in
-                  rw (is, writable, no_image) refl)
+                      (grind_qf only loaded) may) in
+                  rw (is, writable) (grind_qf only not_image))
                 λ is_not. rw (is_not, loaded) refl);
         is_region = is_region;
         main_has_region = λ address inside. elim (in_region_cases address inside) [
           | inl late ↦ (rw (late_is_data address late) refl,
               rw (late_not_image address late, holds_none address (inl late)) (grind_qf only tt))
-          | inr on_stack ↦ (grind_qf only (on_stack, stack_is_low),
+          | inr on_stack ↦ (grind_qf only (on_stack, stack_is_low, image_is_apart),
               rw (stack_not_image address on_stack.0 on_stack.1, holds_none address (inr on_stack))
                 (grind_qf only tt))
         ];

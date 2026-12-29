@@ -138,9 +138,6 @@ size_of_skip_equal_words_at placed =
       size_of_join_mod4 _ _ (omega only sz_cc) (size_of_join_mod4 _ _ body_mod4 (omega only sz_jb)))
 
 mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} where
-  abbrev skip_end : ℕ → ℕ
-  skip_end from = past skip_equal_words from
-
   -- Execute `step` updates `x4 += step, x3 += step, x1 -= step` preserving `x0`, bytes, and spares.
   step_ptrs_runs : (step_n from : ℕ) (now : State (arm64 abi))
       → now.cpu.registers.x 4 + step_n < 2 ^ 64
@@ -185,7 +182,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0, lf, sn_lt) in
-      emit_runs i0 from now c0 p0 (rt_add_sub_imm 1 0 0 0 step_n 4 4) (λ _ x. x) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_add_sub_imm 1 0 0 0 step_n 4 4) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let c1 : Cpu Registers = record c0 {
             registers = record c0.registers {
@@ -195,7 +192,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
             grind_qf only (eq1, pc1, ends_low_arm64 p1, sz0, rf, sn_lt) in
-          emit_runs i1 _ st1 c1 p1 (rt_add_sub_imm 1 0 0 0 step_n 3 3) (λ _ x. x) ok1 refl pc1
+          emit_runs i1 _ st1 c1 p1 (rt_add_sub_imm 1 0 0 0 step_n 3 3) ok1 refl pc1
             λ st2 m2 pc2 eq2.
               let c2 : Cpu Registers = record c1 {
                 registers = record c1.registers {
@@ -205,7 +202,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               } in
               let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
                 grind_qf only (eq2, pc2, ends_low_arm64 p2, sz0, sz1, ge, cf, sn_lt) in
-              emit_runs i2 _ st2 c2 p2 (rt_add_sub_imm 1 1 0 0 step_n 1 1) (λ _ x. x) ok2 refl pc2
+              emit_runs i2 _ st2 c2 p2 (rt_add_sub_imm 1 1 0 0 step_n 1 1) ok2 refl pc2
                 λ st3 m3 pc3 eq3.
                   let end_eq : past (emit i0 ++ emit i1 ++ emit i2 ++ nothing) from
                       ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
@@ -343,8 +340,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
                 grind_qf only (pc2', ends_low_arm64 p2, sz0, sz1, b1, x2_1, xo1 3 omega omega, x5_2,
                   xo2 2 omega omega) in
-              emit_runs i2 _ st2 c2 p2 (rt_add_sub_shift64 true true 5 2 31) (λ _ x. x) ok2 refl
-                pc2'
+              emit_runs i2 _ st2 c2 p2 (rt_add_sub_shift64 true true 5 2 31) ok2 refl pc2'
                 λ st3 m3 pc3 eq3.
                   let end_eq : past (emit i0 ++ emit i1 ++ emit i2 ++ nothing) from
                       ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
@@ -573,8 +569,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok_t : exec_instr (plain_rights (arm64 abi) setting st) test_i st.cpu ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_test) in
-          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 8 1 31) (λ _ x. x) ok_t refl
-            pc_st
+          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 8 1 31) ok_t refl pc_st
             λ st1 m1 pc1 eq1.
               let cc_eq : cond_holds Condition.cc st1.cpu.registers.nzcv ≡ ltb c 8 =
                 grind_qf only (eq1, q1, cf) in
@@ -932,8 +927,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok_t : exec_instr (plain_rights (arm64 abi) setting st) test_i st.cpu ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_test) in
-          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 1 31) (λ _ x. x) ok_t refl
-            pc_st
+          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 1 31) ok_t refl pc_st
             λ st1 m1 pc1 eq1.
               let eq_true : cond_holds Condition.eq st1.cpu.registers.nzcv ≡ true =
                 grind_qf only (eq1, q1) in
@@ -970,8 +964,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok_t : exec_instr (plain_rights (arm64 abi) setting st) test_i st.cpu ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_test) in
-          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 1 31) (λ _ x. x) ok_t refl
-            pc_st
+          emit_runs test_i from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 1 31) ok_t refl pc_st
             λ st1 m1 pc1 eq1.
               let eq_false : cond_holds Condition.eq st1.cpu.registers.nzcv ≡ false =
                 grind_qf only (eq1, q1, cf) in
@@ -1073,7 +1066,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                                 ≡ some c_one' =
                               grind_qf only (ends_low_arm64 p_mone, pc5) in
                             emit_runs (mov_wide true movz 0 1 0) _ st5 c_one' p_mone (rt_movz 0 1 0)
-                              (λ _ x. x) ok_one (ap (◌+ 4) pc5) pc5
+                              ok_one (ap (◌+ 4) pc5) pc5
                               λ st6 m6 pc6 eq6.
                                 let hi_eq6 : cond_holds Condition.hi st6.cpu.registers.nzcv
                                     ≡ ltb vb va =
@@ -1128,7 +1121,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                                         ≡ some c_z =
                                       grind_qf only (ends_low_arm64 p_m0, pc7) in
                                     emit_runs (mov_wide true movz 0 0 0) _ st7 c_z p_m0
-                                      (rt_movz 0 0 0) (λ _ x. x) ok_z (ap (◌+ 4) pc7) pc7
+                                      (rt_movz 0 0 0) ok_z (ap (◌+ 4) pc7) pc7
                                       λ st8 m8 pc8 eq8.
                                         step_ptrs_runs 1 _ st8
                                           (grind_qf only
@@ -1259,7 +1252,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               st1.cpu
             ≡ some c_z =
           grind_qf only (pc1, ends_low_arm64 p_z) in
-        emit_runs (mov_wide true movz 0 0 0) _ st1 c_z p_z (rt_movz 0 0 0) (λ _ x. x) ok_z refl pc1
+        emit_runs (mov_wide true movz 0 0 0) _ st1 c_z p_z (rt_movz 0 0 0) ok_z refl pc1
           λ st2 m2 pc2 eq2.
             let m_now2 = same_meta_trans m1 m2 in
             let b_st2 : st2.cpu.bytes ≡ now.cpu.bytes =

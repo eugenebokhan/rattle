@@ -19,13 +19,14 @@ from RattleThreads.Kernel use
     in_lent, in_ranges, kernel_reads, kernel_writes, remaps, sent_from, transfers, unmaps, waits,
     whole_pages
 from RattleThreads.Machine use
-    HasReturn, Host, Label, MayBeAlone, MayRetire, Process, ProcessStep, Task, absent, advancing,
-    answered, asking, asleep, entered, executing, holding, in_kernel, is_new, landing, working
+    HasReturn, Host, KernelStep, Label, MayBeAlone, MayRetire, Phase, Process, ProcessStep, Task,
+    absent, advancing, answered, asking, asleep, by_kernel, entered, executing, holding, in_kernel,
+    is_new, landing, other_step, with_task, working
 from RattleThreads.Needs use IsNeeded
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -253,3 +254,30 @@ mod _ {processor : Processor} (host : Host processor) where
         → run.state 0 ≡ first
         → ((time : ℕ) → LooksLike (run.state time) (behavior time))
         → Allows source may_hang behavior
+
+pub steps_append :
+    {processor : Processor} {host : Host processor} {a b c : Process processor}
+    {first second : List Label}
+    → ProcessSteps host a first b
+    → ProcessSteps host b second c
+    → ProcessSteps host a (first ++ second) c
+steps_append stays rest = rest
+steps_append (then_steps id alive one more) rest = then_steps id alive one (steps_append more rest)
+
+pub one_more :
+    {processor : Processor} {host : Host processor} {first now next : Process processor}
+    {labels : List Label} {label : Label} (id : ThreadId)
+    → now.ended ≡ none
+    → ProcessSteps host first labels now
+    → ProcessStep host now id label next
+    → ProcessSteps host first (labels ++ [ label ]) next
+one_more id alive steps step = steps_append steps (then_steps id alive step stays)
+
+pub kernel_step :
+    {processor : Processor} {host : Host processor} {now next : Process processor} {id : ThreadId}
+    {registers : processor.Registers} {service : Service} {phase after : Phase}
+    → now.ended ≡ none
+    → now.tasks id ≡ in_kernel registers service phase
+    → KernelStep host now id registers service phase after next
+    → ProcessSteps host now [ other_step ] (with_task next id (in_kernel registers service after))
+kernel_step {id} alive asked step = then_steps id alive (by_kernel asked step) stays

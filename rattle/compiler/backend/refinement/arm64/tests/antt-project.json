@@ -11,6 +11,7 @@
     "RattleLanguage": "../../../../../logic/semantics/language",
     "RattleMachine": "../../../../../logic/semantics/machine",
     "RattleMemory": "../../../../../logic/semantics/memory",
+    "RattleThreads": "../../threads",
     "RattleTrees": "../../../../../logic/semantics/trees",
     "native": "../../../../../antt/lib/native",
     "std": "../../../../../antt/lib"

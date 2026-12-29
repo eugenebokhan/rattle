@@ -481,7 +481,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (context : UserRegs) (resumes
               next bytes (
                 has_last_word memory _ bytes room same
                 ∙ ap (long_at memory) (omega only (bottom_of room fits, may.has_stack))
-                ∙ ((still.sound id).lends registers wanted (own_task still refl)).0.1)))
+                ∙ (((still.sound id).lends registers wanted (own_task still refl)).0 _ refl).1)))
 
       pins_time : {Returns : Unit {0} → Stay setup → Type 0}
           → Returns tt (unwritten [ time, stack ])

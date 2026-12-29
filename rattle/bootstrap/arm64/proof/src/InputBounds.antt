@@ -5,9 +5,9 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Words use read_le
+from RattleDarwinProcess.Launch use
+    DarwinLaunch, argv_word, envp_word, first_ram, inputs_of_launch, is_valid_launch, string_byte
 from RattleDarwinProcess.MachO use Destination, MachOFile
-from RattleDarwinProcess.Process use
-    DarwinLaunch, argv_word, envp_word, init_process, inputs_of_launch, is_valid_launch, string_byte
 from RattleLemmas.Proofs.Quantifiers use All-tail, All_of_all, All_split
 from RattleLemmas.Quantifiers use All
 from RattleLinuxInputs.Inputs use input_bytes, is_string, pointer_vector, terminated
@@ -216,18 +216,11 @@ mod _ (l : DarwinLaunch) (ram : ℕ → ℕ) where
       choice [] empty ptr = inl (ptr, rw empty (omega only))
       choice (_ ∷ _) _ ptr = inr (pos, ptr.0)
 
-pub may_read_inputs : (dest : Destination) (file : MachOFile) (l : DarwinLaunch)
-    → is_valid_launch dest file l ≡ true
-    → (a : ℕ) → l.sp_init ≤ a
-    → a < l.stack_top
-    → ((init_process file l).perms a).readable ≡ true
-may_read_inputs _ _ _ valid _ lo hi = grind_qf only (valid, lo, hi)
-
 pub loaded_inputs : (dest : Destination) (file : MachOFile) (l : DarwinLaunch)
     → is_valid_launch dest file l ≡ true
-    → Inputs l (init_process file l).mem.ram
+    → Inputs l (first_ram file l)
 loaded_inputs dest file l valid =
-    let ram = (init_process file l).mem.ram in
+    let ram = first_ram file l in
     let size = length-append (terminated l.args) (terminated l.env) in
     let pos : 0 < l.strings_addr = grind_qf only valid in
     let args =

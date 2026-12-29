@@ -219,13 +219,13 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           let ok4 : exec_instr (plain_rights processor this.host.setting st3) i4 c3 ≡ some c4 =
             grind_qf only (passed.words.0 r_lr omega) in
           step_det {Holds = Reaches _ _ _} i1 i1 pc cur c1 p1 (rt_add_sub_imm 1 0 0 0 0 r_fp r_sp)
-            (λ _ f. f) ok1 (rw current at_pc)
+            ok1 (rw current at_pc)
             (step_det {Holds = Reaches _ _ _} i2 i2 a1 st1 c2 p2
-              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok2 refl
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl)) ok2 refl
               (step_det {Holds = Reaches _ _ _} i3 i3 a2 st2 c3 p3
-                (rt_add_sub_imm 1 0 0 0 16 r_sp r_sp) (λ _ f. f) ok3 refl
+                (rt_add_sub_imm 1 0 0 0 16 r_sp r_sp) ok3 refl
                 (step_det {Holds = Reaches _ _ _} i4 i4 a3 st3 c4 p4
-                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok4 refl
+                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) ok4 refl
                   (is_out st4 thread memory frames frame (record {
                     words = (λ i lt. grind_qf only (regs.words.0 i lt), passed.words.1);
                     has_result = has_result c4 refl refl;

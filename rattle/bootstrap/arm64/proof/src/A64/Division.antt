@@ -342,7 +342,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
         } in
         let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 s0 ≡ some c0 =
           grind_qf only (at_pc, ends_low_arm64 p0) in
-        emit_runs i0 from now c0 p0 (rt_add_sub_shift64 false true 0 0 0) (λ _ f. f) ok0 refl at_pc
+        emit_runs i0 from now c0 p0 (rt_add_sub_shift64 false true 0 0 0) ok0 refl at_pc
           λ st1 m1 pc1 eq1.
             let pc1' : st1.cpu.registers.pc ≡ past (emit i0) from = pc1 in
             let sz0 : size_of (emit i0) ≡ 4 = size_of_emit_valid i0 p0.placed.is_valid in
@@ -355,8 +355,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
             } in
             let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
               grind_qf only (eq1, pc1', sz0, ends_low_arm64 p1) in
-            emit_runs i1 (past (emit i0) from) st1 c1 p1 (rt_add_sub_carry64 false true 2 2 2)
-              (λ _ f. f) ok1 refl pc1'
+            emit_runs i1 (past (emit i0) from) st1 c1 p1 (rt_add_sub_carry64 false true 2 2 2) ok1
+              refl pc1'
               λ st2 m2 pc2 eq2.
                 let sz1 : size_of (emit i1) ≡ 4 = size_of_emit_valid i1 p1.placed.is_valid in
                 let c2 : Cpu Registers = record c1 {
@@ -368,8 +368,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                 } in
                 let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
                   grind_qf only (eq2, pc2, sz1, ends_low_arm64 p2) in
-                emit_runs i2 _ st2 c2 p2 (rt_add_sub_carry64 false true 3 3 3) (λ _ f. f) ok2 refl
-                  pc2
+                emit_runs i2 _ st2 c2 p2 (rt_add_sub_carry64 false true 3 3 3) ok2 refl pc2
                   λ st3 m3 pc3 eq3.
                     let sz2 : size_of (emit i2) ≡ 4 = size_of_emit_valid i2 p2.placed.is_valid in
                     let c3 : Cpu Registers = record c2 {
@@ -381,8 +380,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                     let ok3 : exec_instr (plain_rights (arm64 abi) setting st3) i3 st3.cpu
                         ≡ some c3 =
                       grind_qf only (eq3, pc3, sz2, ends_low_arm64 p3) in
-                    emit_runs i3 _ st3 c3 p3 (rt_add_sub_carry64 false false 5 5 5) (λ _ f. f) ok3
-                      refl pc3
+                    emit_runs i3 _ st3 c3 p3 (rt_add_sub_carry64 false false 5 5 5) ok3 refl pc3
                       λ st4 m4 pc4 eq4.
                         let end_eq : past double_128 from
                             ≡ past nothing (
@@ -440,7 +438,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true 1 3 7) (λ _ f. f) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true 1 3 7) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let sz0 : size_of (emit i0) ≡ 4 = size_of_emit_valid i0 p0.placed.is_valid in
           let c1 : Cpu Registers = record c0 {
@@ -452,7 +450,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
             grind_qf only (eq1, pc1, sz0, ends_low_arm64 p1) in
-          emit_runs i1 _ st1 c1 p1 (rt_add_sub_carry64 true true 4 5 7) (λ _ f. f) ok1 refl pc1
+          emit_runs i1 _ st1 c1 p1 (rt_add_sub_carry64 true true 4 5 7) ok1 refl pc1
             λ st2 m2 pc2 eq2.
               let end_eq : past compare_128 from ≡ past (emit i1) (past (emit i0) from) =
                 past-join (emit i0) _ from
@@ -501,7 +499,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true 1 3 3) (λ _ f. f) ok0 refl at_pc
+      emit_runs i0 from now c0 p0 (rt_add_sub_shift64 true true 1 3 3) ok0 refl at_pc
         λ st1 m1 pc1 eq1.
           let sz0 : size_of (emit i0) ≡ 4 = size_of_emit_valid i0 p0.placed.is_valid in
           let c1 : Cpu Registers = record c0 {
@@ -512,7 +510,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
             grind_qf only (eq1, pc1, sz0, ends_low_arm64 p1) in
-          emit_runs i1 _ st1 c1 p1 (rt_add_sub_carry64 true false 4 5 5) (λ _ f. f) ok1 refl pc1
+          emit_runs i1 _ st1 c1 p1 (rt_add_sub_carry64 true false 4 5 5) ok1 refl pc1
             λ st2 m2 pc2 eq2.
               let sz1 : size_of (emit i1) ≡ 4 = size_of_emit_valid i1 p1.placed.is_valid in
               let c2 : Cpu Registers = record c1 {
@@ -523,29 +521,27 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               } in
               let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
                 grind_qf only (eq2, pc2, sz1, room, ends_low_arm64 p2) in
-              emit_runs i2 _ st2 c2 p2 (rt_add_sub_imm 1 0 0 0 1 0 0) (λ _ f. f) ok2 refl pc2
-                λ st3 m3 pc3 eq3.
-                  let end_eq : past take_divisor_128 from
-                      ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
-                    past-join (emit i0) _ from
-                    ∙ past-join (emit i1) _ _
-                    ∙ past-join (emit i2) nothing _
-                    ∙ omega only size_of-nothing in
-                  let pc3' : st3.cpu.registers.pc ≡ past take_divisor_128 from =
-                    subst (λ x. st3.cpu.registers.pc ≡ x) (sym end_eq) pc3 in
-                  let x0_eq : st3.cpu.registers.x 0 ≡ now.cpu.registers.x 0 + 1 =
-                    grind_qf only eq3 in
-                  let both_eq : both_in st3.cpu.registers ≡ both_in now.cpu.registers + 1 =
-                    grind_qf only (eq3, x0_eq) in
-                  next st3 (same_meta_trans m1 (same_meta_trans m2 m3)) pc3'
-                    (ap (λ (c : Cpu Registers). c.bytes) eq3, both_eq,
-                      rw (ap (λ (c : Cpu Registers). c.registers) eq3)
-                        (subtracts_128 _ _ _ _ (fits.3, fits.5, fits.1, fits.4) order),
-                      grind_qf only eq3, grind_qf only eq3, grind_qf only eq3,
-                      grind_qf only (eq3, fits, room),
-                      mk_spares (λ i h _ _. grind_qf only (eq3, h)) (grind_qf only eq3)
-                        (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3)
-                        (grind_qf only eq3) λ i _ hi. grind_qf only (eq3, hi, fits, room))
+              emit_runs i2 _ st2 c2 p2 (rt_add_sub_imm 1 0 0 0 1 0 0) ok2 refl pc2 λ st3 m3 pc3 eq3.
+                let end_eq : past take_divisor_128 from
+                    ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
+                  past-join (emit i0) _ from
+                  ∙ past-join (emit i1) _ _
+                  ∙ past-join (emit i2) nothing _
+                  ∙ omega only size_of-nothing in
+                let pc3' : st3.cpu.registers.pc ≡ past take_divisor_128 from =
+                  subst (λ x. st3.cpu.registers.pc ≡ x) (sym end_eq) pc3 in
+                let x0_eq : st3.cpu.registers.x 0 ≡ now.cpu.registers.x 0 + 1 = grind_qf only eq3 in
+                let both_eq : both_in st3.cpu.registers ≡ both_in now.cpu.registers + 1 =
+                  grind_qf only (eq3, x0_eq) in
+                next st3 (same_meta_trans m1 (same_meta_trans m2 m3)) pc3'
+                  (ap (λ (c : Cpu Registers). c.bytes) eq3, both_eq,
+                    rw (ap (λ (c : Cpu Registers). c.registers) eq3)
+                      (subtracts_128 _ _ _ _ (fits.3, fits.5, fits.1, fits.4) order),
+                    grind_qf only eq3, grind_qf only eq3, grind_qf only eq3,
+                    grind_qf only (eq3, fits, room),
+                    mk_spares (λ i h _ _. grind_qf only (eq3, h)) (grind_qf only eq3)
+                      (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3)
+                      (grind_qf only eq3) λ i _ hi. grind_qf only (eq3, hi, fits, room))
 
   abbrev IsDivided : (left a : ℕ) → Registers → Type 0
   IsDivided left a r =
@@ -604,8 +600,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
           } in
           let ok_dec : exec_instr (plain_rights (arm64 abi) setting st) dec_i st.cpu ≡ some c_dec =
             grind_qf only (pc_st, cnt_st, fit_st, ends_low_arm64 p_dec) in
-          emit_runs dec_i at_dec st c_dec p_dec (rt_add_sub_imm 1 1 0 0 1 6 6) (λ _ f. f) ok_dec
-            refl pc_st
+          emit_runs dec_i at_dec st c_dec p_dec (rt_add_sub_imm 1 1 0 0 1 6 6) ok_dec refl pc_st
             λ last m_last pc_last eq_last.
               let pc_end : last.cpu.registers.pc ≡ past division_step from =
                 subst (λ x. last.cpu.registers.pc ≡ x) (sym end_eq) pc_last in
@@ -769,7 +764,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_test) in
           emit_runs (add_sub_imm 1 1 1 0 0 6 31) from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 6 31)
-            (λ _ f. f) ok_t refl pc_st
+            ok_t refl pc_st
             λ st1 m1 pc1 eq1.
               let eq_true : cond_holds Condition.eq st1.cpu.registers.nzcv ≡ true =
                 grind_qf only (eq1, cnt_st) in
@@ -801,7 +796,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
               ≡ some c_t =
             grind_qf only (pc_st, ends_low_arm64 p_test) in
           emit_runs (add_sub_imm 1 1 1 0 0 6 31) from st c_t p_test (rt_add_sub_imm 1 1 1 0 0 6 31)
-            (λ _ f. f) ok_t refl pc_st
+            ok_t refl pc_st
             λ st1 m1 pc1 eq1.
               let eq_false : cond_holds Condition.eq st1.cpu.registers.nzcv ≡ false =
                 grind_qf only (eq1, cnt_st, fit_st) in
@@ -876,58 +871,53 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok0 : exec_instr (plain_rights (arm64 abi) setting now) i0 now.cpu ≡ some c0 =
         grind_qf only (at_pc, ends_low_arm64 p0) in
-      emit_runs i0 from now c0 p0 (rt_movz 0 0 3) (λ _ f. f) ok0 refl at_pc
-        λ st1 m1 pc1 eq1.
-          let sz0 : size_of (emit i0) ≡ 4 = size_of_emit_valid i0 p0.placed.is_valid in
-          let c1 : Cpu Registers = record c0 {
-            registers = record c0.registers {
-              pc = past (emit i0) from + 4;
-              x = λ i. cond (eqb i 5) 0 (c0.registers.x i);
+      emit_runs i0 from now c0 p0 (rt_movz 0 0 3) ok0 refl at_pc λ st1 m1 pc1 eq1.
+        let sz0 : size_of (emit i0) ≡ 4 = size_of_emit_valid i0 p0.placed.is_valid in
+        let c1 : Cpu Registers = record c0 {
+          registers = record c0.registers {
+            pc = past (emit i0) from + 4;
+            x = λ i. cond (eqb i 5) 0 (c0.registers.x i);
+          };
+        } in
+        let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
+          grind_qf only (eq1, pc1, sz0, ends_low_arm64 p1) in
+        emit_runs i1 _ st1 c1 p1 (rt_movz 0 0 5) ok1 refl pc1 λ st2 m2 pc2 eq2.
+          let sz1 : size_of (emit i1) ≡ 4 = size_of_emit_valid i1 p1.placed.is_valid in
+          let c2 : Cpu Registers = record c1 {
+            registers = record c1.registers {
+              pc = past (emit i1) (past (emit i0) from) + 4;
+              x = λ i. cond (eqb i 6) 128 (c1.registers.x i);
             };
           } in
-          let ok1 : exec_instr (plain_rights (arm64 abi) setting st1) i1 st1.cpu ≡ some c1 =
-            grind_qf only (eq1, pc1, sz0, ends_low_arm64 p1) in
-          emit_runs i1 _ st1 c1 p1 (rt_movz 0 0 5) (λ _ f. f) ok1 refl pc1
-            λ st2 m2 pc2 eq2.
-              let sz1 : size_of (emit i1) ≡ 4 = size_of_emit_valid i1 p1.placed.is_valid in
-              let c2 : Cpu Registers = record c1 {
-                registers = record c1.registers {
-                  pc = past (emit i1) (past (emit i0) from) + 4;
-                  x = λ i. cond (eqb i 6) 128 (c1.registers.x i);
-                };
-              } in
-              let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
-                grind_qf only (eq2, pc2, sz1, ends_low_arm64 p2) in
-              emit_runs i2 _ st2 c2 p2 (rt_movz 0 128 6) (λ _ f. f) ok2 refl pc2
-                λ st3 m3 pc3 eq3.
-                  let init : IsDivided 128 a st3.cpu.registers =
-                    (moved_div (at_first a b (omega only (fits.0, fits.2)) positive)
-                        (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3)
-                        (grind_qf only eq3),
-                      grind_qf only eq3, grind_qf only (eq3, fits)) in
-                  let pre_end : past pre from
-                      ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
-                    past-join (emit i0) _ from
-                    ∙ past-join (emit i1) _ _
-                    ∙ past-join (emit i2) nothing _
-                    ∙ omega only size_of-nothing in
-                  let pc3' : st3.cpu.registers.pc ≡ past pre from =
-                    subst (λ x. st3.cpu.registers.pc ≡ x) (sym pre_end) pc3 in
-                  runs_div_loop _ a 128 st3 init p_loop pc3'
-                    λ last m4 pc4 (b4, (div_end, _, fits_end), d_end, sp4).
-                      let (q_eq, r_eq) = at_last div_end in
-                      let d_eq : div_in last.cpu.registers ≡ b = d_end ∙ grind_qf only eq3 in
-                      let q_eq' = q_eq ∙ ap (a /◌) d_eq in
-                      let r_eq' = r_eq ∙ ap (a %◌) d_eq in
-                      let end_eq : past long_division from
-                          ≡ past (until_zero 6 division_step) (past pre from) =
-                        past-join pre (until_zero 6 division_step) from in
-                      let sp_pre : Spares now.cpu.registers st3.cpu.registers =
-                        mk_spares (λ i h _ _. grind_qf only (eq3, h)) (grind_qf only eq3)
-                          (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3)
-                          (grind_qf only eq3) λ i _ hi. grind_qf only (eq3, hi) in
-                      next last (same_meta_trans m1 (same_meta_trans m2 (same_meta_trans m3 m4)))
-                        (subst (λ x. last.cpu.registers.pc ≡ x) (sym end_eq) pc4)
-                        (omega only (q_eq', fits_end.0), omega only (q_eq', fits_end.0),
-                          omega only (r_eq', fits_end.3), omega only (r_eq', fits_end.3),
-                          spares_trans sp_pre sp4, b4 ∙ ap (λ (c : Cpu Registers). c.bytes) eq3)
+          let ok2 : exec_instr (plain_rights (arm64 abi) setting st2) i2 st2.cpu ≡ some c2 =
+            grind_qf only (eq2, pc2, sz1, ends_low_arm64 p2) in
+          emit_runs i2 _ st2 c2 p2 (rt_movz 0 128 6) ok2 refl pc2 λ st3 m3 pc3 eq3.
+            let init : IsDivided 128 a st3.cpu.registers =
+              (moved_div (at_first a b (omega only (fits.0, fits.2)) positive) (grind_qf only eq3)
+                  (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3),
+                grind_qf only eq3, grind_qf only (eq3, fits)) in
+            let pre_end : past pre from ≡ past (emit i2) (past (emit i1) (past (emit i0) from)) =
+              past-join (emit i0) _ from
+              ∙ past-join (emit i1) _ _
+              ∙ past-join (emit i2) nothing _
+              ∙ omega only size_of-nothing in
+            let pc3' : st3.cpu.registers.pc ≡ past pre from =
+              subst (λ x. st3.cpu.registers.pc ≡ x) (sym pre_end) pc3 in
+            runs_div_loop _ a 128 st3 init p_loop pc3'
+              λ last m4 pc4 (b4, (div_end, _, fits_end), d_end, sp4).
+                let (q_eq, r_eq) = at_last div_end in
+                let d_eq : div_in last.cpu.registers ≡ b = d_end ∙ grind_qf only eq3 in
+                let q_eq' = q_eq ∙ ap (a /◌) d_eq in
+                let r_eq' = r_eq ∙ ap (a %◌) d_eq in
+                let end_eq : past long_division from
+                    ≡ past (until_zero 6 division_step) (past pre from) =
+                  past-join pre (until_zero 6 division_step) from in
+                let sp_pre : Spares now.cpu.registers st3.cpu.registers =
+                  mk_spares (λ i h _ _. grind_qf only (eq3, h)) (grind_qf only eq3)
+                    (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3) (grind_qf only eq3)
+                    λ i _ hi. grind_qf only (eq3, hi) in
+                next last (same_meta_trans m1 (same_meta_trans m2 (same_meta_trans m3 m4)))
+                  (subst (λ x. last.cpu.registers.pc ≡ x) (sym end_eq) pc4)
+                  (omega only (q_eq', fits_end.0), omega only (q_eq', fits_end.0),
+                    omega only (r_eq', fits_end.3), omega only (r_eq', fits_end.3),
+                    spares_trans sp_pre sp4, b4 ∙ ap (λ (c : Cpu Registers). c.bytes) eq3)

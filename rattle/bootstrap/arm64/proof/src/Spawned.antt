@@ -60,10 +60,13 @@ from std.Logic use inl, inr
 from std.Option use none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
+-- A thread on libpthread's stack for it, aligned as Apple's libraries need it.
+abbrev pub OnOwn : Loaded → Registers → Type 0
+OnOwn link r = (r.sp % 16 ≡ 0) × (is_on_own_stack link.launch.thread_pointer r ≡ true)
+
 mod _ (link : Loaded) (others : Others) (address size : ℕ)
     (pages : ArePages (linked_build link others) (range address size))
-    (arm : others.source.program.declarations.target ≡ apple_arm64)
-    (sees : link.sees_returns ≡ true) where
+    (arm : others.source.program.declarations.target ≡ apple_arm64) where
   abbrev build : Build (cpu link)
   build = linked_build link others
 
@@ -120,9 +123,9 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
   })
 
   own_stack_stays : {message : ℕ} {child now : Cpu Registers}
-      → is_on_own_stack child.registers ≡ true
+      → OnOwn link child.registers
       → Settled message child now
-      → is_on_own_stack now.registers ≡ true
+      → OnOwn link now.registers
   own_stack_stays outside it = rw (it.tpidrro, it.kept.sp) outside
 
   -- A call on libpthread's stack that changes nothing the thread keeps.
@@ -130,13 +133,13 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
       {message back : ℕ} {child now asking : Cpu Registers} {core : Core} {idx : ℕ}
       {symbol : LibSysSym} {rest : Code} {Then : Condition build}
       → message + room ≡ address + size
-      → is_on_own_stack child.registers ≡ true
+      → OnOwn link child.registers
       → Kept message child core
       → now.registers.tpidrro ≡ child.registers.tpidrro
       → Called link others region highest fits low now core idx symbol rest back asking
       → posix_row_of symbol ≡ none
       → ((r : Registers)
-          → is_on_own_stack r ≡ true
+          → is_on_own_stack link.launch.thread_pointer r ≡ true
           → r.x 0 ≡ core.x 0
           → r.tpidrro ≡ child.registers.tpidrro
           → own_service (setup link) symbol r ≡ some pauses)
@@ -165,13 +168,14 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
       let on_own = own_stack_stays outside at_call in
       let link_at : asking.registers.x 30 ≡ back = rw (← is_asking) (stage.x 30 omega) in
       let x0 : asking.registers.x 0 ≡ core.x 0 = rw (← is_asking) (stage.x 0 omega) in
-      (asks_kernel link others made.found row (asks asking.registers on_own x0 at_call.tpidrro),
+      (asks_kernel link others made.found on_own.0 row
+          (asks asking.registers on_own.1 x0 at_call.tpidrro),
         λ result after resumes same.
           let (high, saves, answer) =
             answers link others {before = asking.registers} {after = after.registers} made.found row
               resumes in
-          comes_home_outside link others region highest fits low asking after sees high saves
-            at_call.words.1 on_own
+          comes_home_outside link others region highest fits low asking after high saves
+            at_call.words.1 on_own.1
             λ home came bytes.
               let at = came.at ∙ omega only (link_at, at_call.words.0 30 omega) in
               next home asking.registers result
@@ -196,7 +200,7 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
   leaves : {after : Registers} {back : ℕ}
       → on_the_way ≤ after.pc
       → after.pc - on_the_way ≡ back
-      → is_on_own_stack after ≡ true
+      → OnOwn link after
       → AtArm64 build.host.image (emit (branch_reg blr 24)) back
       → after.x 24 ≡ target link sym_pthread_exit
       → after.x 24 < 2 ^ 64
@@ -205,13 +209,15 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
       let exits : after.x 24 % 2 ^ 64 ≡ target link sym_pthread_exit =
         omega only (exit_at, exit_small) in
       let missing = no_code_there link after.pc high in
-      let none_spoiled : (a : ℕ) → spoils after a ≡ false = λ a. grind_qf only outside in
+      let none_spoiled : (a : ℕ) → spoils link.launch.thread_pointer after a ≡ false =
+        λ a. grind_qf only outside.1 in
       let instr = branch_reg blr 24 in
       let (word, fetched, decoded) =
         checked_opcode instr instr placed λ w enc. rw (← some-injective _ w enc) (omega, refl) in
       leaves_next (grind_qf only high)
-        (λ _ _. inr (missing, (sees, (high, tt,
-          λ a spoiled. absurd (true≢false (sym spoiled ∙ none_spoiled a))))))
+        (λ _ _.
+          inr
+            (missing, (high, tt, λ a spoiled. absurd (true≢false (sym spoiled ∙ none_spoiled a)))))
         λ _ home _ step.
           let (_, (is_back, _)) = not_outside missing step in
           let here : home.registers.pc ≡ back = rw is_back at in
@@ -231,18 +237,20 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
             (ordinary link others _ (record { registers = home.registers; bytes = home.bytes })
               (may home.bytes))
             (λ bytes _. may bytes)
-            λ _ gone _ jump. elim (step_outcome fetched_here decoded (in_image fetched_here jump)) [
-              | inl result ↦ has_left (
-                  asks_kernel link others {symbol = sym_pthread_exit} {r = gone.registers}
-                    (rw (← some-injective _ _ result, is_back, exits)
-                      (link.launch.table.round_trip sym_pthread_exit refl))
-                    refl (rw (← some-injective _ _ result, is_back) (grind_qf only outside)))
-              | inr never ↦ absurd never
-            ]
+            λ _ gone _ jump.
+              let result =
+                some-injective _ _
+                  (step_outcome fetched_here decoded (in_image fetched_here jump)) in
+              has_left (
+                asks_kernel link others {symbol = sym_pthread_exit} {r = gone.registers}
+                  (rw (← result, is_back, exits)
+                    (link.launch.table.round_trip sym_pthread_exit refl))
+                  (rw (← result, is_back) outside.0) refl
+                  (rw (← result, is_back) (grind_qf only outside.1)))
 
   -- Whatever the kernel says about unmapping its region, the thread ends.
   finishes : {child last : Cpu Registers}
-      → is_on_own_stack child.registers ≡ true
+      → OnOwn link child.registers
       → WordsWellFormed last.registers
       → last.registers.x 20 ≡ child.registers.sp
       → last.registers.x 21 ≡ size
@@ -276,14 +284,15 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
           let (_, is_asking, stage) = made.reached in
           let a0 : asking.registers.x 0 ≡ address = rw (← is_asking) (stage.x 0 omega ∙ x0) in
           let a1 : asking.registers.x 1 ≡ size = rw (← is_asking) (stage.x 1 omega ∙ x1) in
-          let on_own : is_on_own_stack asking.registers ≡ true =
+          let on_own : OnOwn link asking.registers =
             rw (← is_asking, stage.sp, stage.tpidrro, sp, own_sp, same_area) outside in
           let whole : size
                 - locals link others address size pages
                 + locals link others address size pages
               ≡ size =
             omega only (least link others address size pages) in
-          (asks_kernel link others made.found refl (rw (a0, a1, whole) (grind_qf only pages)),
+          (asks_kernel link others made.found on_own.0 refl
+              (rw (a0, a1, whole) (grind_qf only pages)),
             λ result after resumes.
               let (high, saves, _) =
                 answers link others {before = asking.registers} {after = after} made.found refl
@@ -313,7 +322,7 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
 
     -- In its region, the thread calls its function, and ends once that returns.
     calls : {n : ℕ} {child home : Cpu Registers} {later : Knowledge build}
-        → is_on_own_stack child.registers ≡ true
+        → OnOwn link child.registers
         → Settled message child home
         → Told home.bytes
         → Describes (base link) (places link.hints) (to_function origin callee)
@@ -427,7 +436,7 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
         → child.registers.pc ≡ base link + here
         → child.registers.x 0 ≡ message
         → WordsWellFormed child.registers
-        → is_on_own_stack child.registers ≡ true
+        → OnOwn link child.registers
         → Told child.bytes
         → Describes (base link) (places link.hints) (to_function origin callee)
         → IsPublicIn build later argument.provenance

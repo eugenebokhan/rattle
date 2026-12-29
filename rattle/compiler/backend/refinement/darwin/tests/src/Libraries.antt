@@ -1,0 +1,115 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A verified `MH_OBJECT` library, which reuses `RattleArm64Tests`.
+
+from Prim.Native.Nat use ℕ, ◌%◌
+from RattleArm64Tests use copy_code, copy_implemented, test_abi, test_setting
+from RattleDarwinProcess.Library use
+    EmbedsExport, IsCompiledLibraryFrom, codesign_preserves_library, library_implements_exports
+from RattleDarwinProcess.MachO use
+    CodeSignature, Destination, MachOFile, cpu_subtype_arm64_all, cpu_type_arm64, darwin_page_size,
+    mh_magic_64, mh_object, with_code_signature
+from RattleDarwinProcessTests.Files use mk_seg
+from RattleFunction.Function use Implements
+from RattleLanguage.Bytes use in_range
+from native.Bool use eqb
+from std.Bool use false, false≢true, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none
+from std.Path use refl, subst, sym, ◌≡◌
+from text.TextEquality use path_by_compare
+
+abbrev pub test_obj_macho : MachOFile
+test_obj_macho = record {
+  magic = mh_magic_64;
+  cputype = cpu_type_arm64;
+  cpusubtype = cpu_subtype_arm64_all;
+  filetype = mh_object;
+  flags = 0;
+  destination = Destination.device;
+  bytes = copy_code;
+  dylinker = "";
+  dylibs = [];
+  pagezero_size = 0;
+  text = mk_seg "__TEXT" 4096 darwin_page_size 0 12 5;
+  data_const = mk_seg "__DATA_CONST" 0 0 0 0 0;
+  data_seg = mk_seg "__DATA" 0 0 0 0 0;
+  linkedit = mk_seg "__LINKEDIT" 0 0 12 0 1;
+  entryoff = 0;
+  requested_stack = 0;
+  got = [];
+  tlv_descriptors = [];
+  tls_data_off = 0;
+  tls_data_size = 0;
+  tls_bss_size = 0;
+  exports = [ record { name = "_copy_byte"; vmaddr = 4096 } ];
+  code_signature = none;
+}
+
+test_obj_embeds :
+    EmbedsExport test_obj_macho
+      (record { name = "_copy_byte"; vmaddr = 4096 })
+      0 0 test_setting.image
+test_obj_embeds = record {
+  text_loaded = λ off lt. (grind_qf only lt, grind_qf only lt);
+  entry_placed = λ _ _. refl;
+}
+
+same_str_eq :
+    (a b : Prim.Native.String.String) → RattleDarwinProcess.MachO.same_str a b ≡ true → a ≡ b
+same_str_eq a b h = path_by_compare a b (go (Prim.Native.String.compare a b) refl h)
+  where
+    go : (o : Prim.Native.Nat.Ordering)
+        → Prim.Native.String.compare a b ≡ o
+        → elim o [ Prim.Native.Nat.eq ↦ true | _ ↦ false ] ≡ true
+        → o ≡ Prim.Native.Nat.eq
+    go Prim.Native.Nat.eq _ _ = refl
+    go Prim.Native.Nat.lt _ never = absurd (false≢true never)
+    go Prim.Native.Nat.gt _ never = absurd (false≢true never)
+
+pub copy_library_compiled :
+    IsCompiledLibraryFrom test_abi test_setting.program [ ("_copy_byte", 0) ] test_obj_macho
+copy_library_compiled = record {
+  is_for_darwin = refl;
+  valid_object = refl;
+  IsHostSetting = λ slide setting. (slide ≡ 0) × (setting ≡ test_setting);
+  has_host_setting = (0, test_setting, refl, (refl, refl));
+  export_entry = λ name fid mem.
+      let both : (RattleDarwinProcess.MachO.same_str "_copy_byte" name ≡ true)
+          × (eqb 0 fid ≡ true) =
+        grind_qf only mem in
+      let eq_name : "_copy_byte" ≡ name = same_str_eq "_copy_byte" name both.0 in
+      let eq_fid : 0 ≡ fid = grind_qf only both.1 in
+      (record { name = "_copy_byte"; vmaddr = 4096 }, eq_name, refl, refl,
+        subst
+          (λ f.
+            EmbedsExport test_obj_macho (record { name = "_copy_byte"; vmaddr = 4096 }) f 0
+              test_setting.image)
+          eq_fid test_obj_embeds,
+        λ _ setting _ _ is_host.
+          subst (λ f. Implements (RattleArm64.Processor.arm64 test_abi) setting f) eq_fid
+            (subst (λ s. Implements (RattleArm64.Processor.arm64 test_abi) s 0) (sym is_host.1)
+              copy_implemented));
+}
+
+pub copy_library_export :
+    (sym_e : RattleDarwinProcess.MachO.ExportSymbol) × (sym_e.name ≡ "_copy_byte")
+    × (in_range (RattleDarwinProcess.MachO.seg_range test_obj_macho.text) sym_e.vmaddr ≡ true)
+    × (sym_e.vmaddr % 4 ≡ 0)
+    × Implements (RattleArm64.Processor.arm64 test_abi) copy_library_compiled.has_host_setting.1 0
+copy_library_export = library_implements_exports copy_library_compiled "_copy_byte" 0 refl
+
+abbrev test_sig : CodeSignature
+test_sig = record { dataoff = 12; datasize = 4 }
+
+abbrev pub signed_obj_bytes : List ℕ
+signed_obj_bytes = copy_code ++ [ 0xfa, 0xde, 0x0c, 0xc0 ]
+
+pub signed_copy_library_compiled :
+    IsCompiledLibraryFrom test_abi test_setting.program
+      [ ("_copy_byte", 0) ]
+      (with_code_signature test_obj_macho test_sig signed_obj_bytes)
+signed_copy_library_compiled =
+    codesign_preserves_library test_sig signed_obj_bytes omega (λ off lt. grind_qf only lt)
+      copy_library_compiled

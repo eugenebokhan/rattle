@@ -40,7 +40,7 @@ clock_transfer clock id buffer stack = record {
   sent = [];
   unshown = 0;
   filled = [ range buffer 16 ];
-  lent = some (record { bytes = range (stack - 4088) 4096; returns_to = clock.returns_to });
+  lent = some (record { bytes = range (stack - 4088) 4096; returns_to = some clock.returns_to });
 }
 
 -- For a clock above 23, the model lets it make a system call with any arguments.

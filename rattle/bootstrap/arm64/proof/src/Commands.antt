@@ -835,8 +835,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok1 : exec_instr (plain_rights (arm64 abi) setting cur) i_sub cur.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p_sub, has, wf.0 r_dst omega, wf.0 r_src omega) in
-      emit_runs i_sub from cur c1 p_sub (rt_add_sub_shift64 true false r_src r_dst r_acc) (λ _ f. f)
-        ok1 refl at_pc
+      emit_runs i_sub from cur c1 p_sub (rt_add_sub_shift64 true false r_src r_dst r_acc) ok1 refl
+        at_pc
         λ st1 m1 pc1 eq1.
           let m01 = same_meta_trans meta m1 in
           let (_, f_cc) = sub_with_borrow 64 gap size true in
@@ -848,8 +848,8 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
             subst (λ p. st1.cpu.registers.pc ≡ p) (omega only sz_sub) pc1 in
           let ok2 : exec_instr (plain_rights (arm64 abi) setting st1) i_cmp st1.cpu ≡ some c2 =
             grind_qf only (eq1, pc1', ends_low_arm64 p_cmp', has, wf.0 r_len omega) in
-          emit_runs i_cmp (from + 4) st1 c2 p_cmp' (rt_add_sub_shift64 true true r_len r_acc 31)
-            (λ _ f. f) ok2 (omega only) pc1'
+          emit_runs i_cmp (from + 4) st1 c2 p_cmp' (rt_add_sub_shift64 true true r_len r_acc 31) ok2
+            (omega only) pc1'
             λ st2 m2 pc2 eq2.
               let m02 = same_meta_trans m01 m2 in
               let p_jif' = moved_arm64 {other = from + 8} (omega only (sz_sub, sz_cmp)) p_jif in
@@ -923,7 +923,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                       ≡ some c4 =
                     grind_qf only (pc3', ends_low_arm64 p_ad, d3_eq, l3_eq, dst_low) in
                   emit_runs i_ad d_off st3 c4 p_ad
-                    (rt_add_sub_shift64 false false r_len r_dst r_dst) (λ _ f. f) ok4 refl pc3'
+                    (rt_add_sub_shift64 false false r_len r_dst r_dst) ok4 refl pc3'
                     λ st4 m4 pc4 eq4.
                       let p_as' = moved_arm64 {other = d_off + 4} (omega only sz_ad) p_as in
                       let pc4' : st4.cpu.registers.pc ≡ d_off + 4 =
@@ -938,8 +938,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
                           ≡ some c5 =
                         grind_qf only (eq4, pc4', ends_low_arm64 p_as', s3_eq, l3_eq, src_low) in
                       emit_runs i_as (d_off + 4) st4 c5 p_as'
-                        (rt_add_sub_shift64 false false r_len r_src r_src) (λ _ f. f) ok5
-                        (omega only) pc4'
+                        (rt_add_sub_shift64 false false r_len r_src r_src) ok5 (omega only) pc4'
                         λ st5 m5 pc5 eq5.
                           let p_down' =
                             moved_arm64 {other = d_off + 8} (omega only (sz_ad, sz_as))
@@ -1070,50 +1069,49 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} wher
       } in
       let ok1 : exec_instr (plain_rights (arm64 abi) setting cur) i_ub cur.cpu ≡ some c1 =
         grind_qf only (at_pc, ends_low_arm64 p_ub, wf.0 r_acc omega) in
-      emit_runs i_ub from cur c1 p_ub (rt_ubfm64 0 7 r_acc r_acc) (λ _ f. f) ok1 refl at_pc
-        λ st1 m1 pc1 eq1.
-          let m01 = same_meta_trans meta m1 in
-          let p_m' = moved_arm64 {other = from + 4} (omega only sz_ub) p_m in
-          let pc1' : st1.cpu.registers.pc ≡ from + 4 =
-            subst (λ p. st1.cpu.registers.pc ≡ p) (omega only sz_ub) pc1 in
-          mov64_runs r_sec mask (from + 4) st1 omega p_m' pc1' λ st2 m2 pc2 (b2, r2_eq).
-            let m02 = same_meta_trans m01 m2 in
-            let p_mul' =
-              moved_arm64 {other = past (mov64 r_sec mask) (from + 4)} (omega only sz_ub) p_mul in
-            let c3 : Cpu Registers = record st2.cpu {
-              registers = record (write_xzr true r_acc word st2.cpu.registers) {
-                pc = past (mov64 r_sec mask) (from + 4) + 4;
-              };
-            } in
-            let ok3 : exec_instr (plain_rights (arm64 abi) setting st2) i_mul st2.cpu ≡ some c3 =
-              grind_qf only (eq1, r2_eq, pc2, ends_low_arm64 p_mul', wf.0 r_acc omega) in
-            emit_runs i_mul (past (mov64 r_sec mask) (from + 4)) st2 c3 p_mul'
-              (rt_mul_add_sub64 false r_sec 31 r_acc r_acc) (λ _ f. f) ok3 refl pc2
-              λ st3 m3 pc3 eq3.
-                let b3_eq : st3.cpu.bytes ≡ cur.cpu.bytes =
-                  ap (λ (c : Cpu Registers). c.bytes) eq3
-                  ∙ b2
-                  ∙ ap (λ (c : Cpu Registers). c.bytes) eq1 in
-                let k3 : KeptSaved cur.cpu st3.cpu = record {
-                  words = (λ i lt. grind_qf only (eq3, r2_eq, eq1, wf.0 i lt),
-                      grind_qf only (eq3, r2_eq, eq1, wf.1));
-                  cpu_bytes = subst BytesWellFormed (sym b3_eq) bf;
-                  gpr = λ i hs. grind_qf only (eq3, r2_eq, eq1, hs);
-                  state = grind_qf only (eq3, r2_eq, eq1);
-                } in
-                let can_go : (i j : ℕ) → i < 8 → word_bytes word i ≡ byte =
-                  λ i _ lt. repeats byte i (omega only) lt in
-                let writable =
-                  transfer (may_write_same {setting = setting} (same_meta_trans m02 m3)) can_w in
-                run_all st3.cpu target size word (λ _. byte) fill _ st3 writable can_go can_go p_af
-                  (starts st3.cpu target size word (λ _. byte) fill k3.words k3.cpu_bytes
-                    (grind_qf only (eq3, r2_eq, eq1, has)) (grind_qf only (eq3, r2_eq, eq1)))
-                  (subst (λ p. st3.cpu.registers.pc ≡ p) (omega only sz_ub) pc3)
-                  λ st4 m4 pc4 (k4, w4).
-                    let end_eq = past-join _ _ from ∙ past-join _ _ _ ∙ past-join _ _ _ in
-                    next st4 (same_meta_trans m1 (same_meta_trans m2 (same_meta_trans m3 m4)))
-                      (pc4 ∙ sym end_eq) (kept_saved_trans k3 k4,
-                        subst (λ bs. Written target 0 size (λ _. byte) bs st4.cpu.bytes) b3_eq w4)
+      emit_runs i_ub from cur c1 p_ub (rt_ubfm64 0 7 r_acc r_acc) ok1 refl at_pc λ st1 m1 pc1 eq1.
+        let m01 = same_meta_trans meta m1 in
+        let p_m' = moved_arm64 {other = from + 4} (omega only sz_ub) p_m in
+        let pc1' : st1.cpu.registers.pc ≡ from + 4 =
+          subst (λ p. st1.cpu.registers.pc ≡ p) (omega only sz_ub) pc1 in
+        mov64_runs r_sec mask (from + 4) st1 omega p_m' pc1' λ st2 m2 pc2 (b2, r2_eq).
+          let m02 = same_meta_trans m01 m2 in
+          let p_mul' =
+            moved_arm64 {other = past (mov64 r_sec mask) (from + 4)} (omega only sz_ub) p_mul in
+          let c3 : Cpu Registers = record st2.cpu {
+            registers = record (write_xzr true r_acc word st2.cpu.registers) {
+              pc = past (mov64 r_sec mask) (from + 4) + 4;
+            };
+          } in
+          let ok3 : exec_instr (plain_rights (arm64 abi) setting st2) i_mul st2.cpu ≡ some c3 =
+            grind_qf only (eq1, r2_eq, pc2, ends_low_arm64 p_mul', wf.0 r_acc omega) in
+          emit_runs i_mul (past (mov64 r_sec mask) (from + 4)) st2 c3 p_mul'
+            (rt_mul_add_sub64 false r_sec 31 r_acc r_acc) ok3 refl pc2
+            λ st3 m3 pc3 eq3.
+              let b3_eq : st3.cpu.bytes ≡ cur.cpu.bytes =
+                ap (λ (c : Cpu Registers). c.bytes) eq3
+                ∙ b2
+                ∙ ap (λ (c : Cpu Registers). c.bytes) eq1 in
+              let k3 : KeptSaved cur.cpu st3.cpu = record {
+                words = (λ i lt. grind_qf only (eq3, r2_eq, eq1, wf.0 i lt),
+                    grind_qf only (eq3, r2_eq, eq1, wf.1));
+                cpu_bytes = subst BytesWellFormed (sym b3_eq) bf;
+                gpr = λ i hs. grind_qf only (eq3, r2_eq, eq1, hs);
+                state = grind_qf only (eq3, r2_eq, eq1);
+              } in
+              let can_go : (i j : ℕ) → i < 8 → word_bytes word i ≡ byte =
+                λ i _ lt. repeats byte i (omega only) lt in
+              let writable =
+                transfer (may_write_same {setting = setting} (same_meta_trans m02 m3)) can_w in
+              run_all st3.cpu target size word (λ _. byte) fill _ st3 writable can_go can_go p_af
+                (starts st3.cpu target size word (λ _. byte) fill k3.words k3.cpu_bytes
+                  (grind_qf only (eq3, r2_eq, eq1, has)) (grind_qf only (eq3, r2_eq, eq1)))
+                (subst (λ p. st3.cpu.registers.pc ≡ p) (omega only sz_ub) pc3)
+                λ st4 m4 pc4 (k4, w4).
+                  let end_eq = past-join _ _ from ∙ past-join _ _ _ ∙ past-join _ _ _ in
+                  next st4 (same_meta_trans m1 (same_meta_trans m2 (same_meta_trans m3 m4)))
+                    (pc4 ∙ sym end_eq) (kept_saved_trans k3 k4,
+                      subst (λ bs. Written target 0 size (λ _. byte) bs st4.cpu.bytes) b3_eq w4)
 
   spreads : {base_now : State (arm64 abi)} (source size count from : ℕ) (cur : State (arm64 abi))
       → SameMeta base_now cur

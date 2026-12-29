@@ -1,0 +1,236 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Every instruction leaves words in the registers, and never changes the thread pointer.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from RattleArm64.Step use
+    Effect, Registers, acquires, advance, apply_wb, effect, exchanges, loads, moves, releases,
+    stores, write_sp, write_vec, write_xzr
+use RattleArm64.Syntax as A64
+from RattleArm64.Syntax use Instr
+from RattleArm64.Words use decode_bit_masks, trunc
+from RattleLanguage.Options use only_if
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use subst, ◌≡◌
+
+pub record HasWords (pointer : ℕ) (r : Registers) : Type 0 where
+  pub words : (i : ℕ) → i < 31 → r.x i < 2 ^ 64
+  pub same_pointer : r.tpidrro ≡ pointer
+
+abbrev pub IsNext : (pointer : ℕ) → Registers → Type 0
+IsNext pointer r = HasWords pointer r × (r.pc < 2 ^ 64)
+
+abbrev pub GivesNext : (pointer : ℕ) → Effect → Type 0
+GivesNext pointer (loads _ gives) = (values : List ℕ) → IsNext pointer (gives values)
+GivesNext pointer (stores _ after) = IsNext pointer after
+GivesNext pointer (acquires _ gives) = (value : ℕ) → IsNext pointer (gives value)
+GivesNext pointer (releases _ after) = IsNext pointer after
+GivesNext pointer (exchanges _ _ gives) = (old : ℕ) → IsNext pointer (gives old)
+
+abbrev MayGive : (pointer : ℕ) → Option Effect → Type 0
+MayGive _ none = Unit
+MayGive pointer (some it) = GivesNext pointer it
+
+mod _ {pointer : ℕ} where
+  either : {P : Registers → Type 0} {one other : Registers} (b : Bool)
+      → P one
+      → P other
+      → P (cond b one other)
+  either true first _ = first
+  either false _ second = second
+
+  if_so : (b : Bool) {it : Effect} → GivesNext pointer it → MayGive pointer (only_if b it)
+  if_so true gives = gives
+  if_so false _ = tt
+
+  one_of : (b : Bool) {one other : Option Effect}
+      → MayGive pointer one
+      → MayGive pointer other
+      → MayGive pointer (cond b one other)
+  one_of true first _ = first
+  one_of false _ second = second
+
+  either_way : (b : Bool) {one other : Effect}
+      → GivesNext pointer one
+      → GivesNext pointer other
+      → GivesNext pointer (cond b one other)
+  either_way true first _ = first
+  either_way false _ second = second
+
+  if_found : {A : Type 0} (found : Option A) {then : A → Option Effect}
+      → ((a : A) → MayGive pointer (then a))
+      → MayGive pointer (elim found [ none ↦ none | some a ↦ then a ])
+  if_found none _ = tt
+  if_found (some a) gives = gives a
+
+  flagged : {A : Type 0} (found : Option A) {one : A → Registers} {other : Registers}
+      → ((a : A) → HasWords pointer (one a))
+      → HasWords pointer other
+      → HasWords pointer (elim found [ some a ↦ one a | none ↦ other ])
+  flagged none _ second = second
+  flagged (some a) first _ = first a
+
+  is_word : (sf : Bool) (value : ℕ) → trunc (cond sf 64 32) value < 2 ^ 64
+  is_word true _ = omega
+  is_word false _ = omega
+
+  sets : {r : Registers} (sf : Bool) (reg value : ℕ)
+      → HasWords pointer r
+      → HasWords pointer
+          (record r { x = λ i. cond (eqb i reg) (trunc (cond sf 64 32) value) (r.x i) })
+  sets sf reg value has = record {
+    words = λ i low. grind_qf only (is_word sf value, has.words i low);
+    same_pointer = has.same_pointer;
+  }
+
+  xzr : {r : Registers} (sf : Bool) (reg value : ℕ)
+      → HasWords pointer r
+      → HasWords pointer (write_xzr sf reg value r)
+  xzr sf reg value has = either {P = HasWords pointer} (eqb reg 31) has (sets sf reg value has)
+
+  any_sp : {r : Registers} (sf : Bool) (reg value : ℕ)
+      → HasWords pointer r
+      → HasWords pointer (write_sp sf reg value r)
+  any_sp sf reg value has =
+      either {P = HasWords pointer} (eqb reg 31)
+        (record { words = has.words; same_pointer = has.same_pointer }) (sets sf reg value has)
+
+  vec : {r : Registers} (reg value : ℕ)
+      → HasWords pointer r
+      → HasWords pointer (write_vec reg value r)
+  vec _ _ has = record { words = has.words; same_pointer = has.same_pointer }
+
+  flags : {r : Registers} (set : Bool) {nzcv : RattleArm64.Words.Flags}
+      → HasWords pointer r
+      → HasWords pointer (cond set (record r { nzcv = nzcv }) r)
+  flags set has =
+      either {P = HasWords pointer} set
+        (record { words = has.words; same_pointer = has.same_pointer }) has
+
+  wb : {r : Registers} (rn : ℕ) (ea : Option ℕ)
+      → HasWords pointer r
+      → HasWords pointer (apply_wb rn ea r)
+  wb _ none has = has
+  wb rn (some ea) has = any_sp true rn ea has
+
+  then_next : {r : Registers} → HasWords pointer r → IsNext pointer (advance r)
+  then_next has = (record { words = has.words; same_pointer = has.same_pointer }, omega)
+
+  goes : {r : Registers} (target : ℕ)
+      → target < 2 ^ 64
+      → HasWords pointer r
+      → IsNext pointer (record r { pc = target })
+  goes _ low has = (record { words = has.words; same_pointer = has.same_pointer }, low)
+
+  target_is_word :
+      (taken : Bool) (one other : ℕ) → cond taken (trunc 64 one) (trunc 64 other) < 2 ^ 64
+  target_is_word true _ _ = omega
+  target_is_word false _ _ = omega
+
+  may_give : (instr : Instr) (r : Registers) → HasWords pointer r → MayGive pointer (effect instr r)
+  may_give (A64.mov_wide sf A64.movn _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.mov_wide sf A64.movz _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.mov_wide sf A64.movk _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.adr _ _ rd) r has = λ _. then_next (xzr true rd _ has)
+  may_give (A64.add_sub_imm sf _ set _ _ _ rd) r has = λ _. then_next (
+      either {P = HasWords pointer} (eqb set 1) (xzr (eqb sf 1) rd _ (flags true has))
+        (any_sp (eqb sf 1) rd _ has))
+  may_give (A64.add_sub_shift sf _ set _ _ _ _ rd) r has =
+      λ _. then_next (xzr sf rd _ (flags set has))
+  may_give (A64.add_sub_ext sf _ set _ _ _ _ rd) r has = λ _.
+      then_next
+        (either {P = HasWords pointer} set (xzr sf rd _ (flags true has)) (any_sp sf rd _ has))
+  may_give (A64.add_sub_carry sf _ set _ _ rd) r has = λ _. then_next (xzr sf rd _ (flags set has))
+  may_give (A64.logical_imm sf _ n immr imms _ rd) r has =
+      if_found (decode_bit_masks (cond sf 64 32) n immr imms)
+        λ _ _. then_next (flagged _ (λ _. xzr sf rd _ (flags true has)) (any_sp sf rd _ has))
+  may_give (A64.logical_shift sf _ _ _ _ _ _ rd) r has =
+      λ _. then_next (xzr sf rd _ (flagged _ (λ _. flags true has) has))
+  may_give (A64.bitfield sf _ _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.extr sf _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.shift_var sf _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.mul_add_sub sf _ _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.mul_high _ _ _ rd) r has = λ _. then_next (xzr true rd _ has)
+  may_give (A64.div sf _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.bit_op1 sf _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.cond_select sf _ _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.cond_compare _ _ _ _ _ _ _) r has = λ _. then_next (flags true has)
+  may_give (A64.branch_imm link _) r has =
+      λ _. goes _ omega (either {P = HasWords pointer} link (xzr true 30 _ has) has)
+  may_give (A64.branch_cond _ _) r has = λ _. goes _ (target_is_word _ _ _) has
+  may_give (A64.compare_branch _ _ _ _) r has = λ _. goes _ (target_is_word _ _ _) has
+  may_give (A64.test_branch _ _ _ _) r has = λ _. goes _ (target_is_word _ _ _) has
+  may_give (A64.branch_reg kind rn) r has = λ _. goes _ (reads_word rn) (
+      either {P = HasWords pointer} (elim kind [ A64.blr ↦ true | _ ↦ false ]) (xzr true 30 _ has)
+        has)
+    where
+      reads_word : (reg : ℕ) → cond (eqb reg 31) 0 (trunc 64 (r.x reg)) < 2 ^ 64
+      reads_word reg = by_bit (eqb reg 31)
+        where
+          by_bit : (b : Bool) → cond b 0 (trunc 64 (r.x reg)) < 2 ^ 64
+          by_bit true = omega
+          by_bit false = omega
+  may_give (A64.load_store _ A64.store_m _ rn _) r has = if_so _ (then_next (wb rn _ has))
+  may_give (A64.load_store size A64.load_u _ rn rt) r has =
+      if_so _ λ _. then_next (wb rn _ (xzr (eqb (A64.atomic_size_bytes size) 8) rt _ has))
+  may_give (A64.load_store _ A64.load_s64 _ rn rt) r has =
+      if_so _ λ _. then_next (wb rn _ (xzr true rt _ has))
+  may_give (A64.load_store _ A64.load_s32 _ rn rt) r has =
+      if_so _ λ _. then_next (wb rn _ (xzr false rt _ has))
+  may_give (A64.load_store_simd _ is_load _ rn vt) r has =
+      if_so _
+        (either_way is_load (λ _. then_next (wb rn _ (vec vt _ has))) (then_next (wb rn _ has)))
+  may_give (A64.load_store_pair is_simd is_load is_signed bytes _ _ rn rt rt2) r has =
+      let sf = is_signed || eqb bytes 8 in
+      if_so _ (
+        either_way is_load
+          (λ _. then_next (
+            wb rn _ (
+              either {P = HasWords pointer} is_simd (vec rt2 _ (vec rt _ has))
+                (xzr sf rt2 _ (xzr sf rt _ has)))))
+          (then_next (wb rn _ has)))
+  may_give (A64.load_acquire size rn rt) r has =
+      if_so _ λ _. then_next (xzr (eqb (A64.atomic_size_bytes size) 8) rt _ has)
+  may_give (A64.store_release _ _ _) r has = if_so _ (then_next has)
+  may_give (A64.atomic_cas size _ _ rs _ _) r has =
+      if_so _ λ _. then_next (xzr (eqb (A64.atomic_size_bytes size) 8) rs _ has)
+  may_give (A64.atomic_rmw size _ _ _ _ _ rt) r has =
+      if_so _ λ _. then_next (xzr (eqb (A64.atomic_size_bytes size) 8) rt _ has)
+  may_give (A64.dmb _) r has = λ _. then_next has
+  may_give A64.isb r has = λ _. then_next has
+  may_give (A64.hint _) r has = λ _. then_next has
+  may_give (A64.mrs_tpidrro rt) r has = λ _. then_next (xzr true rt _ has)
+  may_give (A64.trap _ _) _ _ = tt
+  may_give (A64.fp_bin _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_mul_add _ _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_un _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_rint _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_cmp _ _ _ _) r has = λ _. then_next (flags true has)
+  may_give (A64.fp_cvt _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_from_int _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.fp_to_int sf _ _ _ rd) r has = λ _. then_next (xzr sf rd _ has)
+  may_give (A64.fp_mov_gpr _ to_gpr _ rd) r has =
+      one_of to_gpr (λ _. then_next (xzr _ rd _ has)) λ _. then_next (vec rd _ has)
+  may_give (A64.vec_int_bin _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_int_neg _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_bit _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_mvn _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_shift _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_dup_gpr _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_ins_gpr _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_mov_gpr bits _ _ _ rd) r has = λ _. then_next (xzr (eqb bits 64) rd _ has)
+  may_give (A64.vec_ext _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_tbl _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_rev _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_fp_bin _ _ _ _ rd) r has = λ _. then_next (vec rd _ has)
+  may_give (A64.vec_fp_sqrt _ _ rd) r has = λ _. then_next (vec rd _ has)
+
+  pub effect_keeps : {instr : Instr} {r : Registers} {it : Effect}
+      → effect instr r ≡ some it
+      → HasWords pointer r
+      → GivesNext pointer it
+  effect_keeps {instr} {r} is has = subst (MayGive pointer) is (may_give instr r has)

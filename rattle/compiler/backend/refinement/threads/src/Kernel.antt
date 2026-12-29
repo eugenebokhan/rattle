@@ -22,7 +22,7 @@ from std.Path use ◌≡◌
 -- Some of the kernel's code is called like a function, and runs on its caller's stack.
 pub record LentStack : Type 0 where
   pub bytes : Range
-  pub returns_to : ℕ  -- what their last word holds
+  pub returns_to : Option ℕ  -- what their last word holds, if it is a return address
 
 abbrev pub in_lent : Option LentStack → (address : ℕ) → Bool
 in_lent (some it) address = in_range it.bytes address

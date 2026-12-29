@@ -111,9 +111,6 @@ pub data Instr : Type 0 where
       (is_simd is_load is_signed : Bool) (bytes : ℕ) (mode : PairMode) (simm7 rn rt rt2 : ℕ) → Instr
   load_acquire : (size : AtomicSize) (rn rt : ℕ) → Instr
   store_release : (size : AtomicSize) (rn rt : ℕ) → Instr
-  load_exclusive : (size : AtomicSize) (acquire : Bool) (rn rt : ℕ) → Instr
-  store_exclusive : (size : AtomicSize) (release : Bool) (rs rn rt : ℕ) → Instr
-  clrex : (crm : ℕ) → Instr
   atomic_cas : (size : AtomicSize) (acquire release : Bool) (rs rn rt : ℕ) → Instr
   atomic_rmw :
       (size : AtomicSize) (op : AtomicRmwOp) (acquire release : Bool) (rs rn rt : ℕ) → Instr

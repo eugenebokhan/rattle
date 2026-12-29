@@ -1,0 +1,242 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the shared machine's kernel writes for a call that it has answered: the reply, and whatever
+-- libSystem leaves on the part of the stack that the call was lent.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_congr, read_le
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwinProcess.Follows.Frame use
+    Amid, at_other, at_own, by_thread, goes_quietly, its_buffer
+from RattleDarwinProcess.Follows.Links use Links, errno_cell
+from RattleDarwinProcess.Follows.Relation use
+    Asked, IsHome, Reached, SharedProcess, area_of, is_known, is_present, is_sound, owns
+from RattleDarwinProcess.Follows.Returning use can_store, writable_page
+from RattleDarwinProcess.Follows.Rows use keeps_name
+from RattleDarwinProcess.LibSystem use room_below
+from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, HasRoom
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use all, only_if
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use IsWithin, Patch, Store, assigned, patched, stores
+from RattleThreads.Kernel use
+    Transfer, filled_with, fits_buffers, in_lent, in_ranges, kernel_writes, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    copying, flushes, in_kernel, landing, other_step, with_action, with_bytes, with_task
+from RattleThreads.Runs use MayWrite, ProcessSteps, kernel_step, one_more
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- ## Replies
+
+pub filled_outside : (parts : List Range) (received : List (List ℕ)) (old : ℕ → ℕ) (address : ℕ)
+    → fits_buffers parts received ≡ true
+    → in_ranges parts address ≡ false
+    → filled_with parts received old address ≡ old address
+filled_outside [] _ _ _ _ _ = refl
+filled_outside (_ ∷ _) [] _ _ _ _ = refl
+filled_outside (part ∷ parts) (first ∷ rest) old address fit outside =
+    let here : in_range (range part.start (length first)) address ≡ false =
+      grind_qf only (fit, outside) in
+    filled_outside parts rest _ address (grind_qf only fit) (grind_qf only outside) ∙ rw here refl
+
+pub filled_alike : (parts : List Range) (received : List (List ℕ)) (one other : ℕ → ℕ) (address : ℕ)
+    → one address ≡ other address
+    → filled_with parts received one address ≡ filled_with parts received other address
+filled_alike [] _ _ _ _ same = same
+filled_alike (_ ∷ _) [] _ _ _ same = same
+filled_alike (part ∷ parts) (first ∷ rest) one other address same =
+    filled_alike parts rest _ _ address (rw same refl)
+
+pub filled_bytes : (parts : List Range) (received : List (List ℕ)) (old : ℕ → ℕ) (address : ℕ)
+    → fits_buffers parts received ≡ true
+    → old address < 256
+    → filled_with parts received old address < 256
+filled_bytes [] _ _ _ _ small = small
+filled_bytes (_ ∷ _) [] _ _ _ small = small
+filled_bytes (part ∷ parts) (first ∷ rest) old address fit small =
+    filled_bytes parts rest _ address (grind_qf only fit) (
+      by_test (in_range (range part.start (length first)) address)
+        (λ inside. rw inside (is_byte first (address - part.start) (grind_qf only fit)))
+        λ outside. rw outside small)
+  where
+    is_byte : (bytes : List ℕ) (i : ℕ) → all (λ n. ltb n 256) bytes ≡ true → get_or bytes i 0 < 256
+    is_byte [] _ _ = omega
+    is_byte (n ∷ _) zero each = grind_qf only each
+    is_byte (_ ∷ rest) (suc i) each = is_byte rest i (grind_qf only each)
+
+-- ## The kernel's store
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    {id : ThreadId} {before : Registers} {it : Transfer} {wanted : ℕ → ℕ} {result : ℤ}
+    (busy : Amid link left p s id) (reached : Reached link s)
+    (asked : s.tasks id ≡ in_kernel before (transfers it) (copying wanted result))
+    (empty : p.memory.buffers id ≡ []) where
+  pub may_fill :
+      (address : ℕ) → kernel_writes (transfers it) address ≡ true → MayWrite link.host s id address
+  may_fill address inside =
+      (is_sound link reached busy.agrees.both_go_on.1 id).fills address
+        (rw asked (grind_qf only inside))
+
+  pub is_known_there : (address : ℕ)
+      → kernel_writes (transfers it) address ≡ true
+      → is_known link s.mapped address ≡ true
+  is_known_there address inside =
+      let may = may_fill address inside in
+      by_test (link.host.is_loaded_writable address)
+        (λ writable. grind_qf only (link.loaded_writable address writable).0)
+        λ apart. grind_qf only (may.is_mapped, apart)
+
+  mod _ (patch : Patch) (within : IsWithin patch (kernel_writes (transfers it)))
+      (bytes : (address n : ℕ) → patch address ≡ some n → n < 256) where
+    abbrev piece : Store
+    piece = record { patch = patch; is_unordered = true }
+
+    abbrev stored : SharedProcess link
+    stored =
+        with_task (with_action s id (stores piece)) id
+          (in_kernel before (transfers it) (copying wanted result))
+
+    abbrev pub written : SharedProcess link
+    written = record stored {
+      memory = record {
+        ram = patched patch s.memory.ram;
+        buffers = assigned stored.memory.buffers id [];
+      };
+    }
+
+    pub has_written : ProcessSteps link.host s [ other_step, landing id ] written
+    has_written =
+        one_more id busy.agrees.both_go_on.1
+          (kernel_step busy.agrees.both_go_on.1 asked
+            (Shared.copies piece (can_store s.memory id piece bytes) within))
+          (flushes piece [] (
+            at_own s.memory.buffers id _
+            ∙ ap (λ older. older ++ [ piece ]) (busy.agrees.same_buffers id ∙ empty)))
+
+    pub is_written : {ram : ℕ → ℕ} {tasks : ThreadId → DarwinTask}
+        → ((address : ℕ) → ram address ≡ patched patch p.memory.ram address)
+        → (is_present (p.tasks id) ≡ true) × (is_present (tasks id) ≡ true)
+        → ((other : ThreadId) → ¬ (other ≡ id) → tasks other ≡ p.tasks other)
+        → Amid link left (record p { tasks = tasks; memory.ram = ram }) written id
+    is_written {ram} {tasks} ram_is present others =
+        goes_quietly busy reached present
+          (λ other differ. (others other differ, at_other s.tasks id other _ differ, refl))
+          (λ address.
+            by_option (patch address) (λ none_there. inl (ram_is address ∙ rw none_there refl))
+              λ n some_there.
+                inr (its_buffer (may_fill address (within address (rw some_there refl)))))
+          (λ address known.
+            ram_is address
+            ∙ by_option (patch address)
+                (λ none_there. rw none_there (busy.agrees.same_ram address known))
+                λ n some_there. rw some_there refl)
+          (λ other.
+            by_thread id other (λ same. rw same (at_own stored.memory.buffers id [] ∙ sym empty))
+              λ differ.
+                let apart : eqb other id ≡ false = grind_qf only differ in
+                rw apart (busy.agrees.same_buffers other))
+          (busy.agrees.same_trace, busy.agrees.same_ledger) busy.agrees.is_set_up
+
+-- ## What libSystem leaves below its caller's stack
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    {id : ThreadId} {before : Registers} {row : DarwinRow} {it : Transfer} {wanted : ℕ → ℕ}
+    {result : ℤ} (busy : Amid link left p s id) (reached : Reached link s)
+    (its : s.tasks id ≡ in_kernel before (transfers it) (copying wanted result))
+    (empty : p.memory.buffers id ≡ []) (present : is_present (p.tasks id) ≡ true)
+    (home : IsHome link (area_of link p id) id before) (asked : Asked link before row it) where
+  is_lent : (address : ℕ) → in_range (room_below before) address ≡ in_lent it.lent address
+  is_lent address = rw (keeps_name row before asked.bytes asked.asks).1 refl
+
+  pub has_room : HasRoom p.perms before
+  has_room address inside =
+      writable_page busy.agrees address
+        (may_fill busy reached its empty address
+          (grind_qf only (sym (is_lent address) ∙ inside))).is_mapped
+
+  -- The kernel may write what it fills and what it was lent, but the proof about threads knows
+  -- nothing of `errno`.
+  pub not_errno : (address : ℕ)
+      → kernel_writes (transfers it) address ≡ true
+      → in_range (errno_cell link.launch before.tpidrro) address ≡ false
+  not_errno address inside =
+      by_test (in_range (errno_cell link.launch before.tpidrro) address)
+        (λ here.
+          let own : owns link p id address ≡ true =
+            grind_qf only (present, home.holds_errno, here) in
+          let known = is_known_there busy reached its empty address inside in
+          absurd (grind_qf only (known, (busy.agrees.layout.owned id address own).1)))
+        λ outside. outside
+
+  mod _ (junk : ℕ → ℕ) (low_junk : (address : ℕ) → junk address < 256) where
+    abbrev spoils_room : Patch
+    spoils_room address = only_if (in_range (room_below before) address) (junk address)
+
+    within_room : IsWithin spoils_room (kernel_writes (transfers it))
+    within_room address given =
+        by_test (in_range (room_below before) address)
+          (λ inside. grind_qf only (sym (is_lent address) ∙ inside))
+          λ outside. absurd (grind_qf only (rw outside at given))
+
+    junk_bytes : (address n : ℕ) → spoils_room address ≡ some n → n < 256
+    junk_bytes address n is =
+        by_test (in_range (room_below before) address)
+          (λ inside. let low = low_junk address in grind_qf only (rw inside at is, low))
+          λ outside. absurd (grind_qf only (rw outside at is))
+
+    abbrev spoiled_ram : ℕ → ℕ
+    spoiled_ram = with_bytes (room_below before) junk p.memory.ram
+
+    pub spoiled : SharedProcess link
+    spoiled = written busy reached its empty spoils_room within_room junk_bytes
+
+    pub has_spoiled : ProcessSteps link.host s [ other_step, landing id ] spoiled
+    unfolding spoiled
+    has_spoiled = has_written busy reached its empty spoils_room within_room junk_bytes
+
+    pub is_spoiled : Amid link left (record p { memory.ram = spoiled_ram }) spoiled id
+    unfolding spoiled
+    is_spoiled =
+        is_written busy reached its empty spoils_room within_room junk_bytes
+          (λ address.
+            by_test (in_range (room_below before) address) (λ inside. rw inside refl)
+              λ outside. rw outside refl)
+          (present, present) λ _ _. refl
+
+    pub still_copying : spoiled.tasks id ≡ in_kernel before (transfers it) (copying wanted result)
+    unfolding spoiled
+    still_copying = at_own s.tasks id _
+
+    pub keeps_filled : (address : ℕ)
+        → in_ranges it.filled address ≡ true
+        → spoiled_ram address ≡ p.memory.ram address
+    keeps_filled address inside =
+        by_test (in_range (room_below before) address)
+          (λ here. absurd (cc only (asked.apart address (sym (is_lent address) ∙ here), inside)))
+          λ outside. rw outside refl
+
+    pub keeps_errno :
+        read_le 4 spoiled_ram (link.launch.errno_of before.tpidrro)
+        ≡ read_le 4 p.memory.ram (link.launch.errno_of before.tpidrro)
+    keeps_errno =
+        read_congr 4 (link.launch.errno_of before.tpidrro) spoiled_ram p.memory.ram λ i low.
+          let place = link.launch.errno_of before.tpidrro + i in
+          let here : in_range (errno_cell link.launch before.tpidrro) place ≡ true =
+            grind_qf only low in
+          by_test (in_range (room_below before) place)
+            (λ inside.
+              let apart = not_errno place (grind_qf only (sym (is_lent place) ∙ inside)) in
+              absurd (cc only (apart, here)))
+            λ outside. rw outside refl

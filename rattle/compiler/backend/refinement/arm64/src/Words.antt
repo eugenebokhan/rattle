@@ -7,7 +7,6 @@ from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+
 from RattleIntegers.Integer use difference, pos, ℤ
 from native.Bits use two-pow-pos
 from native.Bool use eqb, leb, ltb
-from native.List use get_or, length
 from native.Nat use mod-lt, mod-mod, pow-add
 from std.Bool use Bool, beq, cond, false, not, true, xor, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -58,19 +57,11 @@ abbrev pub unpack_le : (size value : ℕ) → List ℕ
 unpack_le zero _ = []
 unpack_le (suc size) value = value % 256 ∷ unpack_le size (value / 256)
 
-abbrev pub pack_le : List ℕ → ℕ
-pack_le [] = 0
-pack_le (b ∷ rest) = b % 256 + 256 * pack_le rest
-
 abbrev pub write_le : (size value address : ℕ) → (ℕ → ℕ) → ℕ → ℕ
 write_le zero _ _ bytes = bytes
 write_le (suc size) value address bytes =
     let rest = write_le size (value / 256) (suc address) bytes in
     λ a. cond (eqb a address) (value % 256) (rest a)
-
-pub unpack_le_length : (size value : ℕ) → length (unpack_le size value) ≡ size
-unpack_le_length zero _ = refl
-unpack_le_length (suc size) value = ap suc (unpack_le_length size (value / 256))
 
 mod_add_mul : (x m k : ℕ) → 0 < m → (x + m * k) % m ≡ x % m
 mod_add_mul x m zero hm = ap (λ t. t % m) (omega only hm)
@@ -94,28 +85,6 @@ mod_mul_eq a b c hb hc =
     let m1 = mod_add_mul (r + b * s) (b * c) k bc_pos in
     let m2 : (r + b * s) % (b * c) ≡ r + b * s = grind only sum_lt in
     sym (ap (λ t. t % (b * c)) eq_a ∙ m1 ∙ m2)
-
-pub pack_unpack_le : (size value : ℕ) → pack_le (unpack_le size value) ≡ trunc (8 * size) value
-pack_unpack_le zero value = let z : value % 1 ≡ 0 = omega in sym z
-pack_unpack_le (suc size) value =
-    let ih = pack_unpack_le size (value / 256) in
-    let low : value % 256 % 256 ≡ value % 256 = mod-mod value 256 in
-    let h : 8 * suc size ≡ 8 + 8 * size = omega in
-    let pow : 2 ^ (8 * suc size) ≡ 256 * 2 ^ (8 * size) = rw h (pow-add 2 8 (8 * size)) in
-    let dm = mod_mul_eq value 256 (2 ^ (8 * size)) omega (two-pow-pos (8 * size)) in
-    rw (low, ih, pow) dm
-
-pub unpack_pack_le : (bs : List ℕ)
-    → ((i : ℕ) → i < length bs → get_or bs i 0 < 256)
-    → unpack_le (length bs) (pack_le bs) ≡ bs
-unpack_pack_le [] _ = refl
-unpack_pack_le (b ∷ rest) bounded =
-    let b_lt : b < 256 = bounded 0 omega in
-    let b_mod : b % 256 ≡ b = omega only b_lt in
-    let ih = unpack_pack_le rest λ i lt. bounded (suc i) omega in
-    let div_eq : (b + 256 * pack_le rest) / 256 ≡ pack_le rest = omega only b_lt in
-    let mod_eq : (b + 256 * pack_le rest) % 256 ≡ b = omega only b_lt in
-    rw (b_mod, mod_eq, div_eq, ih) refl
 
 pub read_congr : (n a : ℕ) (f g : ℕ → ℕ)
     → ((i : ℕ) → i < n → f (a + i) ≡ g (a + i))
@@ -191,9 +160,6 @@ shift_value bits lsl = shift_lsl bits
 shift_value bits lsr = shift_lsr bits
 shift_value bits asr = shift_asr bits
 shift_value bits ror = shift_ror bits
-
-abbrev pub apply_shift : (bits : ℕ) → ShiftKind → (value amount : ℕ) → ℕ
-apply_shift bits kind value amount = shift_value bits kind value amount
 
 abbrev pub replicate_bits : (value elem_bits total_bits : ℕ) → ℕ
 replicate_bits value elem_bits total_bits = go (total_bits / elem_bits) value

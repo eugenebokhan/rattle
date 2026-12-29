@@ -1,0 +1,118 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the linker has to show of an executable, for its Darwin processes to follow the machine of
+-- `RattleThreads`.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from RattleBehavior.Behavior use HangingCalls, IsSafe
+from RattleDarwin.Rows use DarwinRow, darwin_rows
+from RattleDarwinProcess.Dyld use LibSysSym, PageProt, slid_range, sym_posix_row
+from RattleDarwinProcess.Executable use RunsAs
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Runs use runs_as
+from RattleDarwinProcess.Launch use data_byte, first_permissions, initial_byte
+from RattleDarwinProcess.LibSystem use posix_row_of
+from RattleDarwinProcess.Process use init_process
+from RattleLanguage.Bytes use in_range
+from RattleMiniArm64.Program use usual_config
+from RattleMiniArm64Proof.Alone use setup
+from RattleMiniArm64Proof.Entry use claimed_is_main
+from RattleMiniArm64Proof.Failing use fails
+from RattleMiniArm64Proof.Footprint use may_read_loaded, may_write_loaded
+from RattleMiniArm64Proof.Host use mini_abi
+from RattleMiniArm64Proof.Launch use declared, first, host_at_first, source, text_is_fixed
+from RattleMiniArm64Proof.Linked use follows
+from RattleMiniArm64Proof.Linker use Loaded, file, handle_cell, host, linked_word
+from RattleMiniArm64Proof.Services use whole_stack
+from RattleThreads.Machine use stack_above
+from native.List use get_elem?
+from std.Bool use true
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : Loaded) (safe : IsSafe (source link usual_config)) where
+  abbrev perms : ℕ → PageProt
+  perms = first_permissions (file link) link.launch
+
+  -- Startup claims all of the main thread's stack below SP but its lowest page.
+  in_claimed : (address : ℕ)
+      → in_range
+          (stack_above (host_at_first link usual_config) ((setup link).main_stack.start - 4096))
+          address
+        ≡ in_range (whole_stack link) address
+  in_claimed address =
+      ap (λ part. in_range part address) (claimed_is_main link (source link usual_config))
+
+  -- Only the functions of the table's rows have wrappers.
+  row_at : (symbol : LibSysSym) {row : DarwinRow}
+      → posix_row_of symbol ≡ some row
+      → (k : ℕ) × (get_elem? darwin_rows k ≡ some row)
+  row_at (sym_posix_row k) is_row = (k, is_row)
+  row_at _ never = absurd (cc only never)
+
+  handle_is_data : (address : ℕ)
+      → in_range (handle_cell link) address ≡ true
+      → in_range (slid_range link.launch.slide (file link).data_seg) address ≡ true
+  handle_is_data address inside = grind_qf only (inside, link.valid)
+
+  links : Links
+  links = record {
+    file = file link;
+    launch = link.launch;
+    setup = setup link;
+    abi = mini_abi (host link);
+    host = host_at_first link usual_config;
+    source = declared link usual_config;
+    first = first link usual_config;
+    follows = follows link safe;
+    first_ram_is = λ _. refl;
+    first_is = refl;
+    first_has_bytes = record {
+      in_ram = initial_byte link.dest (file link) link.launch link.valid;
+      in_buffers = λ _ _. refl;
+    };
+    first_buffers = λ _. refl;
+    first_words = (grind_qf only link.valid, grind_qf only link.valid);
+    serves = λ _. refl;
+    resumes = λ it. it;
+    forks = λ it. it;
+    may_go_back = λ it. it;
+    goes_back = λ it. it;
+    calls = λ _. refl;
+    main_pointer = (refl, grind_qf only link.valid);
+    handle_of = λ _. refl;
+    known_stack = refl;
+    is_low = (grind_qf only link.valid, grind_qf only link.valid);
+    code = λ pc word found.
+        let it = linked_word link pc word found in
+        (it.loads, it.is_ours, omega only it.is_low,
+          λ i inside. text_is_fixed link usual_config (pc + i) (it.is_text i inside));
+    loaded = λ address inside.
+        may_read_loaded (file link) link.launch link.dest link.valid address (grind_qf only inside);
+    loaded_writable = λ address inside. (grind_qf only inside,
+        may_write_loaded (file link) link.launch link.dest link.valid address
+          (grind_qf only inside));
+    handle_place = λ address inside.
+        let own = handle_is_data address inside in
+        (rw inside grind_qf, (data_byte link.dest (file link) link.launch link.valid address own).1,
+          grind_qf only (own, link.valid), in_claimed address ∙ grind_qf only (own, link.valid));
+    errno_place = λ address inside. (grind_qf only (inside, link.valid),
+        grind_qf only (inside, link.valid),
+        in_claimed address ∙ grind_qf only (inside, link.valid));
+    stack_place = λ address inside.
+        let own : in_range (whole_stack link) address ≡ true = sym (in_claimed address) ∙ inside in
+        (grind_qf only (own, link.valid), grind_qf only (own, link.valid));
+    longest = 76;
+    fails = λ {symbol} {row} {before} {after} {error} is_row returns site low valid saves failed.
+        let (k, listed) = row_at symbol is_row in
+        fails link row before error {after = after} k listed returns site low valid saves failed;
+  }
+
+  pub runs : (may_hang : HangingCalls)
+      → RunsAs
+          (source link usual_config)
+          may_hang link.launch
+          (init_process (file link) link.launch)
+  unfolding links
+  runs = runs_as links (source link usual_config) refl

@@ -9,7 +9,7 @@ from Rattle.linux.specs.Executable use
 from Rattle.linux.specs.Lemmas.Follows.Buffers use IsExpected, is_uncontested
 from Rattle.linux.specs.Lemmas.Follows.Doomed use IsDoomed
 from Rattle.linux.specs.Lemmas.Follows.Frame use
-    Continues, HasEnded, by_number, real_of, sees_itself, steps_append, with_event
+    Continues, HasEnded, by_number, real_of, sees_itself, with_event
 from Rattle.linux.specs.Lemmas.Follows.Group use may_spawn
 from Rattle.linux.specs.Lemmas.Follows.KernelSteps use kernel_step_keeps
 from Rattle.linux.specs.Lemmas.Follows.Mapping.Keeping use OpensFor
@@ -43,7 +43,8 @@ from RattleLinuxDescriptors.Table use IsRunFrom
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use assigned
 use RattleThreads.Machine as Middle
-from RattleThreads.Runs use HasStatus, LooksLike, ProcessSteps, is_advance_of, is_landing_of, stays
+from RattleThreads.Runs use
+    HasStatus, LooksLike, ProcessSteps, is_advance_of, is_landing_of, stays, steps_append
 from RattleX86Process.Replies use AllAnswerable, IsLoose
 use X86.Base.Table
 from X86.Config.Profile use Profile

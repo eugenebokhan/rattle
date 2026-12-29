@@ -6,48 +6,50 @@
 -- overwrite.
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.link.types use Tables
 from Rattle.object.types use LocalsStart
 from RattleArm64.Processor use in_image, not_outside
 from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
 from RattleArm64.Step use Registers, fetch_word
+from RattleArm64.Words use trunc
 from RattleBehavior.Behavior use Source
 from RattleDarwin.SystemCalls use darwin_calls
+from RattleDarwinProcess.Launch use main_stack
+from RattleDarwinProcess.LibSystem use call_room
 from RattleDarwinProcess.MachO use darwin_page_size
-from RattleDarwinProcess.Process use init_process
-from RattleDarwinProcess.Services use Setup, call_room, darwin_kernel, gone_back, on_the_way, spoils
+from RattleDarwinProcess.Services use Setup, darwin_kernel, gone_back, on_the_way, spoils
 from RattleFunction.Processor use Cpu, Processor, Rights, plain
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Simulation use State
 from RattleLanguage.Bytes use Range, end_of, range
 from RattleLanguage.Options use is_some
 from RattleMachine.Thread use new_thread
-from RattleMiniArm64.Directory use Sizes, in_pages_16k, marker_offset, start_of
+from RattleMiniArm64.Directory use Sizes, in_pages_16k, marker_offset
 from RattleMiniArm64.Program use usual_config
 from RattleMiniArm64.Runtime use locals_bytes, stack_overhead
 from RattleMiniArm64Proof.Host use mini_abi
-from RattleMiniArm64Proof.Linker use Loaded, base, cpu, file, host
-from RattleMiniArm64Proof.Main use is_low
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, handle_cell, host, linked_word
 from RattleMiniArm64Proof.Services use Carries, Finished, setting_with, whole_stack
-from RattleMiniArm64Proof.SystemCalls use failure_size
+from RattleMiniArm64Proof.SystemCalls use call_site, failure_size
 from RattleMiniArm64Proof.Waiting use Ends, Goals
 from RattleThreads.Build use Build, Region
 from RattleThreads.Proofs.Solo.Systems use by_option
 from RattleThreads.Stubs use
     Condition, RunsTo, RunsWithin, has_run, knows_image, runs_one, stack_below
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use []
 from std.Logic use inl, inr
-from std.Option use none
+from std.Option use none, some
 from std.Path use refl, ◌∙◌, ◌≡◌
 
 abbrev pub setup : Loaded → Setup
 setup link = record {
   main_stack = whole_stack link;
-  known_stack = (init_process (file link) link.launch).loaded.stack;
-  handle_of = link.launch.handle_of;
-  new_handle = base link + start_of link.hints.sizes Tables;
+  known_stack = main_stack link.launch;
+  main_pointer = link.launch.thread_pointer;
+  handle_of = λ pointer. trunc 64 (link.launch.handle_of pointer);
+  new_handle = (handle_cell link).start;
+  call_site = call_site link;
   failure_size = failure_size;
 }
 
@@ -104,12 +106,20 @@ runs_on build next (knows_image runs) = knows_image λ valid. runs_on build next
 runs_on build next (runs_one may runs) =
     runs_one may λ after step. runs_on build next (runs after step)
 
+-- Code is no function of libSystem's, and nothing goes back from it.
+pub is_no_call : (link : Loaded) {pc word : ℕ}
+    → fetch_word (host link).setting.image pc ≡ some word
+    → (leb on_the_way pc ≡ false) × (link.launch.table.resolve pc ≡ none)
+is_no_call link {pc} {word} found =
+    let code = linked_word link pc word found in
+    (grind_qf only code.is_low, link.launch.table.outside_island pc code.is_ours)
+
 -- While libSystem goes back, PC is where no instruction is.
 pub no_code_there :
     (link : Loaded) (pc : ℕ) → on_the_way ≤ pc → fetch_word (host link).setting.image pc ≡ none
 no_code_there link pc high =
     by_option (fetch_word (host link).setting.image pc) (λ no. no)
-      λ word found. absurd (grind_qf only (is_low link pc word found, high))
+      λ word found. absurd (grind_qf only ((is_no_call link found).0, high))
 
 -- What the lemmas about code see of it at its start.
 abbrev pub beginning : (link : Loaded) → Others → Cpu Registers → State (cpu link)
@@ -204,19 +214,22 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
 
     -- A call has its answer. Going back to the routine, it may spoil only what is scratch.
     pub goes_on : {Then : Condition build} (answered : Cpu Registers)
-        → link.sees_returns ≡ true
         → on_the_way ≤ answered.registers.pc
-        → ((a : ℕ) → spoils answered.registers a ≡ true → scratch a ≡ true)
+        → ((a : ℕ)
+            → spoils link.launch.thread_pointer answered.registers a ≡ true
+            → scratch a ≡ true)
         → ((last : Cpu Registers)
             → last.registers ≡ gone_back answered.registers
-            → ((a : ℕ) → spoils answered.registers a ≡ false → last.bytes a ≡ answered.bytes a)
+            → ((a : ℕ)
+                → spoils link.launch.thread_pointer answered.registers a ≡ false
+                → last.bytes a ≡ answered.bytes a)
             → RunsWithin build scratch (λ _. false) Then last)
         → RunsWithin build scratch (λ _. false) Then answered
-    goes_on answered sees high is_scratch next readable writable writes_scratch reads_enough =
+    goes_on answered high is_scratch next readable writable writes_scratch reads_enough =
         let r = answered.registers in
         let missing = no_code_there link r.pc high in
         runs_one {cpu = answered}
-          (inr (missing, (sees, (high, tt, λ a spoiled. writes_scratch a (is_scratch a spoiled)))))
+          (inr (missing, (high, tt, λ a spoiled. writes_scratch a (is_scratch a spoiled))))
           λ last step.
             let (_, (is_back, keeps)) = not_outside missing step in
             runs_on build
@@ -224,7 +237,7 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
                 (λ a hidden.
                     outside a hidden
                     ∙ keeps a (
-                        by_test (spoils r a)
+                        by_test (spoils link.launch.thread_pointer r a)
                           (λ spoiled. absurd (grind_qf only (is_scratch a spoiled, hidden)))
                           λ kept. kept),
                   holds))
@@ -232,7 +245,6 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
 
     -- On the routine's stack, everything from SP up stays as it was.
     pub goes_home : {Then : Condition build} (answered : Cpu Registers)
-        → link.sees_returns ≡ true
         → on_the_way ≤ answered.registers.pc
         → region.stack.start + call_room ≤ answered.registers.sp
         → answered.registers.sp ≤ top
@@ -241,9 +253,9 @@ mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
             → ((a : ℕ) → answered.registers.sp ≤ a → last.bytes a ≡ answered.bytes a)
             → RunsWithin build scratch (λ _. false) Then last)
         → RunsWithin build scratch (λ _. false) Then answered
-    goes_home answered sees high above below next =
-        goes_on answered sees high (λ a spoiled. grind_qf only (spoiled, above, below, fits))
-          λ last is_back keeps. next last is_back λ a from. keeps a (grind_qf only from)
+    goes_home answered high above below next =
+        goes_on answered high (λ a spoiled. grind_qf only (spoiled, above, below, fits))
+          λ last is_back keeps. next last is_back λ a from. keeps a (grind_qf only (from, above))
 
     pub backs : Ends link own_stack Backs
     backs = record {

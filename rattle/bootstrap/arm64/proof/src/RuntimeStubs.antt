@@ -42,10 +42,9 @@ from RattleMiniArm64.Code use emit
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, reserve
 from RattleMiniArm64Proof.Alone use
-    Alone, Backs, Others, alone_carries, backs, beginning, goes_home, linked_build, own_stack,
-    runs_alone, setup, then_on, there
+    Alone, Backs, Others, alone_carries, backs, beginning, goes_home, is_no_call, linked_build,
+    own_stack, runs_alone, setup, then_on, there
 from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, runtime_linked
-from RattleMiniArm64Proof.Main use is_low, linked_word
 use RattleMiniArm64Proof.Mapping
 from RattleMiniArm64Proof.Mapping use
     asked_pages, at_least_one, given_pages, maps_with, or_null, unmaps_with
@@ -93,10 +92,12 @@ mod _ (link : Loaded) (others : Others) where
 
   pub asks_kernel : {symbol : LibSysSym} {r : Registers} {service : Service}
       → link.launch.table.resolve r.pc ≡ some symbol
+      → r.sp % 16 ≡ 0
       → posix_row_of symbol ≡ none
       → own_service (setup link) symbol r ≡ some service
       → build.host.kernel.service_at r ≡ some service
-  asks_kernel {r = r} found own asks = rw (symbol_is_low {r = r} found, found, own) asks
+  asks_kernel {r = r} found aligned own asks =
+      rw (symbol_is_low {r = r} found, found, aligned, own) asks
 
   pub answers : {symbol : LibSysSym} {before after : Registers} {result : ℤ}
       → link.launch.table.resolve before.pc ≡ some symbol
@@ -121,10 +122,9 @@ mod _ (link : Loaded) (others : Others) where
       → build.host.kernel.service_at now.registers ≡ none
   ordinary rights now (inl may) =
       let pc = now.registers.pc in
-      rw (is_low link pc may.word may.fetched, (linked_word link pc may.word may.fetched).0,
-          may.fetched, may.decoded, not_a_trap rights may.instr now may.runs)
-        refl
-  ordinary _ _ (inr (_, (_, (high, _, _)))) = grind_qf only high
+      let (is_low, is_ours) = is_no_call link {pc = pc} may.fetched in
+      rw (is_low, is_ours, may.fetched, may.decoded, not_a_trap rights may.instr now may.runs) refl
+  ordinary _ _ (inr (_, (high, _, _))) = grind_qf only high
 
   pub traps : {r : Registers}
       → AtArm64 build.host.image (emit (trap brk 1)) r.pc
@@ -133,8 +133,8 @@ mod _ (link : Loaded) (others : Others) where
       let stop = trap brk 1 in
       let (word, fetched, decoded) =
         checked_opcode stop stop placed λ w enc. rw (← some-injective _ w enc) (omega, refl) in
-      rw (is_low link r.pc word fetched, (linked_word link r.pc word fetched).0, fetched, decoded)
-        refl
+      let (is_low, is_ours) = is_no_call link {pc = r.pc} fetched in
+      rw (is_low, is_ours, fetched, decoded) refl
 
   pub overflows : (r : Registers)
       → build.host.image.entry overflow ≡ some r.pc
@@ -145,7 +145,7 @@ mod _ (link : Loaded) (others : Others) where
       let read =
         fetches link offset (trap brk 1) 0xd4200020 r.pc code refl
           (some-injective _ _ (sym entry ∙ at)) in
-      rw (is_low link r.pc _ read, (linked_word link r.pc _ read).0, read) refl
+      let (is_low, is_ours) = is_no_call link {pc = r.pc} read in rw (is_low, is_ours, read) refl
 
   pub panics : (r : Registers)
       → build.host.image.entry panic ≡ some r.pc
@@ -155,11 +155,10 @@ mod _ (link : Loaded) (others : Others) where
       let at = runtime_linked link panic Runtime.Panic offset refl found in
       let read =
         fetches link offset (trap udf 0) 0 r.pc code refl (some-injective _ _ (sym entry ∙ at)) in
-      rw (is_low link r.pc _ read, (linked_word link r.pc _ read).0, read) refl
+      let (is_low, is_ours) = is_no_call link {pc = r.pc} read in rw (is_low, is_ours, read) refl
 
   mod _ (region : Region) (is_region : IsRegion (linked_build link others) region)
-      (arm : others.source.program.declarations.target ≡ apple_arm64)
-      (sees : link.sees_returns ≡ true) where
+      (arm : others.source.program.declarations.target ≡ apple_arm64) where
     abbrev pub declarations : Declarations
     declarations = as_x86 others.source.program.declarations
 
@@ -227,10 +226,10 @@ mod _ (link : Loaded) (others : Others) where
         → asked ≡ size
         → IsOwn symbol r (maps (max 1 size))
     map_service symbol r {asked} asks sized =
-        let (is, anonymous, access, long) = maps_with symbol r _ asks in
+        let (is, anonymous, long) = maps_with symbol r _ asks in
         let some_bytes : at_least_one asked ≡ max 1 asked =
           by_test (eqb asked 0) (λ none. grind_qf only none) λ other. grind_qf only other in
-        rw (is, ← sized) (refl, rw (anonymous, access, long ∙ some_bytes) (grind_qf only tt))
+        rw (is, ← sized) (refl, rw (anonymous, long ∙ some_bytes) (grind_qf only tt))
 
     mod _ {known : Knowledge build} {o : Builtin} {routine : Routine} {arguments : List Value}
         {start : Cpu Registers} (does : IsRoutine o routine arguments)
@@ -369,7 +368,7 @@ mod _ (link : Loaded) (others : Others) where
           let room = has_room in
           let sp = calling.framed.sp in
           let same_sp : after.registers.sp ≡ now.cpu.registers.sp = grind_qf only saves in
-          goes_home link others region top fits (omega only is_region.has_stack) after sees high
+          goes_home link others region top fits (omega only is_region.has_stack) after high
             (omega only (same_sp, sp, room)) (omega only (same_sp, sp, above))
             λ last is_back keeps.
               let later : State (cpu link) = record now { cpu = last } in
@@ -442,7 +441,9 @@ mod _ (link : Loaded) (others : Others) where
       asks_only {now = now} meaning calling =
           let (row, asks) = meaning calling.symbol now.cpu.registers calling.asks in
           let found = entered {r = now.cpu.registers} calling.is_valid calling.at in
-          there link others region top {now = now} (asks_kernel found row asks,
+          let aligned : now.cpu.registers.sp % 16 ≡ 0 =
+            omega only (calling.framed.sp, called.1.is_aligned) in
+          there link others region top {now = now} (asks_kernel found aligned row asks,
             λ result after resumes same_bytes.
               let (high, saves, _) = answers {before = now.cpu.registers} found row resumes in
               goes_back unit calling after high saves same_bytes
@@ -706,23 +707,26 @@ mod _ (link : Loaded) (others : Others) where
                 let (row, asks) = map_service calling.symbol now.cpu.registers calling.asks sized in
                 let is = (maps_with calling.symbol now.cpu.registers _ calling.asks).0 in
                 let entry = entered {r = now.cpu.registers} calling.is_valid calling.at in
-                there link others region (top does called) {now = now} (asks_kernel entry row asks,
-                  (λ error after resumes same_bytes.
-                    let (high, saves, returned) =
-                      answers {before = now.cpu.registers} {after = after.registers} entry row
-                        resumes in
-                    let failed : after.registers.x 0 ≡ map_failed = rw is at returned in
-                    inl (
-                      goes_back does called (ptr null) calling after high saves same_bytes
-                        λ later _. a_word_holds (rw failed omega) (rw failed refl) tt),
-                  λ address block low below after resumes same_bytes.
-                    let (high, saves, returned) =
-                      answers {before = now.cpu.registers} {after = after.registers} entry row
-                        resumes in
-                    let given : after.registers.x 0 ≡ address = rw is at returned in
-                    let kept : or_null (after.registers.x 0) ≡ address =
-                      rw given (grind_qf only below) in
-                    goes_back does called (ptr (pointer_into block address)) calling after high
-                      saves same_bytes
-                      λ later is_public.
-                        a_word_holds (rw kept (omega only below)) kept is_public))))
+                let aligned : now.cpu.registers.sp % 16 ≡ 0 =
+                  omega only (calling.framed.sp, called.1.is_aligned) in
+                there link others region (top does called) {now = now}
+                  (asks_kernel entry aligned row asks,
+                    (λ error after resumes same_bytes.
+                      let (high, saves, returned) =
+                        answers {before = now.cpu.registers} {after = after.registers} entry row
+                          resumes in
+                      let failed : after.registers.x 0 ≡ map_failed = rw is at returned in
+                      inl (
+                        goes_back does called (ptr null) calling after high saves same_bytes
+                          λ later _. a_word_holds (rw failed omega) (rw failed refl) tt),
+                    λ address block low below after resumes same_bytes.
+                      let (high, saves, returned) =
+                        answers {before = now.cpu.registers} {after = after.registers} entry row
+                          resumes in
+                      let given : after.registers.x 0 ≡ address = rw is at returned in
+                      let kept : or_null (after.registers.x 0) ≡ address =
+                        rw given (grind_qf only below) in
+                      goes_back does called (ptr (pointer_into block address)) calling after high
+                        saves same_bytes
+                        λ later is_public.
+                          a_word_holds (rw kept (omega only below)) kept is_public))))

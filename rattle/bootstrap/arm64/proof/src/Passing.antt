@@ -590,7 +590,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             grind_qf only (prepared.target, prepared.registers.words.0 r_target omega,
               prepared.link, can_return.1)) in
         step_det {Holds = Reaches _ _ _} call call cpu.registers.pc cur after prepared.jumps
-          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok (rw same) next
+          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) ok (rw same) next
 
     -- The callee can clobber caller-saved registers. Reclaiming the expression
     -- area still has to preserve X0 and any result written through X8.

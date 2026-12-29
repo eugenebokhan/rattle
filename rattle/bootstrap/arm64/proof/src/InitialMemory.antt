@@ -14,8 +14,8 @@ from RattleBehavior.Behavior use IsSafe, Shows, Source, Status, as_loaded, is_de
 from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Arrays use has_array_layout, own_come_first, pointer_count
 from RattleDarwinProcess.Executable use darwin_launched, darwin_source_of
+from RattleDarwinProcess.Launch use DarwinLaunch, first_ram, inputs_of_launch
 from RattleDarwinProcess.MachO use darwin_page_size
-from RattleDarwinProcess.Process use DarwinLaunch, init_process, inputs_of_launch
 from RattleDenotation.Context use Context, type_layout
 from RattleDenotation.Platform use Event
 from RattleDenotation.Program use Program
@@ -45,7 +45,8 @@ from RattleMemory.Result use Result, done, require, required, undefined, ◌>>=�
 from RattleMini.Item use static_item
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64Proof.InputBounds use Inputs, loaded_inputs, strings, vectors_end
-from RattleMiniArm64Proof.Linker use Loaded, base, core, file, host, of_static, static_location
+from RattleMiniArm64Proof.Linker use
+    Loaded, base, checked, core, file, host, of_static, static_location
 from RattleMiniArm64Proof.LocalRoom use locals_need
 from RattleMiniArm64Proof.Statics use
     Emitted, contents, disjoint, in_image, in_program, own, place, statics
@@ -89,7 +90,7 @@ mod _ (link : Loaded) where
 
   abbrev pub launched : RuntimeConfig → Source
   launched defaults =
-      darwin_launched l (locals_need link).0
+      darwin_launched l (locals_need (checked link)).0
         (darwin_source_of defaults (host link).setting.program link.source.main)
 
   abbrev pub program : Program
@@ -160,14 +161,6 @@ mod _ (link : Loaded) where
   off_stack _ (id, _, _, inl (offset, found, at, size)) _ inside =
       grind_qf only (at, size, in_image link id offset found, inside, stack_range)
   off_stack _ (_, _, _, inr on_stack) _ inside = grind_qf only (on_stack, inside, stack_range)
-
-  pub off_errno : (block : Block)
-      → Resident block
-      → (addr : ℕ) → has_address block addr ≡ true
-      → in_range (range l.errno_addr 4) addr ≡ false
-  off_errno _ (id, _, _, inl (offset, found, at, size)) _ inside =
-      grind_qf only (at, size, (in_image link id offset found).4, inside)
-  off_errno _ (_, _, _, inr on_stack) _ inside = grind_qf only (on_stack, inside, link.valid)
 
   pub all_real : (memory : Memory)
       → Each Resident memory
@@ -273,7 +266,7 @@ mod _ (link : Loaded) where
   abbrev envp : List Constant
   envp = pointers_to (length (terminated l.args)) l.env
 
-  abbrev info : Inputs l (init_process (file link) l).mem.ram
+  abbrev info : Inputs l (first_ram (file link) l)
   info = loaded_inputs link.dest (file link) l link.valid
 
   pub after_vectors : vectors_end l ≤ strings l

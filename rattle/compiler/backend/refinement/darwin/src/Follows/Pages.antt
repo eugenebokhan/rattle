@@ -1,0 +1,411 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls that change pages. The main thread's first call also stands for the claim of its stack.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleBehavior.Behavior use Ledger, refused_map
+from RattleDarwinProcess.Dyld use
+    PageProt, prot_none, prot_rw, sym_mmap, sym_munmap, sym_pthread, thread_self
+from RattleDarwinProcess.Follows.Calls use
+    Enters, Worked, asks_for, fails_so, sound_inside, still_amid, works
+from RattleDarwinProcess.Follows.Frame use
+    Amid, MayTouch, amid, at_other_twice, at_own, is_used, known_is_used, moves_on, still_unborn,
+    unclaimed_stays, unused
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    IsHome, Layout, Reached, SharedProcess, Tied, area_of, claimed_stack, is_known, is_present, owns
+from RattleDarwinProcess.LibSystem use is_anonymous_map, map_failed
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use DarwinProcess, failed, own_handle, pages_at, ready
+from RattleDarwinProcess.Services use is_on_own_stack, own_service
+from RattleFunction.Processor use pages_16k
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use end_of, in_range, range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Kernel use Service, claims_stack, maps, unmaps
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use answered, charged, entered, in_kernel, working
+from RattleThreads.Runs use kernel_step, steps_append
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+    (own : p.tasks id ≡ ready before) (its : s.tasks id ≡ Shared.ready before)
+    (home : IsHome link (area_of link p id) id before) where
+  alive : s.ended ≡ none
+  alive = tied.agrees.both_go_on.1
+
+  present : is_present (p.tasks id) ≡ true
+  present = rw own refl
+
+  -- What a change of pages does at one address.
+  data Repaged (perms : ℕ → PageProt) (mapped : ℕ → Bool) (ram seen : ℕ → ℕ) (address : ℕ)
+      : Type 0 where
+    stays_so :
+        perms address ≡ p.perms address
+        → mapped address ≡ s.mapped address
+        → ram address ≡ p.memory.ram address
+        → seen address ≡ s.memory.ram address
+        → Repaged perms mapped ram seen address
+    is_new :
+        p.perms address ≡ prot_none
+        → perms address ≡ prot_rw
+        → mapped address ≡ true
+        → ram address ≡ seen address
+        → Repaged perms mapped ram seen address
+    is_gone :
+        s.mapped address ≡ true
+        → mapped address ≡ false
+        → ram address ≡ p.memory.ram address
+        → Repaged perms mapped ram seen address
+
+  repages :
+      {perms : ℕ → PageProt} {mapped leaving : ℕ → Bool} {ram seen : ℕ → ℕ}
+      {ledger charged : Ledger} {stable : ThreadId → ℕ → Bool}
+      {tasks : ThreadId → Shared.Task (arm64 link.abi)}
+      → ((other : ThreadId) → ¬ (other ≡ id) → tasks other ≡ s.tasks other)
+      → ((address : ℕ) → Repaged perms mapped ram seen address)
+      → ((address : ℕ) → leaving address ≡ false)
+      → charged ≡ ledger
+      → Amid link left
+          (record p { perms = perms; memory.ram = ram; ledger = ledger })
+          (record s {
+            tasks = tasks;
+            memory.ram = seen;
+            mapped = mapped;
+            leaving = leaving;
+            stable = stable;
+            ledger = charged;
+          })
+          id
+  repages {perms} {mapped} {leaving} {ram} {seen} others at none_leaves same_ledger =
+      moves_on (amid tied id) reached touches
+        (λ other differ.
+          inl (record { task = refl; area = refl; shared = others other differ; buffer = refl }))
+        (record {
+          layout = record {
+            loaded =
+                λ address inside. (loaded_stays address inside).0 ∙ layout.loaded address inside;
+            in_use = λ address. in_use address (at address);
+            handle = λ address here. kept address (at address) (layout.handle address here);
+            owned = λ other address its_own.
+                let (is_rw, unknown, elsewhere) = layout.owned other address its_own in
+                let (now_rw, now_unknown) = kept address (at address) (is_rw, unknown) in
+                (now_rw, now_unknown, elsewhere);
+            apart = layout.apart;
+            unclaimed = λ address free inside.
+                let (is_rw, unknown, elsewhere, unowned) = layout.unclaimed address free inside in
+                let (now_rw, now_unknown) = kept address (at address) (is_rw, unknown) in
+                (now_rw, now_unknown, elsewhere, unowned);
+          };
+          same_ram = λ address. same_ram address (at address);
+          constant = λ address inside sealed.
+              (loaded_stays address inside).1 ∙ tied.agrees.constant address inside sealed;
+          fresh_stack = λ address free inside. elim (touches address) [
+            | inl same ↦
+                subst (λ n. n < 256) (sym same) (tied.agrees.fresh_stack address free inside)
+            | inr touched ↦
+                absurd (unclaimed_stays {id = id} tied.agrees address free inside touched)
+          ];
+          same_buffers = tied.agrees.same_buffers;
+          same_count = tied.agrees.same_count;
+          has_main = tied.agrees.has_main;
+          unborn = still_unborn tied.agrees present others;
+          same_trace = tied.agrees.same_trace;
+          same_ledger = same_ledger;
+          is_set_up = tied.agrees.is_set_up;
+          keeps_all = none_leaves;
+          both_go_on = tied.agrees.both_go_on;
+          no_kill = tied.agrees.no_kill;
+        })
+    where
+      layout : Layout link p.perms s.mapped (owns link p) s.has_stack
+      layout = tied.agrees.layout
+
+      touches : (address : ℕ) → (ram address ≡ p.memory.ram address) ⊎ MayTouch link p s id address
+      touches address = elim (at address) [
+        | stays_so _ _ same _ ↦ inl same
+        | is_new free _ _ _ ↦ inr (unused free)
+        | is_gone _ _ same ↦ inl same
+      ]
+
+      loaded_stays : (address : ℕ)
+          → link.host.is_loaded address ≡ true
+          → (perms address ≡ p.perms address) × (ram address ≡ p.memory.ram address)
+      loaded_stays address inside = elim (at address) [
+        | stays_so same _ same_ram _ ↦ (same, same_ram)
+        | is_new free _ _ _ ↦ absurd (known_is_used tied.agrees address (grind_qf only inside) free)
+        | is_gone was _ _ ↦ absurd (grind_qf only (inside, (layout.in_use address was).1))
+      ]
+
+      in_use : (address : ℕ)
+          → Repaged perms mapped ram seen address
+          → mapped address ≡ true
+          → (perms address ≡ prot_rw) × (link.host.is_loaded address ≡ false)
+      in_use address (stays_so same same_map _ _) inside =
+          let (is_rw, apart) = layout.in_use address (sym same_map ∙ inside) in
+          (same ∙ is_rw, apart)
+      in_use address (is_new free is_rw _ _) _ = (is_rw,
+          by_test (link.host.is_loaded address)
+            (λ inside. absurd (known_is_used tied.agrees address (grind_qf only inside) free))
+            λ apart. apart)
+      in_use address (is_gone _ gone _) inside = absurd (cc only (gone, inside))
+
+      kept : (address : ℕ)
+          → Repaged perms mapped ram seen address
+          → (p.perms address ≡ prot_rw) × (is_known link s.mapped address ≡ false)
+          → (perms address ≡ prot_rw) × (is_known link mapped address ≡ false)
+      kept address (stays_so same same_map _ _) (is_rw, unknown) =
+          (same ∙ is_rw, grind_qf only (same_map, unknown))
+      kept address (is_new free _ _ _) (is_rw, _) = absurd (is_used is_rw free)
+      kept address (is_gone was _ _) (_, unknown) = absurd (grind_qf only (was, unknown))
+
+      same_ram : (address : ℕ)
+          → Repaged perms mapped ram seen address
+          → is_known link mapped address ≡ true
+          → ram address ≡ seen address
+      same_ram address (stays_so _ same_map same same_seen) known =
+          same ∙ tied.agrees.same_ram address (grind_qf only (same_map, known)) ∙ sym same_seen
+      same_ram address (is_new _ _ _ same) _ = same
+      same_ram address (is_gone was gone _) known =
+          absurd (grind_qf only (gone, known, (layout.in_use address was).1))
+
+  pub maps_too : (start : ℕ)
+      → Enters link.launch p id before sym_mmap
+      → is_anonymous_map before ≡ true
+      → 0 < before.x 1
+      → start % darwin_page_size ≡ 0
+      → 2 ^ 32 ≤ start
+      → end_of (pages_at start before) ≤ 2 ^ 47 - darwin_page_size
+      → ((address : ℕ)
+          → in_range (pages_at start before) address ≡ true
+          → p.perms address ≡ prot_none)
+      → Worked link left s id before start (record p {
+        perms =
+            λ address. cond (in_range (pages_at start before) address) prot_rw (p.perms address);
+        memory.ram =
+            λ address. cond (in_range (pages_at start before) address) 0 (p.memory.ram address);
+        ledger = charged pages_16k p.ledger (maps (before.x 1));
+      })
+  maps_too start calls is_anonymous has_size is_aligned is_high is_low free =
+      works tied reached its home calls.found refl calls.is_aligned
+        (grind_qf only (is_anonymous, has_size)) refl
+        (steps_append (kernel_step alive (at_own s.tasks id first) Shared.reserves_pages) (
+          kernel_step alive (at_own (assigned s.tasks id first) id second) (
+            Shared.grants_pages start is_aligned (omega only is_high) (omega only is_low)
+              λ address inside.
+                by_test (is_known link s.mapped address)
+                  (λ known. absurd (known_is_used tied.agrees address known (free address inside)))
+                  λ unknown. grind_qf only (unknown, tied.agrees.keeps_all address))))
+        (at_own (assigned (assigned s.tasks id first) id second) id third)
+        (repages
+          (λ other differ. let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl)
+          (λ address.
+            by_test (in_range (pages_at start before) address)
+              (λ inside.
+                is_new (free address inside) (rw inside refl) (rw inside refl) (rw inside refl))
+              λ outside.
+                stays_so (rw outside refl) (rw outside refl) (rw outside refl) (rw outside refl))
+          tied.agrees.keeps_all
+          (ap (λ ledger. charged pages_16k ledger (maps (before.x 1))) tied.agrees.same_ledger))
+        present calls.is_drained home refl
+    where
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before (maps (before.x 1)) entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before (maps (before.x 1)) working
+
+      third : Shared.Task (arm64 link.abi)
+      third = in_kernel before (maps (before.x 1)) (answered (pos start))
+
+  pub refuses_to_map : (error : ℕ)
+      → Enters link.launch p id before sym_mmap
+      → is_anonymous_map before ≡ true
+      → Worked link left s id before map_failed (
+          failed link.launch before error (record p {
+            ledger = record (charged pages_16k p.ledger (maps (before.x 1))) {
+              refused_maps = λ has_size.
+                  p.ledger.refused_maps has_size
+                  + refused_map darwin_page_size has_size (before.x 1);
+            };
+          }))
+  refuses_to_map error calls is_anonymous =
+      let (service, is) = asks_for tied reached its home calls.found refl calls.is_aligned in
+      let has_size : ltb 0 (before.x 1) ≡ true = grind_qf only (is, is_anonymous) in
+      fails_so reached error (
+        works tied reached its home calls.found refl calls.is_aligned
+          (grind_qf only (is_anonymous, has_size)) refl
+          (kernel_step alive (at_own s.tasks id first) (Shared.refuses_pages error))
+          (at_own (assigned s.tasks id first) id second)
+          (still_amid tied reached present (at_other_twice s.tasks id first second)
+            (ap
+              (λ (ledger : Ledger). record (charged pages_16k ledger (maps (before.x 1))) {
+                refused_maps = λ has_size.
+                    ledger.refused_maps has_size
+                    + refused_map darwin_page_size has_size (before.x 1);
+              })
+              tied.agrees.same_ledger)
+            tied.agrees.is_set_up)
+          present calls.is_drained home refl)
+    where
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before (maps (before.x 1)) entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before (maps (before.x 1)) (answered (negsuc error))
+
+  pub unmaps_too : {value : ℕ}
+      → Enters link.launch p id before sym_munmap
+      → before.x 0 % darwin_page_size ≡ 0
+      → 0 < before.x 1
+      → Worked link left s id before value (record p {
+        perms = λ address.
+            cond (in_range (pages_at (before.x 0) before) address) prot_none (p.perms address);
+        ledger = charged pages_16k p.ledger (unmaps (range (before.x 0) (before.x 1)));
+      })
+  unmaps_too calls is_aligned has_size =
+      let asks : own_service link.setup sym_munmap before ≡ some service =
+        grind_qf only (is_aligned, has_size) in
+      let sound = sound_inside tied reached its home calls.found refl calls.is_aligned asks refl in
+      works tied reached its home calls.found refl calls.is_aligned asks refl
+        (kernel_step alive (at_own s.tasks id first)
+          (Shared.removes_pages (pos 0) (tied.agrees.same_buffers id ∙ calls.is_drained)))
+        (at_own (assigned s.tasks id first) id second)
+        (repages (at_other_twice s.tasks id first second)
+          (λ address.
+            by_test (in_range (pages_at (before.x 0) before) address)
+              (λ inside.
+                let there = sound.unmapping address (rw (at_own s.tasks id first) inside) in
+                is_gone (grind_qf only (there, tied.agrees.keeps_all address)) (rw inside refl)
+                  refl)
+              λ outside. stays_so (rw outside refl) (rw outside refl) refl refl)
+          (λ address. grind_qf only (tied.agrees.keeps_all address))
+          (ap (λ ledger. charged pages_16k ledger service) tied.agrees.same_ledger))
+        present calls.is_drained home tt
+    where
+      service : Service
+      service = unmaps (range (before.x 0) (before.x 1))
+
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before service entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before service (answered (pos 0))
+
+  pub refuses_to_unmap : {value : ℕ} (error : ℕ)
+      → Enters link.launch p id before sym_munmap
+      → Worked link left s id before value (
+          failed link.launch before error (record p {
+            ledger = charged pages_16k p.ledger (unmaps (range (before.x 0) (before.x 1)));
+          }))
+  refuses_to_unmap error calls =
+      let (it, is) = asks_for tied reached its home calls.found refl calls.is_aligned in
+      let asks : own_service link.setup sym_munmap before ≡ some service = grind_qf only is in
+      fails_so reached error (
+        works tied reached its home calls.found refl calls.is_aligned asks refl
+          (kernel_step alive (at_own s.tasks id first)
+            (Shared.keeps_pages (negsuc error) (tied.agrees.same_buffers id ∙ calls.is_drained)))
+          (at_own (assigned s.tasks id first) id second)
+          (still_amid tied reached present (at_other_twice s.tasks id first second)
+            (ap (λ ledger. charged pages_16k ledger service) tied.agrees.same_ledger)
+            tied.agrees.is_set_up)
+          present calls.is_drained home tt)
+    where
+      service : Service
+      service = unmaps (range (before.x 0) (before.x 1))
+
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before service entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before service (answered (negsuc error))
+
+  pub claims_too : {value : ℕ}
+      → Enters link.launch p id before (sym_pthread thread_self)
+      → is_on_own_stack link.setup.main_pointer before ≡ false
+      → value ≡ own_handle link.launch before
+      → Worked link left s id before value p
+  claims_too calls elsewhere told =
+      works tied reached its home calls.found refl calls.is_aligned (rw elsewhere refl) refl
+        (kernel_step alive (at_own s.tasks id first) (
+          Shared.grants_stack p.memory.ram λ address inside.
+            let place = tied.agrees.layout.unclaimed address free inside in
+            (grind_qf only place, tied.agrees.fresh_stack address free inside)))
+        (at_own (assigned s.tasks id first) id second)
+        (moves_on (amid tied id) reached (λ _. inl refl)
+          (λ other differ. inl (record {
+            task = refl;
+            area = refl;
+            shared = at_other_twice s.tasks id first second other differ;
+            buffer = refl;
+          }))
+          (record {
+            layout = record {
+              loaded = layout.loaded;
+              in_use = λ address inside.
+                  let (is_rw, unknown, _, _) = layout.unclaimed address free inside in
+                  (is_rw, grind_qf only unknown);
+              handle = λ address here.
+                  let (is_rw, unknown) = layout.handle address here in
+                  (is_rw,
+                    by_test (in_range (claimed_stack link) address)
+                      (λ inside. grind_qf only (here, layout.unclaimed address free inside))
+                      λ outside. grind_qf only (unknown, outside));
+              owned = λ other address its_own.
+                  let (is_rw, unknown, apart) = layout.owned other address its_own in
+                  (is_rw,
+                    by_test (in_range (claimed_stack link) address)
+                      (λ inside.
+                        let (_, _, _, unowned) = layout.unclaimed address free inside in
+                        absurd (cc only (unowned other, its_own)))
+                      λ outside. grind_qf only (unknown, outside),
+                    apart);
+              apart = layout.apart;
+              unclaimed = λ _ never. absurd (cc only never);
+            };
+            same_ram = λ address known.
+                by_test (in_range (claimed_stack link) address) (λ inside. rw inside refl)
+                  λ outside.
+                    rw outside (tied.agrees.same_ram address (grind_qf only (known, outside)));
+            constant = tied.agrees.constant;
+            fresh_stack = λ _ never. absurd (cc only never);
+            same_buffers = tied.agrees.same_buffers;
+            same_count = tied.agrees.same_count;
+            has_main = tied.agrees.has_main;
+            unborn = still_unborn tied.agrees present (at_other_twice s.tasks id first second);
+            same_trace = tied.agrees.same_trace;
+            same_ledger = tied.agrees.same_ledger;
+            is_set_up = tied.agrees.is_set_up;
+            keeps_all = tied.agrees.keeps_all;
+            both_go_on = tied.agrees.both_go_on;
+            no_kill = tied.agrees.no_kill;
+          }))
+        present calls.is_drained home (λ _. refl, told ∙ sym (link.handle_of before.tpidrro))
+    where
+      layout : Layout link p.perms s.mapped (owns link p) s.has_stack
+      layout = tied.agrees.layout
+
+      service : Service
+      service = claims_stack (link.setup.main_stack.start - 4096)
+
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before service entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before service (answered (negsuc 21))
+
+      free : s.has_stack ≡ false
+      free =
+          ((sound_inside tied reached its home calls.found refl calls.is_aligned (rw elsewhere refl)
+              refl).claims_once
+            before _ (at_own s.tasks id first)).0

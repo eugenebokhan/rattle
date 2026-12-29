@@ -17,66 +17,67 @@ from RattleDarwinProcess.Dyld use
     LibSysSym, TrampolineTable, sym_exit, sym_mmap, sym_munmap, sym_pthread, sym_pthread_create,
     sym_pthread_detach, sym_pthread_exit, sym_signal, thread_self
 from RattleDarwinProcess.LibSystem use
-    asked_by, holds_words, is_anonymous_map, map_failed, own_stack_end, posix_row_of,
-    preserves_aapcs64, result_value, returned_bits, sig_ign, sigpipe, thread_value, wait_call,
-    wake_call, wakes_every
+    WaitCall, holds_words, is_anonymous_map, map_failed, own_stack_end, posix_row_of,
+    preserves_aapcs64, result_value, returned_bits, room_below, sig_ign, sigpipe, thread_value,
+    transfer_at, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleFunction.Processor use Image
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleThreads.Buffers use IsPlain, lets_write
 from RattleThreads.Kernel use
-    Kernel, Service, Transfer, claims_stack, ends_process, ends_thread, finds_transfer, maps,
-    pauses, sets_up, starts_thread, unmaps, waits, wakes
+    Kernel, Service, claims_stack, ends_process, ends_thread, finds_transfer, maps, pauses, sets_up,
+    starts_thread, unmaps, waits, wakes
 from native.Bool use eqb, leb, ltb
-from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
-from std.List use [], ◌++◌, ◌∷◌
+from std.List use [], ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
-
--- The stack holds a variadic argument, so the call reads that along with its buffers.
-abbrev pub transfer_at : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer
-transfer_at row r bytes =
-    let passed = cond row.last_is_variadic [ range r.sp 8 ] [] in
-    bind (asked_by row r bytes)
-      λ it. some (record it { sent = passed ++ it.sent; unshown = length passed })
 
 -- What stays fixed around the calls: Darwin's choices at launch, and two facts of the linked code.
 pub record Setup : Type 0 where
   pub main_stack : Range  -- what the main thread may use, below what the launch put there
   pub known_stack : Range  -- all of that thread's stack, as libpthread tells it
+  pub main_pointer : ℕ  -- what TPIDRRO holds on that thread
   pub handle_of : (thread_pointer : ℕ) → ℕ
   pub new_handle : ℕ  -- where `_pthread_create` leaves a thread's id, which nobody reads
+  pub call_site : DarwinRow → ℕ  -- where the only call of a row's function goes back to
   pub failure_size : DarwinRow → ℕ
 
-abbrev pub is_on_own_stack : Registers → Bool
-is_on_own_stack r = in_range (own_stack_end r.tpidrro) r.sp
+-- Whether a thread that the program started still runs on the stack that libpthread gave it.
+abbrev pub is_on_own_stack : (main_pointer : ℕ) → Registers → Bool
+is_on_own_stack main_pointer r =
+    not (eqb r.tpidrro main_pointer) && in_range (own_stack_end r.tpidrro) r.sp
 
 abbrev pub passes_own : Setup → Registers → Bool
 passes_own setup r = eqb (r.x 0) (setup.handle_of r.tpidrro)
 
 -- The entry code first asks who it is, which stands for the claim of its stack. That it ignores a
 -- signal, which it does last, stands for the settings that a process needs before its first transfer.
+abbrev pub wait_service : WaitCall → Service
+wait_service it =
+    waits it.address (trunc 32 it.expected) (std.Option.map (λ _. range 0 0) it.timeout)
+
 abbrev pub own_service : Setup → LibSysSym → Registers → Option Service
-own_service _ sym_mmap r =
-    only_if (is_anonymous_map r && eqb (r.x 2) 3 && ltb 0 (r.x 1)) (maps (r.x 1))
+own_service _ sym_mmap r = only_if (is_anonymous_map r && ltb 0 (r.x 1)) (maps (r.x 1))
 own_service _ sym_munmap r =
     only_if (eqb (r.x 0 % darwin_page_size) 0 && ltb 0 (r.x 1)) (unmaps (range (r.x 0) (r.x 1)))
-own_service setup (sym_pthread thread_self) r =
-    some (cond (is_on_own_stack r) pauses (claims_stack (setup.main_stack.start - 4096)))
-own_service setup (sym_pthread _) r = only_if (passes_own setup r) pauses
+own_service setup (sym_pthread thread_self) r = some (
+    cond (is_on_own_stack setup.main_pointer r) pauses
+      (claims_stack (setup.main_stack.start - 4096)))
+own_service setup (sym_pthread _) r =
+    only_if (eqb r.tpidrro setup.main_pointer && passes_own setup r) pauses
 own_service _ sym_signal r =
     only_if (eqb (trunc 32 (r.x 0)) sigpipe && eqb (r.x 1) sig_ign) (sets_up (range 0 0))
 own_service setup sym_pthread_create r =
     only_if (eqb (r.x 0) setup.new_handle && eqb (r.x 1) 0 && eqb (r.x 2 % 4) 0) starts_thread
-own_service setup sym_pthread_detach r = only_if (is_on_own_stack r && passes_own setup r) pauses
-own_service _ sym_pthread_exit r = only_if (is_on_own_stack r) ends_thread
+own_service setup sym_pthread_detach r =
+    only_if (is_on_own_stack setup.main_pointer r && passes_own setup r) pauses
+own_service setup sym_pthread_exit r = only_if (is_on_own_stack setup.main_pointer r) ends_thread
 own_service _ sym_exit r = some (ends_process (exited (r.x 0 % 256)))
 own_service _ symbol r = elim (wait_call symbol r) [
-  | some it ↦
-      some (waits it.address (trunc 32 it.expected) (std.Option.map (λ _. range 0 0) it.timeout))
+  | some it ↦ some (wait_service it)
   | none ↦ do some (wakes (← wake_call symbol r) (cond (wakes_every symbol r) none (some 1)))
 ]
 
@@ -89,7 +90,7 @@ abbrev pub OwnAnswer : Setup → LibSysSym → (before : Registers) (result : �
 OwnAnswer _ sym_mmap _ (pos start) returned = returned ≡ start
 OwnAnswer _ sym_mmap _ (negsuc _) returned = returned ≡ map_failed
 OwnAnswer setup (sym_pthread thread_self) before result returned =
-    (is_on_own_stack before ≡ false → result ≡ negsuc 21)
+    (is_on_own_stack setup.main_pointer before ≡ false → result ≡ negsuc 21)
     × (returned ≡ setup.handle_of before.tpidrro)
 OwnAnswer setup (sym_pthread query) before _ returned =
     returned ≡ thread_value query (setup.handle_of before.tpidrro) setup.known_stack
@@ -100,14 +101,10 @@ OwnAnswer _ sym_pthread_create _ (negsuc _) returned = eqb (trunc 32 returned) 0
 OwnAnswer _ _ _ _ _ = Unit
 
 -- A new thread starts at the function that `_pthread_create` got, on libpthread's stack for it.
-pub record Forks (parent child : Registers) : Type 0 where
+pub record Forks (main_pointer : ℕ) (parent child : Registers) : Type 0 where
   pub starts : (child.pc ≡ parent.x 2) × (child.x 0 ≡ parent.x 3)
   pub words : (holds_words child ≡ true) × (child.sp < 2 ^ 64)
-  pub has_stack : (child.sp % 16 ≡ 0) × (is_on_own_stack child ≡ true)
-
--- How much of its caller's stack a call may use.
-abbrev pub call_room : ℕ
-call_room = 4048
+  pub has_stack : (child.sp % 16 ≡ 0) × (is_on_own_stack main_pointer child ≡ true)
 
 -- While libSystem goes back to an address, PC is this far above it, where no instruction is.
 abbrev pub on_the_way : ℕ
@@ -118,41 +115,48 @@ gone_back r = record r { pc = r.pc - on_the_way }
 
 -- What a call may have overwritten by the time it goes back. The stack that libpthread gives a
 -- thread is no part of the memory that the proof about threads knows.
-abbrev pub spoils : Registers → (address : ℕ) → Bool
-spoils r address = not (is_on_own_stack r) && leb r.sp (address + call_room) && ltb address r.sp
+abbrev pub spoils : (main_pointer : ℕ) → Registers → (address : ℕ) → Bool
+spoils main_pointer r address =
+    not (is_on_own_stack main_pointer r) && in_range (room_below r) address
 
-abbrev pub going_back : Outside
-going_back = record {
+abbrev pub going_back : (main_pointer : ℕ) → Outside
+going_back main_pointer = record {
   MayRun = λ rights cpu.
       on_the_way ≤ cpu.registers.pc
       × IsPlain rights
-      × ((address : ℕ) → spoils cpu.registers address ≡ true → lets_write rights address ≡ true);
+      × ((address : ℕ)
+          → spoils main_pointer cpu.registers address ≡ true
+          → lets_write rights address ≡ true);
   Step = λ before after.
       (after.registers ≡ gone_back before.registers)
       × ((address : ℕ)
-          → spoils before.registers address ≡ false
+          → spoils main_pointer before.registers address ≡ false
           → after.bytes address ≡ before.bytes address);
 }
 
 mod _ (table : TrampolineTable) (setup : Setup) where
   abbrev pub service_of : Image → Registers → Option Service
   service_of image r = elim (table.resolve r.pc) [
-    | some symbol ↦ elim (posix_row_of symbol) [
-      | some row ↦ only_if (not row.exits) (finds_transfer (transfer_at row r))
-      | none ↦ own_service setup symbol r
-    ]
+    | some symbol ↦
+        cond (eqb (r.sp % 16) 0)
+          (elim (posix_row_of symbol) [
+            | some row ↦
+                only_if (not row.exits && eqb (r.x 30) (setup.call_site row))
+                  (finds_transfer (transfer_at row r))
+            | none ↦ own_service setup symbol r
+          ])
+          none
     | none ↦ bind (bind (fetch_word image r.pc) decode) trap_service
   ]
 
   abbrev pub service_at : Image → Registers → Option Service
   service_at image r = cond (leb on_the_way r.pc) none (service_of image r)
 
-  -- After a failed call, a wrapper gives back its variadic argument's room and asks for `errno`.
-  -- No other code sees `errno`, so here all that is one step, which ends this far on.
+  -- After a failed call, a wrapper asks for `errno`. No other code sees `errno`, so here all that is
+  -- part of the call, which goes back this far on.
   abbrev pub past_failure : DarwinRow → Registers → Registers
   past_failure row r = record r {
     x = λ i. cond (eqb i 30) (r.x 30 + setup.failure_size row) (r.x i);
-    sp = r.sp + cond row.last_is_variadic 16 0;
   }
 
   abbrev pub RowAnswers : DarwinRow → (before : Registers) (result : ℤ) (after : Registers) → Type 0
@@ -182,5 +186,5 @@ mod _ (table : TrampolineTable) (setup : Setup) where
   darwin_kernel image abi = record {
     service_at = service_at image;
     Resumes = Resumes;
-    Forks = Forks;
+    Forks = Forks setup.main_pointer;
   }

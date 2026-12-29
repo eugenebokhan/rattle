@@ -33,14 +33,14 @@ from RattleMiniArm64Proof.Waiting use
     jumped, pops, push4, sets, tail, wrote
 from RattleMiniProof.Machine.Placed use past, size_of-join
 from native.Bool use eqb
-from std.Bool use cond, false, not, true, ◌&&◌
+from std.Bool use cond, false, not, true
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- The size that an anonymous read-write mapping asks for.
 abbrev pub asked_pages : LibSysSym → Registers → Option ℕ
-asked_pages sym_mmap r = only_if (is_anonymous_map r && eqb (r.x 2) 3) (r.x 1)
+asked_pages sym_mmap r = only_if (is_anonymous_map r) (r.x 1)
 asked_pages _ _ = none
 
 -- The address and size that an unmapping names. The kernel refuses an empty one.
@@ -50,8 +50,8 @@ given_pages _ _ = none
 
 pub maps_with : (symbol : LibSysSym) (r : Registers) (size : ℕ)
     → asked_pages symbol r ≡ some size
-    → (symbol ≡ sym_mmap) × (is_anonymous_map r ≡ true) × (r.x 2 ≡ 3) × (r.x 1 ≡ size)
-maps_with sym_mmap _ _ asks = (refl, grind_qf only asks, grind_qf only asks, grind_qf only asks)
+    → (symbol ≡ sym_mmap) × (is_anonymous_map r ≡ true) × (r.x 1 ≡ size)
+maps_with sym_mmap _ _ asks = (refl, grind_qf only asks, grind_qf only asks)
 maps_with _ _ _ asks = absurd (none-ne-some _ asks)
 
 pub unmaps_with : (symbol : LibSysSym) (r : Registers) (address size : ℕ)
@@ -134,7 +134,7 @@ mod _ (link : Loaded) (stack : Range) where
         let x0 = here.holds 0 omega in
         let keeps = λ (r : Registers). r in
         goes link stack test (record now.cpu.registers { pc = pc + 4; nzcv = flags }) args here
-          test_at (rt_add_sub_imm 1 sub 1 0 imm 0 31) (λ _ never. never) ran refl
+          test_at (rt_add_sub_imm 1 sub 1 0 imm 0 31) ran refl
           (record {
             words = here.framed.words;
             sp = refl;
@@ -155,7 +155,7 @@ mod _ (link : Loaded) (stack : Range) where
                   (then : (n2 : State (cpu link)) → At link stack origin n2 args to → Goal n2).
                 RattleMiniArm64Proof.Step.step_det {Holds = Goal} skip skip _ n1
                   (record n1.cpu { registers = record r { pc = to } }) skip_at (rt_branch_cond 2 ne)
-                  (λ _ never. never) ok at1.at
+                  ok at1.at
                   (then _ (
                     jumped link stack to at1 (RattleMiniArm64Proof.Services.stepped link stack n1 _)
                       refl refl)) in

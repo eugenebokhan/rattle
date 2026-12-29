@@ -140,9 +140,6 @@ store_below w base depth rs =
     sub_imm scratch0 base depth scratch0
     ++ emit (load_store (width_size w) store_m (unsigned_off 0) scratch0 rs)
 
-unfoldable pub load_above : Width → (base offset rd : ℕ) → Code
-load_above w base offset rd = load_at w false base offset rd
-
 unfoldable pub store_above : Width → (base offset rs : ℕ) → Code
 store_above w base offset rs = store_at w base offset rs
 

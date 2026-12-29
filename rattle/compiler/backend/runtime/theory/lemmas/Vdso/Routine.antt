@@ -45,7 +45,7 @@ from RattleThreads.Stubs use HasBuilt, OnResult, Requests
 from native.Bool use leb
 from std.Bool use Bool, false, not, true, ◌&&◌
 from std.List use [], map, ◌∷◌
-from std.Option use some
+from std.Option use some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub returns_inside :
@@ -227,11 +227,13 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           let slot : rsp - 8 - 8 - 4088 + 4096 - 8 ≡ rsp - 8 - 8 = omega only bounds in
           (built.has_clock.serves waiting at_clock
               ∙ rw (shows.register, it.has_words.0, it.has_words.1, it.has_words.2, is_usable),
-            (λ _ never. cc only never, (omega only,
+            (λ _ never. cc only never,
+            λ _ same. (omega only,
               ap (long_at s.bytes) slot
                 ∙ sym (load_is_long s.bytes _ (it.are_bytes has_image.0))
                 ∙ it.has_return
-                ∙ is_return),
+                ∙ is_return
+                ∙ some-injective _ _ same),
             λ result is_result after resumes same.
               let (is_back, has_result, pops, keeps) =
                 built.has_clock.returns waiting after.registers result at_clock resumes in

@@ -13,16 +13,12 @@ from RattleIeee.Compare use eq, lt
 from RattleIeee.Float use
     Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, nan, neg
 from RattleIeee.Round use round
-from RattleIntegers.Integer use pos
 from native.Bool use eqb, leb, ltb
 from native.List use drop, get_or, take
 from std.Bool use cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 
 -- ## 128-bit lane packing and unpacking
-
-abbrev pub lane_bits_of : (count : ℕ) → ℕ
-lane_bits_of count = 128 / count
 
 abbrev pub get_lane : (bits vec index : ℕ) → ℕ
 get_lane bits vec index = trunc bits (trunc 128 vec / 2 ^ (bits * index))
@@ -67,9 +63,6 @@ fp_load fmt value = of_bits fmt (trunc (fp_bits fmt) value)
 
 abbrev pub fp_store : Format → Float → ℕ
 fp_store fmt f = trunc (fp_bits fmt) (to_bits fmt f)
-
-abbrev pub fp_store_scalar : Format → Float → ℕ
-fp_store_scalar = fp_store
 
 abbrev pub fp_add : Format → ℕ → ℕ → ℕ
 fp_add fmt a b = fp_store fmt (add fmt (fp_load fmt a) (fp_load fmt b))

@@ -4,23 +4,22 @@
 -- Under plain rights an instruction changes only bytes that it may write, and it does the same if it
 -- may access more.
 
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
 from RattleArm64.Step use
-    ExclusiveMonitor, MayRun, Registers, Step, addr_of_mode, all_read, all_write, bits_of,
-    exclusive_result, exec_instr, is_stxr_fail, pair_addr, read_sp, sp_aligned, step_outcome,
-    store_value
-use RattleArm64.Syntax as A64
-from RattleArm64.Syntax use Instr, atomic_size_bytes
-from RattleArm64.Words use decode_bit_masks, trunc, write_le, write_le_outside
+    Effect, MayRun, Registers, Step, Write, acquires, all_read, all_write, effect, exchanges,
+    exec_instr, loads, may_load, may_store, outcome, permits, releases, step_outcome, stores,
+    with_stores, written
+from RattleArm64.Syntax use Instr
+from RattleArm64.Words use write_le_outside
 from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use is_some
 from RattleMachine.Proofs.Progress use by_option
-from native.Bool use all_below_of_forall, eqb, of_all_below
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
-from std.Logic use inl, inr
-from std.Option use Option, none, some, some-injective
+from native.Bool use all_below_of_forall, of_all_below
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some, some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub Within : (small large : ℕ → Bool) → Type 0
@@ -29,11 +28,15 @@ Within small large = (address : ℕ) → small address ≡ true → large addres
 abbrev pub SameOutside : (part : ℕ → Bool) (old new : ℕ → ℕ) → Type 0
 SameOutside part old new = (address : ℕ) → part address ≡ false → new address ≡ old address
 
-keeps_bytes : {part : ℕ → Bool} (i : Instr) (cpu after : Cpu Registers)
-    → is_stxr_fail i cpu after
-    → SameOutside part cpu.bytes after.bytes
-keeps_bytes (A64.store_exclusive _ _ _ _ _) _ _ failed = λ _ _. rw failed refl
-keeps_bytes _ _ _ never = absurd never
+-- An instruction runs if it has an effect that its rights permit.
+pub effect_of : (rights : Rights) (instr : Instr) (cpu : Cpu Registers)
+    → is_some (exec_instr rights instr cpu) ≡ true
+    → (it : Effect) × (effect instr cpu.registers ≡ some it) × (permits rights it ≡ true)
+effect_of rights instr cpu runs =
+    by_option (effect instr cpu.registers) (λ missing. absurd (grind_qf only (rw missing at runs)))
+      λ it found.
+        by_test (permits rights it) (λ allowed. (it, found, allowed))
+          λ refused. absurd (grind_qf only (rw (found, refused) at runs))
 
 mod _ {readable writable may_read may_write : ℕ → Bool} (reads_less : Within readable may_read)
     (writes_less : Within writable may_write) where
@@ -58,223 +61,84 @@ mod _ {readable writable may_read may_write : ℕ → Bool} (reads_less : Within
           writes_less (address + i)
             (of_all_below size (λ i. writable (address + i)) allowed i below)
 
-  stores : (size value address : ℕ) (bytes : ℕ → ℕ)
-      → all_write few address size ≡ true
-      → SameOutside writable bytes (write_le size value address bytes)
-  stores size value address bytes allowed a outside =
-      by_test (in_range (range address size) a)
+  loads_more : (parts : List Range) → may_load few parts ≡ true → may_load more parts ≡ true
+  loads_more [] _ = refl
+  loads_more (part ∷ parts) allowed =
+      rw (loads_more parts (grind_qf only allowed),
+          reads_more part.start part.size (grind_qf only allowed))
+        refl
+
+  stores_more : (parts : List Write) → may_store few parts ≡ true → may_store more parts ≡ true
+  stores_more [] _ = refl
+  stores_more (it ∷ later) allowed =
+      rw (stores_more later (grind_qf only allowed),
+          writes_more it.address it.size (grind_qf only allowed))
+        refl
+
+  pub permits_more : (it : Effect) → permits few it ≡ true → permits more it ≡ true
+  permits_more (loads parts _) allowed = loads_more parts allowed
+  permits_more (stores parts _) allowed = stores_more parts allowed
+  permits_more (acquires part _) allowed = reads_more part.start part.size allowed
+  permits_more (releases it _) allowed = writes_more it.address it.size allowed
+  permits_more (exchanges _ _ _) never = absurd (grind_qf only never)
+
+  writes_only : (it : Write) (bytes : ℕ → ℕ)
+      → all_write few it.address it.size ≡ true
+      → SameOutside writable bytes (written it bytes)
+  writes_only it bytes allowed a outside =
+      by_test (in_range (range it.address it.size) a)
         (λ inside.
           let is_writable =
-            of_all_below size (λ i. writable (address + i)) allowed (a - address)
+            of_all_below it.size (λ i. writable (it.address + i)) allowed (a - it.address)
               (grind_qf only inside) in
-          let same : address + (a - address) ≡ a = grind_qf only inside in
+          let same : it.address + (a - it.address) ≡ a = grind_qf only inside in
           absurd (cc only (same, is_writable, outside)))
-        λ apart. write_le_outside size value address a bytes (grind_qf only apart)
+        λ apart. write_le_outside it.size it.value it.address a bytes (grind_qf only apart)
 
-  mod _ (cpu : Cpu Registers) where
-    abbrev Agrees : (with_few with_more : Option (Cpu Registers)) → Type 0
-    Agrees with_few with_more =
-        is_some with_few ≡ true
-        → (with_more ≡ with_few)
-          × ((after : Cpu Registers)
-              → with_few ≡ some after
-              → SameOutside writable cpu.bytes after.bytes)
+  stores_only : (parts : List Write) (bytes : ℕ → ℕ)
+      → may_store few parts ≡ true
+      → SameOutside writable bytes (with_stores parts bytes)
+  stores_only [] _ _ _ _ = refl
+  stores_only (it ∷ later) bytes allowed a outside =
+      stores_only later (written it bytes) (grind_qf only allowed) a outside
+      ∙ writes_only it bytes (grind_qf only allowed) a outside
 
-    gives : (out : Cpu Registers)
-        → SameOutside writable cpu.bytes out.bytes
-        → Agrees (some out) (some out)
-    gives out same _ = (refl,
-        λ after is address outside.
-          sym (ap (λ (it : Cpu Registers). it.bytes address) (some-injective out after is))
-          ∙ same address outside)
+  changes_only : (it : Effect) (bytes : ℕ → ℕ)
+      → permits few it ≡ true
+      → SameOutside writable bytes (outcome it bytes).bytes
+  changes_only (loads _ _) _ _ = λ _ _. refl
+  changes_only (stores parts _) bytes allowed = stores_only parts bytes allowed
+  changes_only (acquires _ _) _ _ = λ _ _. refl
+  changes_only (releases it _) bytes allowed = writes_only it bytes allowed
+  changes_only (exchanges _ _ _) _ never = absurd (grind_qf only never)
 
-    keeps : {registers : Registers}
-        → let out : Cpu Registers = record { registers = registers; bytes = cpu.bytes } in
-          Agrees (some out) (some out)
-    keeps = gives _ λ _ _. refl
-
-    guarded : {first second : Bool} {x y : Option (Cpu Registers)}
-        → (first ≡ true → second ≡ true)
-        → (first ≡ true → Agrees x y)
-        → Agrees (cond (not first) none x) (cond (not second) none y)
-    guarded {first = false} _ _ = λ never. absurd (grind_qf only never)
-    guarded {first = true} valid next = rw (valid refl) (next refl)
-
-    both : {a b c d : Bool}
-        → (a ≡ true → c ≡ true)
-        → (b ≡ true → d ≡ true)
-        → a && b ≡ true
-        → c && d ≡ true
-    both {a = true} one two all = rw (one refl) (two all)
-    both {a = false} _ _ never = absurd (grind_qf only never)
-
-    first_of : {a b : Bool} → a && b ≡ true → a ≡ true
-    first_of both = grind_qf only both
-
-    second_of : {a b : Bool} → a && b ≡ true → b ≡ true
-    second_of both = grind_qf only both
-
-    choose : (test : Bool) {one other : Cpu Registers}
-        → SameOutside writable cpu.bytes one.bytes
-        → SameOutside writable cpu.bytes other.bytes
-        → Agrees (cond test (some one) (some other)) (cond test (some one) (some other))
-    choose true first _ = gives _ first
-    choose false _ second = gives _ second
-
-    claims :
-        (held : Option ExclusiveMonitor) (hits : ExclusiveMonitor → Bool)
-        {stored failed : Cpu Registers}
-        → SameOutside writable cpu.bytes stored.bytes
-        → SameOutside writable cpu.bytes failed.bytes
-        → let result : Option (Cpu Registers) = elim held [
-          | some it ↦ cond (hits it) (some stored) (some failed)
-          | none ↦ some failed
-        ] in
-          Agrees result result
-    claims none _ _ failed = gives _ failed
-    claims (some it) hits stored failed = choose (hits it) stored failed
-
-    abbrev Accepts : Instr → Type 0
-    Accepts i = Agrees (exec_instr few i cpu) (exec_instr more i cpu)
-
-    -- One access, once the stack pointer has been checked.
-    reading : (aligned : Bool) (address size : ℕ) {registers : Registers}
-        → let out : Option (Cpu Registers) =
-            some (record { registers = registers; bytes = cpu.bytes }) in
-          Agrees
-            (cond (not aligned) none (cond (not (all_read few address size)) none out))
-            (cond (not aligned) none (cond (not (all_read more address size)) none out))
-    reading aligned address size =
-        guarded {first = aligned} (λ it. it) λ _. guarded (reads_more address size) λ _. keeps
-
-    writing : (aligned : Bool) (address size value : ℕ) {registers : Registers}
-        → let out : Option (Cpu Registers) =
-            some
-              (record { registers = registers; bytes = write_le size value address cpu.bytes }) in
-          Agrees
-            (cond (not aligned) none (cond (not (all_write few address size)) none out))
-            (cond (not aligned) none (cond (not (all_write more address size)) none out))
-    writing aligned address size value =
-        guarded {first = aligned} (λ it. it)
-          λ _.
-            guarded (writes_more address size)
-              λ allowed. gives _ (stores size value address cpu.bytes allowed)
-
-    accepts : (i : Instr) → Accepts i
-    accepts (A64.load_store size A64.store_m mode rn rt) =
-        let bytes = atomic_size_bytes size in
-        writing (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-          (store_value false bytes cpu.registers rt)
-    accepts (A64.load_store size A64.load_u mode rn _) =
-        let bytes = atomic_size_bytes size in
-        reading (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-    accepts (A64.load_store size A64.load_s64 mode rn _) =
-        let bytes = atomic_size_bytes size in
-        reading (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-    accepts (A64.load_store size A64.load_s32 mode rn _) =
-        let bytes = atomic_size_bytes size in
-        reading (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-    accepts (A64.load_store_simd bytes true mode rn _) =
-        reading (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-    accepts (A64.load_store_simd bytes false mode rn rt) =
-        writing (sp_aligned cpu.registers rn) (addr_of_mode bytes mode cpu.registers rn).0 bytes
-          (store_value true bytes cpu.registers rt)
-    accepts (A64.load_store_pair _ true _ bytes mode offset rn _ _) =
-        let one = (pair_addr bytes mode offset cpu.registers rn).0 in
-        let two = trunc 64 (one + bytes) in
-        guarded {first = sp_aligned cpu.registers rn} (λ it. it)
-          λ _.
-            guarded
-              (both {a = all_read few one bytes} (reads_more one bytes) (reads_more two bytes))
-              λ _. keeps
-    accepts (A64.load_store_pair is_simd false _ bytes mode offset rn rt rt2) =
-        let one = (pair_addr bytes mode offset cpu.registers rn).0 in
-        let two = trunc 64 (one + bytes) in
-        let value = store_value is_simd bytes cpu.registers in
-        guarded {first = sp_aligned cpu.registers rn} (λ it. it)
-          λ _.
-            guarded
-              (both {a = all_write few one bytes} (writes_more one bytes) (writes_more two bytes))
-              λ allowed. gives _ λ address outside.
-                stores bytes (value rt2) two (write_le bytes (value rt) one cpu.bytes)
-                  (second_of {a = all_write few one bytes} allowed) address outside
-                ∙ stores bytes (value rt) one cpu.bytes (first_of allowed) address outside
-    accepts (A64.load_acquire size rn _) =
-        let bytes = atomic_size_bytes size in
-        let address = read_sp cpu.registers rn in
-        guarded
-          (both {a = sp_aligned cpu.registers rn && eqb (address % bytes) 0} (λ it. it)
-            (reads_more address bytes))
-          λ _. keeps
-    accepts (A64.store_release size rn rt) =
-        let bytes = atomic_size_bytes size in
-        let address = read_sp cpu.registers rn in
-        let aligned = sp_aligned cpu.registers rn && eqb (address % bytes) 0 in
-        guarded (both {a = aligned} (λ it. it) (writes_more address bytes)) λ allowed. gives _ (
-          stores bytes (store_value false bytes cpu.registers rt) address cpu.bytes
-            (second_of {a = aligned} allowed))
-    accepts (A64.load_exclusive size _ rn _) =
-        let bytes = atomic_size_bytes size in
-        let address = read_sp cpu.registers rn in
-        guarded
-          (both {a = sp_aligned cpu.registers rn && eqb (address % bytes) 0} (λ it. it)
-            (reads_more address bytes))
-          λ _. keeps
-    accepts (A64.store_exclusive size _ rs rn rt) =
-        let bytes = atomic_size_bytes size in
-        let address = read_sp cpu.registers rn in
-        let aligned = sp_aligned cpu.registers rn && eqb (address % bytes) 0 in
-        guarded (both {a = aligned} (λ it. it) (writes_more address bytes)) λ allowed.
-          claims cpu.registers.exclusive (λ it. eqb it.address address && eqb it.size bytes)
-            {stored = record {
-              registers = exclusive_result cpu.registers rs 0;
-              bytes = write_le bytes (store_value false bytes cpu.registers rt) address cpu.bytes;
-            }}
-            {failed = record cpu { registers = exclusive_result cpu.registers rs 1 }}
-            (stores bytes (store_value false bytes cpu.registers rt) address cpu.bytes
-              (second_of {a = aligned} allowed))
-            λ _ _. refl
-    accepts (A64.atomic_cas _ _ _ _ _ _) = λ never. absurd (grind_qf only never)
-    accepts (A64.atomic_rmw _ _ _ _ _ _ _) = λ never. absurd (grind_qf only never)
-    accepts (A64.trap _ _) = λ never. absurd (grind_qf only never)
-    accepts (A64.logical_imm sf _ n immr imms _ _) =
-        by_option (decode_bit_masks (bits_of sf) n immr imms)
-          (λ missing. rw missing λ never. absurd (grind_qf only never)) λ _ found. rw found keeps
-    accepts (A64.fp_mov_gpr _ false _ _) = keeps
-    accepts (A64.fp_mov_gpr _ true _ _) = keeps
-    accepts (A64.mov_wide _ A64.movk _ _ _) = keeps
-    accepts (A64.mov_wide _ A64.movn _ _ _) = keeps
-    accepts (A64.mov_wide _ A64.movz _ _ _) = keeps
-    accepts _ = keeps
-
-  pub runs_more : (instr : Instr) {cpu after : Cpu Registers}
-      → exec_instr few instr cpu ≡ some after
-      → exec_instr more instr cpu ≡ some after
-  runs_more instr {cpu} runs = (accepts cpu instr (rw runs refl)).0 ∙ runs
+  same_result : (instr : Instr) (cpu : Cpu Registers)
+      → is_some (exec_instr few instr cpu) ≡ true
+      → exec_instr more instr cpu ≡ exec_instr few instr cpu
+  same_result instr cpu runs =
+      let (it, found, allowed) = effect_of few instr cpu runs in
+      rw (found, allowed, permits_more it allowed) refl
 
   pub may_run_more :
       {image : Image} {cpu : Cpu Registers} → MayRun image few cpu → MayRun image more cpu
-  may_run_more {cpu} run =
-      let (same, _) = accepts cpu run.instr run.runs in
-      record {
-        word = run.word;
-        instr = run.instr;
-        fetched = run.fetched;
-        decoded = run.decoded;
-        runs = rw same run.runs;
-      }
+  may_run_more {cpu} run = record {
+    word = run.word;
+    instr = run.instr;
+    fetched = run.fetched;
+    decoded = run.decoded;
+    runs = rw (same_result run.instr cpu run.runs) run.runs;
+  }
 
   pub steps_as_few : {image : Image} {cpu after : Cpu Registers}
       → MayRun image few cpu
       → Step image more cpu after
       → Step image few cpu after × SameOutside writable cpu.bytes after.bytes
   steps_as_few {cpu} {after} run step =
-      let (same, changes) = accepts cpu run.instr run.runs in
-      elim (step_outcome run.fetched run.decoded step) [
-        | inl result ↦
-            let is : exec_instr few run.instr cpu ≡ some after = sym same ∙ result in
-            (Step.retires run.word run.instr run.fetched run.decoded is, changes after is)
-        | inr failure ↦
-            (Step.stxr_fails run.word run.instr run.fetched run.decoded run.runs failure,
-              keeps_bytes run.instr cpu after failure)
-      ]
+      let is : exec_instr few run.instr cpu ≡ some after =
+        sym (same_result run.instr cpu run.runs) ∙ step_outcome run.fetched run.decoded step in
+      let (it, found, allowed) = effect_of few run.instr cpu run.runs in
+      let same : outcome it cpu.bytes ≡ after = some-injective _ _ (rw (found, allowed) at is) in
+      (Step.retires run.word run.instr run.fetched run.decoded is,
+        λ a outside.
+          ap (λ (last : Cpu Registers). last.bytes a) (sym same)
+          ∙ changes_only it cpu.bytes allowed a outside)

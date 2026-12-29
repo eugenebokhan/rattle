@@ -21,14 +21,13 @@ from RattleMiniArm64Proof.Spawning use spawns_stub
 from RattleMiniProof.Host use HasTables
 from RattleThreads.Build use Build, IsRegion, Region, setting_of
 from RattleThreads.Stubs use Does, IsCalled, Knowledge, Stubs
-from std.Bool use true
 from std.List use List
 from std.Logic use inl
 from std.Path use ◌≡◌
 
 mod _ (link : Loaded) (others : Others)
     (arm : others.source.program.declarations.target ≡ apple_arm64)
-    (calls : others.source.program.system_calls ≡ darwin_calls) (sees : link.sees_returns ≡ true)
+    (calls : others.source.program.system_calls ≡ darwin_calls)
     (tables : HasTables link.source.declarations
       (linked_build link others).host.image
       (base link)
@@ -43,26 +42,23 @@ mod _ (link : Loaded) (others : Others)
       → IsRoutine o routine arguments
       → IsCalled build (setting_of build region) known routine arguments start
       → Does build region known routine arguments start o
-  does_routine region _ _ _ _ _ valid maps called =
-      maps_stub link others region valid arm sees called
+  does_routine region _ _ _ _ _ valid maps called = maps_stub link others region valid arm called
   does_routine region _ _ _ _ _ valid unmaps called =
-      unmaps_stub link others region valid arm sees called
+      unmaps_stub link others region valid arm called
   does_routine region _ _ _ _ _ valid remaps called =
-      remaps_stub link others region valid arm sees called
+      remaps_stub link others region valid arm called
   does_routine region known _ _ _ start valid (spawns {callee} {origin} {argument} {asked}) called =
-      spawns_stub link others region valid arm sees known callee origin argument asked start called
+      spawns_stub link others region valid arm known callee origin argument asked start called
         tables
-  does_routine region _ _ _ _ _ valid waits called =
-      waits_stub link others region valid arm sees called
-  does_routine region _ _ _ _ _ valid wakes called =
-      wakes_stub link others region valid arm sees called
+  does_routine region _ _ _ _ _ valid waits called = waits_stub link others region valid arm called
+  does_routine region _ _ _ _ _ valid wakes called = wakes_stub link others region valid arm called
   does_routine region known _ _ values start valid (calls_system {name} {operands}) called = inl (
-      does_named link others region valid arm sees known name operands values start calls
-        calls_system called)
+      does_named link others region valid arm known name operands values start calls calls_system
+        called)
   does_routine region known _ _ values start valid (calls_system_with_six {name} {operands})
         called =
       inl (
-        does_named link others region valid arm sees known name operands values start calls
+        does_named link others region valid arm known name operands values start calls
           calls_system_with_six called)
 
   pub linked_stubs : Stubs build

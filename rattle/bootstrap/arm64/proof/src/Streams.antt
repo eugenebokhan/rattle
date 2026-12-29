@@ -753,8 +753,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : State (arm64 abi) → Type 0} (fir
       } in
       let ok_t : exec_instr (plain_rights (arm64 abi) setting now) test_i now.cpu ≡ some c_t =
         grind_qf only (at_pc, ends_low_arm64 p_test, byte_count-range w) in
-      emit_runs test_i from now c_t p_test (rt_add_sub_imm 1 1 1 0 more r_len 31) (λ _ f. f) ok_t
-        refl at_pc
+      emit_runs test_i from now c_t p_test (rt_add_sub_imm 1 1 1 0 more r_len 31) ok_t refl at_pc
         λ st1 m1 pc1 eq1.
           let m01 = same_meta_trans meta m1 in
           let p1 =

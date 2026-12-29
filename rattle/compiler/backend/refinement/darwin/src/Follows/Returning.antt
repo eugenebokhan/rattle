@@ -1,0 +1,309 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A libSystem function goes back to its caller.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Step use Registers
+from RattleDarwinProcess.Follows.Frame use
+    Amid, MayTouch, at_other, at_own, by_thread, goes_quietly, is_back, its_buffer, its_own,
+    the_handle, unused
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Agrees, IsHome, Reached, SharedProcess, Tied, area_of, both_run, is_known, is_present, is_sound,
+    owns, stays_home
+from RattleDarwinProcess.LibSystem use room_below
+from RattleDarwinProcess.Process use DarwinProcess, HasRoom, ready
+from RattleDarwinProcess.Services use
+    Answers, going_back, gone_back, is_on_own_stack, on_the_way, spoils
+from RattleFunction.Processor use Rights, atomic, plain
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use in_range
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use
+    Buffered, CanAct, IsPlain, IsWithin, Log, Patch, Permits, Store, assigned, loads, no_patch,
+    patched, stores
+from RattleThreads.Kernel use Service
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    Label, MayBeAlone, acts, advancing, answered, begins, by_user, executing, flushes, in_kernel,
+    landing, other_step, resumes, retires, with_action, with_task
+from RattleThreads.Runs use MayWrite, ProcessSteps, is_pinned, one_more, stays, steps_append
+from native.Bool use eqb, leb
+from std.Bool use cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub on_its_way : Registers → Registers
+on_its_way r = record r { pc = r.pc + on_the_way }
+
+pub reads_nothing : (memory : Buffered) (id : ThreadId) → CanAct memory id (loads no_patch)
+reads_nothing _ _ = record {
+  finds = λ _ _ never. cc only never;
+  writes_bytes = λ _ _ never. cc only never;
+  is_drained = λ never. absurd never;
+}
+
+pub can_store : (memory : Buffered) (id : ThreadId) (it : Store)
+    → ((address n : ℕ) → it.patch address ≡ some n → n < 256)
+    → CanAct memory id (stores it)
+can_store _ _ _ bytes = record {
+  finds = λ _ _ never. cc only never;
+  writes_bytes = bytes;
+  is_drained = λ never. absurd never;
+}
+
+mod _ {link : Links} where
+  pub reaches : {s now : SharedProcess link} {labels : List Label}
+      → Reached link s
+      → ProcessSteps link.host s labels now
+      → Reached link now
+  reaches reached steps = record { labels = _; steps = steps_append reached.steps steps }
+
+  pub writable_page :
+      {p : DarwinProcess} {s : SharedProcess link} (agrees : Agrees link p s) (address : ℕ)
+      → link.host.is_loaded_writable address || s.mapped address ≡ true
+      → (p.perms address).writable ≡ true
+  writable_page agrees address known =
+      by_test (link.host.is_loaded_writable address)
+        (λ writable.
+          let (loaded, may_write) = link.loaded_writable address writable in
+          grind_qf only (may_write, agrees.layout.loaded address loaded))
+        λ not_loaded.
+          let mapped : _ ≡ true = grind_qf only (known, not_loaded) in
+          grind_qf only ((agrees.layout.in_use address mapped).0)
+
+  pub on_own_memory : (p : DarwinProcess) {id : ThreadId} {before : Registers}
+      → is_present (p.tasks id) ≡ true
+      → IsHome link (area_of link p id) id before
+      → is_on_own_stack link.setup.main_pointer before ≡ true
+      → (address : ℕ) → in_range (room_below before) address ≡ true
+      → owns link p id address ≡ true
+  on_own_memory _ {id = id} present home on_own address inside =
+      let main = home.is_main in
+      let not_main : eqb id 0 ≡ false = grind_qf only (main, on_own, link.main_pointer) in
+      let (low, high) = home.holds_stack not_main in
+      grind_qf only (present, low, high, inside, on_own)
+
+  mod _ {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {before after : Registers} {service : Service} {result : ℤ} (busy : Amid link left p s id)
+      (reached : Reached link s) (asked : s.tasks id ≡ in_kernel before service (answered result))
+      (present : is_present (p.tasks id) ≡ true) (empty : p.memory.buffers id ≡ [])
+      (home : IsHome link (area_of link p id) id before)
+      (answers : Answers link.launch.table link.setup before result after)
+      (keeps : (after.sp ≡ before.sp) × (after.tpidrro ≡ before.tpidrro))
+      (words : ((i : ℕ) → i < 31 → after.x i < 2 ^ 64) × (after.pc < 2 ^ 64)) where
+    abbrev way : Registers
+    way = on_its_way after
+
+    alive : s.ended ≡ none
+    alive = busy.agrees.both_go_on.1
+
+    same_after : gone_back way ≡ after
+    same_after =
+        let same : after.pc + on_the_way - on_the_way ≡ after.pc = omega in
+        ap (λ pc. record after { pc = pc }) same
+
+    abbrev resumed : SharedProcess link
+    resumed = with_task s id (Shared.ready way)
+
+    abbrev begun : SharedProcess link
+    begun = record (with_task resumed id (executing way [])) {
+      stable = assigned resumed.stable id resumed.mapped;
+    }
+
+    has_begun : ProcessSteps link.host s [ other_step, other_step ] begun
+    has_begun =
+        one_more id alive
+          (one_more id alive stays (
+            by_user asked (
+              resumes (
+                link.resumes (omega,
+                  subst (Answers link.launch.table link.setup before result) (sym same_after)
+                    answers)))))
+          (by_user (at_own s.tasks id _) (
+            begins (
+              link.serves way
+              ∙ let high : leb on_the_way way.pc ≡ true = grind_qf in rw high refl)))
+
+    goes_back : {log : Log} {rights : Rights} {bytes : ℕ → ℕ}
+        → MayBeAlone link.host (begun.stable id) way log rights bytes
+        → (RattleArm64.Step.fetch_word link.host.image way.pc ≡ none)
+          × (going_back link.setup.main_pointer).MayRun rights
+              (record { registers = way; bytes = bytes })
+    goes_back alone = elim alone.may_run [
+      | inl run ↦ let low = (link.code way.pc run.word run.fetched).2 in absurd (omega only low)
+      | inr (missing, may) ↦ (missing, link.may_go_back may)
+    ]
+
+    may_spoil : (address : ℕ)
+        → spoils link.setup.main_pointer before address ≡ true
+        → MayWrite link.host s id address
+    may_spoil address spoiled =
+        let sound = is_sound link (reaches reached has_begun) alive id in
+        let (rights, bytes, alone, _, writes, _, _) =
+          sound.instruction way [] (at_own resumed.tasks id _) in
+        let stable_is : begun.stable id ≡ s.mapped = at_own s.stable id s.mapped in
+        let (_, is_simple, writable) = (goes_back alone).1 in
+        let same_room : spoils link.setup.main_pointer way address ≡ true =
+          rw (keeps.0, keeps.1) spoiled in
+        let may = writes address (writable address same_room) (is_plain rights is_simple) in
+        record {
+          is_mapped = may.is_mapped;
+          no_race = λ other pinned.
+              by_thread id other (λ same. same)
+                λ differ. may.no_race other (
+                  ap (λ task. is_pinned task address)
+                    (at_other resumed.tasks id other _ differ ∙ at_other s.tasks id other _ differ)
+                  ∙ pinned);
+        }
+      where
+        is_plain : (rights : Rights) → IsPlain rights → RattleThreads.Runs.is_update rights ≡ false
+        is_plain (plain _ _) _ = refl
+        is_plain (atomic _) never = absurd never
+
+    pub touches_room :
+        (address : ℕ) → in_range (room_below before) address ≡ true → MayTouch link p s id address
+    touches_room address inside =
+        by_test (is_on_own_stack link.setup.main_pointer before)
+          (λ on_own. its_own (on_own_memory p present home on_own address inside))
+          λ elsewhere. its_buffer (may_spoil address (grind_qf only (elsewhere, inside)))
+
+    pub finds_room : HasRoom p.perms before
+    finds_room address inside = elim (touches_room address inside) [
+      | its_buffer may ↦ writable_page busy.agrees address may.is_mapped
+      | its_own own ↦ grind_qf only (busy.agrees.layout.owned id address own).0
+      | the_handle here ↦ grind_qf only (busy.agrees.layout.handle address here).0
+      | unused _ ↦
+          by_test (is_on_own_stack link.setup.main_pointer before)
+            (λ on_own.
+              let own = on_own_memory p present home on_own address inside in
+              grind_qf only (busy.agrees.layout.owned id address own).0)
+            λ elsewhere.
+              writable_page busy.agrees address
+                (may_spoil address (grind_qf only (elsewhere, inside))).is_mapped
+    ]
+
+    on_own_unknown : (address : ℕ)
+        → is_known link s.mapped address ≡ true
+        → spoils link.setup.main_pointer way address ≡ false
+        → ¬ (in_range (room_below before) address ≡ true)
+    on_own_unknown address known kept inside =
+        let on_own : is_on_own_stack link.setup.main_pointer before ≡ true =
+          grind_qf only (rw (keeps.0, keeps.1) at kept, inside) in
+        let own = on_own_memory p present home on_own address inside in
+        grind_qf only (known, (busy.agrees.layout.owned id address own).1)
+
+    home_after : IsHome link (area_of link p id) id after
+    home_after = stays_home link home keeps.1 words.0 words.1
+
+    -- Memory once the call has overwritten some of the room below its caller's stack.
+    mod _ (junk : Patch) (within : IsWithin junk (in_range (room_below before)))
+        (bytes : (address n : ℕ) → junk address ≡ some n → n < 256) where
+      abbrev spoiled : Store
+      spoiled = record {
+        patch = λ address. cond (spoils link.setup.main_pointer way address) (junk address) none;
+        is_unordered = true;
+      }
+
+      is_byte : (address n : ℕ) → spoiled.patch address ≡ some n → n < 256
+      is_byte address n is =
+          by_test (spoils link.setup.main_pointer way address)
+            (λ inside. bytes address n (rw inside at is)) λ outside. cc only (rw outside at is)
+
+      abbrev written : SharedProcess link
+      written =
+          with_task (with_action begun id (stores spoiled)) id (executing way [ stores spoiled ])
+
+      has_written : ProcessSteps link.host s [ other_step, other_step, other_step ] written
+      has_written = one_more id alive has_begun (
+          by_user (at_own resumed.tasks id _) (
+            acts (stores spoiled) (can_store begun.memory id spoiled is_byte) λ rights seen alone.
+              let may = (goes_back alone).1 in (may.1, permitted rights seen may)))
+        where
+          permitted : (rights : Rights) (seen : ℕ → ℕ)
+              → (going_back link.setup.main_pointer).MayRun rights
+                  (record { registers = way; bytes = seen })
+              → Permits rights (stores spoiled)
+          permitted (plain _ _) _ (_, _, writable) = (λ _ never. absurd (cc only never),
+              λ address some_byte. writable address (grind_qf only some_byte))
+          permitted (atomic _) _ (_, never, _) = absurd never
+
+      abbrev retired : SharedProcess link
+      retired = with_task (with_action written id (loads no_patch)) id (Shared.ready after)
+
+      has_retired :
+          ProcessSteps link.host s [ other_step, other_step, other_step, advancing id ] retired
+      has_retired = one_more id alive has_written (
+          by_user (at_own (with_action begun id (stores spoiled)).tasks id _) (
+            retires (loads no_patch) after (reads_nothing written.memory id) λ rights seen alone.
+              let (missing, may) = goes_back alone in
+              (reads_none rights may.1,
+                λ _.
+                  inr (missing,
+                    link.goes_back (sym same_after, λ address outside. rw outside refl)))))
+        where
+          reads_none : (rights : Rights) → IsPlain rights → Permits rights (loads no_patch)
+          reads_none (plain _ _) _ =
+              (λ _ never. absurd (cc only never), λ _ never. absurd (cc only never))
+          reads_none (atomic _) never = absurd never
+
+      abbrev landed : SharedProcess link
+      landed = record retired {
+        memory = record {
+          ram = patched spoiled.patch s.memory.ram;
+          buffers = assigned retired.memory.buffers id [];
+        };
+      }
+
+      pub has_landed :
+          ProcessSteps link.host s
+            [ other_step, other_step, other_step, advancing id, landing id ]
+            landed
+      has_landed = one_more id alive has_retired (
+          flushes spoiled [] (
+            at_own s.memory.buffers id _
+            ∙ ap (λ older. older ++ [ spoiled ]) (busy.agrees.same_buffers id ∙ empty)))
+
+      -- Where the thread was `ready` or in a call, and memory is as the call left it.
+      pub lands_tied : {ram : ℕ → ℕ}
+          → ((address : ℕ) → ram address ≡ patched junk p.memory.ram address)
+          → Tied link
+              (assigned left id 0)
+              (record p { tasks = assigned p.tasks id (ready after); memory.ram = ram })
+              landed
+      lands_tied {ram} ram_is =
+          let now_ready : is_present (assigned p.tasks id (ready after) id) ≡ true =
+            ap is_present (at_own p.tasks id (ready after)) in
+          is_back
+            (goes_quietly busy reached (present, now_ready)
+              (λ other differ. (at_other p.tasks id other _ differ,
+                let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl, refl))
+              (λ address.
+                by_option (junk address) (λ none_there. inl (ram_is address ∙ rw none_there refl))
+                  λ n some_there. inr (touches_room address (within address (rw some_there refl))))
+              (λ address known.
+                ram_is address
+                ∙ by_test (spoils link.setup.main_pointer way address)
+                    (λ inside. rw inside (
+                      by_option (junk address)
+                        (λ none_there. rw none_there (busy.agrees.same_ram address known))
+                        λ n some_there. rw some_there refl))
+                    λ outside. rw outside (
+                      by_option (junk address)
+                        (λ none_there. rw none_there (busy.agrees.same_ram address known))
+                        λ n some_there. absurd (
+                          on_own_unknown address known outside
+                            (within address (rw some_there refl)))))
+              (λ other.
+                by_thread id other
+                  (λ same. rw same (at_own retired.memory.buffers id [] ∙ sym empty))
+                  λ differ.
+                    let apart : eqb other id ≡ false = grind_qf only differ in
+                    rw apart (busy.agrees.same_buffers other))
+              (busy.agrees.same_trace, busy.agrees.same_ledger) busy.agrees.is_set_up)
+            let same : eqb id id ≡ true = grind_qf in rw same (both_run home_after)

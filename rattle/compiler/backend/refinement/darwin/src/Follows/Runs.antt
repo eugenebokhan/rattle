@@ -1,0 +1,382 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Whatever Darwin's process shows is what the program may show, in every state and on every fair run.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Memory use is_drained
+use RattleBehavior.Behavior as Given
+from RattleBehavior.Behavior use HangingCalls
+from RattleDarwinProcess.Executable use RunsAs
+from RattleDarwinProcess.Follows.Endings use looks_alike
+from RattleDarwinProcess.Follows.Links use Links, errno_cell
+from RattleDarwinProcess.Follows.Progress use can_go
+from RattleDarwinProcess.Follows.Relation use
+    Followed, Over, Paired, Reached, Related, SharedProcess, Tied, both_run, both_sleep, both_wait,
+    goes_on, handle_cell, has_failed, is_over, neither, owns, was_woken
+from RattleDarwinProcess.Follows.Returning use reaches
+from RattleDarwinProcess.Follows.Steps use step_follows
+from RattleDarwinProcess.Launch use first_registers
+use RattleDarwinProcess.Process as Darwin
+from RattleDarwinProcess.Process use
+    DarwinFairRun, DarwinProcess, DarwinRun, DarwinStep, DarwinSteps, DarwinTask, Defined,
+    IsNeverKilled, absent, first_is_wx_free, init_process, may_stay_darwin, snapshot, step_then,
+    steps_keep_wx
+from RattleFunction.Proofs.Blocks use by_test
+from RattleInstances.Behavior use Allows
+from RattleInstances.Declaring use plain_source
+use RattleInstances.Proofs.ToMir
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use any, is_some
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Store
+from RattleThreads.Machine use Label, Task, other_step
+from RattleThreads.Runs use
+    FairRun, IsShown, LooksLike, is_advance_of, is_landing_of, may_stay, stays
+from native.Bool use eqb, ltb, of_all_below
+from native.List use length
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (link : Links) where
+  abbrev pub first_darwin : DarwinProcess
+  first_darwin = init_process link.file link.launch
+
+  -- ## The first state
+
+  one_thread : (n : ℕ) → first_darwin.tasks (suc n) ≡ absent
+  one_thread n = let apart : eqb (suc n) 0 ≡ false = grind_qf in rw apart refl
+
+  its_errno : (id : ThreadId) (address : ℕ)
+      → owns link first_darwin id address ≡ true
+      → (id ≡ 0) × (in_range (errno_cell link.launch link.launch.thread_pointer) address ≡ true)
+  its_errno zero _ own = (refl, grind_qf only own)
+  its_errno (suc _) _ never = absurd (grind_qf only never)
+
+  first_tied : Tied link (λ _. 0) first_darwin link.first
+  first_tied = subst (Tied link (λ _. 0) first_darwin) (sym link.first_is) (record {
+    agrees = record {
+      layout = record {
+        loaded = λ _ _. refl;
+        in_use = λ _ never. absurd (cc only never);
+        handle = λ address here.
+            let (not_loaded, rw_page, _, _) = link.handle_place address here in
+            (rw_page, rw not_loaded refl);
+        owned = λ id address own.
+            let here = (its_errno id address own).1 in
+            let (not_loaded, rw_page, _) = link.errno_place address here in
+            (rw_page, rw not_loaded refl,
+              by_test (in_range (handle_cell link) address)
+                (λ in_handle. absurd (cc only (here, (link.handle_place address in_handle).2)))
+                λ outside. outside);
+        apart = λ one other address own its.
+            (its_errno one address own).0 ∙ sym (its_errno other address its).0;
+        unclaimed = λ address _ inside.
+            let (not_loaded, rw_page) = link.stack_place address inside in
+            (rw_page, rw not_loaded refl,
+              by_test (in_range (handle_cell link) address)
+                (λ in_handle. absurd (cc only (inside, (link.handle_place address in_handle).3)))
+                λ outside. outside,
+              λ id.
+                by_test (owns link first_darwin id address)
+                  (λ own.
+                    let here = (its_errno id address own).1 in
+                    absurd (cc only (inside, (link.errno_place address here).2)))
+                  λ unowned. unowned);
+      };
+      same_ram = λ address _. sym (link.first_ram_is address);
+      constant = λ _ _ _. refl;
+      fresh_stack = λ address _ _.
+          subst (λ n. n < 256) (link.first_ram_is address) (link.first_has_bytes.in_ram address);
+      same_buffers = link.first_buffers;
+      same_count = refl;
+      has_main = omega;
+      unborn = elim [
+        | zero ↦ λ never. absurd (omega only never)
+        | suc n ↦ λ _. (one_thread n, refl, refl)
+      ];
+      same_trace = refl;
+      same_ledger = refl;
+      is_set_up = λ never. absurd (cc only never);
+      keeps_all = λ _. refl;
+      both_go_on = (refl, refl);
+      no_kill = refl;
+    };
+    threads = elim [
+      | zero ↦ both_run (record {
+        words = λ i low.
+            let word =
+              of_all_below 31 (λ i. ltb ((first_registers link.file link.launch).x i) (2 ^ 64))
+                (grind_qf only link.first_words.0) i low in
+            grind_qf only word;
+        is_low = (link.first_words.1, grind_qf only link.main_pointer);
+        is_main = grind_qf;
+        holds_stack = λ never. absurd (cc only never);
+        holds_errno = (omega, omega);
+        low_errno = link.is_low.0;
+      })
+      | suc n ↦ rw (one_thread n) (neither refl)
+    ];
+  })
+
+  first_reached : Reached link link.first
+  first_reached = record { labels = []; steps = stays }
+
+  -- ## States
+
+  -- A state of Darwin's, and the shared one that goes with it.
+  record Stage (p : DarwinProcess) : Type 0 where
+    pub left : ThreadId → ℕ
+    pub shared : SharedProcess link
+    pub reached : Reached link shared
+    pub related : Related link left p shared
+
+  ended_stays : {p next : DarwinProcess} {label : Label}
+      → DarwinStep link.launch p label next
+      → is_some p.ended ≡ true
+      → (label ≡ other_step) × (next ≡ p)
+  ended_stays (Darwin.has_ended _ _) _ = (refl, refl)
+  ended_stays (Darwin.runs _ _ _ _ _ _ alive _ _ _ _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.traps _ _ _ _ alive _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.lands _ _ _ alive _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.returns _ _ _ alive _ _ _ _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.sleeps _ _ _ _ alive _ _ _ _ _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.requests _ _ _ _ _ alive _ _ _ _ _ _ _) over =
+      absurd (cc only (rw alive at over))
+  ended_stays (Darwin.breaks_pipe _ _ _ _ _ alive _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.ends_thread _ _ _ alive _ _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.ends_process _ _ alive _ _) over = absurd (cc only (rw alive at over))
+  ended_stays (Darwin.is_killed alive) over = absurd (cc only (rw alive at over))
+
+  follows : {p next : DarwinProcess} {label : Label} (stage : Stage p)
+      → DarwinStep link.launch p label next
+      → Followed link stage.left stage.shared label next
+  follows {p} {next} {label} stage step = elim stage.related [
+    | goes_on tied ↦ step_follows tied stage.reached step
+    | is_over over ↦
+        let (quiet, same) = ended_stays step over.has_ended in
+        record {
+          labels = [];
+          now = stage.shared;
+          steps = stays;
+          still_left = stage.left;
+          related = is_over (subst (λ it. Over link it stage.shared) (sym same) over);
+          advances = λ _. inr (omega, λ never. absurd (cc only (rw quiet at never)));
+          lands = λ _ never. absurd (cc only (rw quiet at never));
+        }
+  ]
+
+  abbrev after : {p next : DarwinProcess} {label : Label} (stage : Stage p)
+      → DarwinStep link.launch p label next
+      → Stage next
+  after stage step =
+      let it = follows stage step in
+      record {
+        left = it.still_left;
+        shared = it.now;
+        reached = reaches stage.reached it.steps;
+        related = it.related;
+      }
+
+  abbrev first_stage : Stage first_darwin
+  first_stage = record {
+    left = λ _. 0;
+    shared = link.first;
+    reached = first_reached;
+    related = goes_on first_tied;
+  }
+
+  looks : {p : DarwinProcess} (stage : Stage p) → LooksLike stage.shared (snapshot p)
+  looks stage = elim stage.related [ goes_on tied ↦ looks_alike tied | is_over over ↦ over.looks ]
+
+  stage_after : {p now : DarwinProcess} → DarwinSteps link.launch p now → Stage p → Stage now
+  stage_after Darwin.stays stage = stage
+  stage_after (step_then step rest) stage = stage_after rest (after stage step)
+
+  pub defined : Defined link.launch first_darwin
+  defined now steps alive id awake empty =
+      let stage = stage_after steps first_stage in
+      elim stage.related [
+        | goes_on tied ↦ can_go tied stage.reached empty awake
+        | is_over over ↦ absurd (cc only (rw alive at over.has_ended))
+      ]
+
+  pub shows : (now : DarwinProcess)
+      → DarwinSteps link.launch first_darwin now
+      → IsShown link.source (snapshot now)
+  shows now steps =
+      let stage = stage_after steps first_stage in
+      link.follows.is_explained stage.reached.labels stage.shared stage.reached.steps (snapshot now)
+        (looks stage)
+
+  -- ## Runs
+
+  no_stores : (buffer : List Store) → is_drained buffer ≡ true → buffer ≡ []
+  no_stores [] _ = refl
+  no_stores (_ ∷ _) never = absurd (cc only never)
+
+  mod _ (may_hang : HangingCalls) where
+    stays_too :
+        {area : _} {ram : ℕ → ℕ} {buffer : List _} {id : ThreadId} {left : ℕ} {task : DarwinTask}
+        {shared : Task _}
+        → Paired link area ram buffer id left task shared
+        → may_stay_darwin may_hang task ≡ true
+        → may_stay may_hang shared ≡ true
+    stays_too (neither _) _ = refl
+    stays_too (both_sleep {it = it} _ _ _) stuck =
+        by_option it.timeout (λ none_there. rw none_there refl)
+          λ _ is. absurd (cc only (rw is at stuck))
+    stays_too (both_wait _ _ _) hangs = hangs
+    stays_too (both_run _) never = absurd (cc only never)
+    stays_too (was_woken _ _ _) never = absurd (cc only never)
+    stays_too (has_failed _ _ _ _ _ _ _ _) never = absurd (cc only never)
+
+    mod _ {start : DarwinProcess} (run : DarwinRun link.launch start)
+        (is_first : start ≡ first_darwin) (fair : DarwinFairRun link.launch may_hang run)
+        (unkilled : IsNeverKilled run.state) where
+      at_first : (stage : Stage (run.state 0)) × (stage.shared ≡ link.first)
+      at_first =
+          subst (λ p. (stage : Stage p) × (stage.shared ≡ link.first)) (sym (run.starts ∙ is_first))
+            (first_stage, refl)
+
+      at_time : (time : ℕ) → Stage (run.state time)
+      at_time zero = at_first.0
+      at_time (suc time) = after (at_time time) (run.step time)
+
+      abbrev step_at : (time : ℕ)
+          → Followed link
+              (at_time time).left
+              (at_time time).shared
+              (run.label time)
+              (run.state (suc time))
+      step_at time = follows (at_time time) (run.step time)
+
+      abbrev left_at : ThreadId → ℕ → ℕ
+      left_at id time = (at_time time).left id
+
+      abbrev HasTurn : ThreadId → ℕ → Type 0
+      HasTurn id time =
+          is_some (at_time time).shared.ended
+            || any (is_advance_of id) (step_at time).labels
+            || may_stay may_hang ((at_time time).shared.tasks id)
+          ≡ true
+
+      -- Until a thread advances, it owes no more than before.
+      owes_less : (id : ThreadId) (now gap : ℕ)
+          → ((later : ℕ) × (now ≤ later) × HasTurn id later)
+            ⊎ (left_at id (now + gap) ≤ left_at id now)
+      unfolding at_time
+      owes_less id now zero = let same : now + 0 ≡ now = omega in inr (rw same omega)
+      owes_less id now (suc gap) =
+          let next : now + suc gap ≡ suc (now + gap) = omega in
+          elim (owes_less id now gap) [
+            | inl turn ↦ inl turn
+            | inr less ↦ elim ((step_at (now + gap)).advances id) [
+              | inl did ↦ inl (now + gap, omega, rw did grind_qf)
+              | inr (no_more, _) ↦
+                  let no_more : left_at id (suc (now + gap)) ≤ left_at id (now + gap) = no_more in
+                  inr (rw next (omega only (less, no_more)))
+            ]
+          ]
+
+      ends_too : (time : ℕ)
+          → is_some (run.state time).ended ≡ true
+          → is_some (at_time time).shared.ended ≡ true
+      ends_too time over = elim (at_time time).related [
+        | goes_on tied ↦ absurd (cc only (rw tied.agrees.both_go_on.0 at over))
+        | is_over it ↦ it.ended_too (unkilled time)
+      ]
+
+      has_turn : (id : ThreadId) (bound now : ℕ)
+          → left_at id now < bound
+          → (later : ℕ) × (now ≤ later) × HasTurn id later
+      unfolding at_time
+      has_turn _ zero _ never = absurd (omega only never)
+      has_turn id (suc bound) now small =
+          let (later, after_now, reason) = fair.to_threads id now in
+          let gap : now + (later - now) ≡ later = omega only after_now in
+          elim (owes_less id now (later - now)) [
+            | inl turn ↦ turn
+            | inr less ↦
+                let less : left_at id later ≤ left_at id now = rw gap at less in
+                by_test (is_some (run.state later).ended)
+                  (λ over. (later, after_now, rw (ends_too later over) refl))
+                  λ goes.
+                    by_test (is_advance_of id (run.label later))
+                      (λ advances. elim ((step_at later).advances id) [
+                        | inl did ↦ (later, after_now, rw did grind_qf)
+                        | inr (_, fewer) ↦
+                            let fewer : left_at id (suc later) < left_at id later =
+                              fewer advances in
+                            let (last, order, turn) =
+                              has_turn id bound (suc later) (omega only (fewer, less, small)) in
+                            (last, omega only (order, after_now), turn)
+                      ])
+                      λ still.
+                        let waits : may_stay_darwin may_hang ((run.state later).tasks id) ≡ true =
+                          grind_qf only (rw (goes, still) at reason) in
+                        (later, after_now,
+                          elim (at_time later).related [
+                            | goes_on tied ↦ rw (stays_too (tied.threads id) waits) grind_qf
+                            | is_over it ↦ absurd (cc only (goes, it.has_ended))
+                          ])
+          ]
+
+      lands_later : (id : ThreadId) (now : ℕ)
+          → (later : ℕ) × (now ≤ later)
+            × (is_some (at_time later).shared.ended
+                  || any (is_landing_of id) (step_at later).labels
+                  || eqb (length ((at_time later).shared.memory.buffers id)) 0
+                ≡ true)
+      lands_later id now =
+          let (later, after_now, reason) = fair.to_stores id now in
+          (later, after_now,
+            by_test (is_some (run.state later).ended) (λ over. rw (ends_too later over) refl)
+              λ goes.
+                by_test (is_landing_of id (run.label later))
+                  (λ landing. rw ((step_at later).lands id landing) grind_qf)
+                  λ still.
+                    let drained : is_drained ((run.state later).memory.buffers id) ≡ true =
+                      grind_qf only (rw (goes, still) at reason) in
+                    elim (at_time later).related [
+                      | goes_on tied ↦
+                          rw (tied.agrees.same_buffers id, no_stores _ drained) grind_qf
+                      | is_over it ↦ absurd (cc only (goes, it.has_ended))
+                    ])
+
+      shared_run : FairRun link.host may_hang
+      unfolding at_time
+      shared_run = record {
+        state = λ time. (at_time time).shared;
+        labels = λ time. (step_at time).labels;
+        steps = λ time. (step_at time).steps;
+        to_threads = λ id now. has_turn id (suc (left_at id now)) now omega;
+        to_stores = lands_later;
+      }
+
+      pub allows_run : Allows link.source may_hang λ time. snapshot (run.state time)
+      unfolding shared_run at_time
+      allows_run =
+          link.follows.is_allowed may_hang shared_run _ at_first.1 λ time. looks (at_time time)
+
+  -- ## What an executable owes
+
+  pub runs_as : (source : Given.Source)
+      → link.source ≡ plain_source source
+      → (may_hang : HangingCalls) → RunsAs source may_hang link.launch first_darwin
+  runs_as source is_plain may_hang = record {
+    is_defined = defined;
+    wx_free = λ _ steps. steps_keep_wx link.launch steps (first_is_wx_free link.file link.launch);
+    is_explained = λ now steps.
+        let shown : IsShown (plain_source source) (snapshot now) =
+          subst (λ it. IsShown it (snapshot now)) is_plain (shows now steps) in
+        let (run, time, starts, why) = shown in
+        ∣ (ToMir.run {program = source.program} run, time, starts,
+          ToMir.explains source run time (snapshot now) why) ∣₁;
+    is_allowed = λ run fair unkilled. ToMir.allows source (
+        subst (λ it. Allows it may_hang λ time. snapshot (run.state time)) is_plain
+          (allows_run may_hang run refl fair unkilled));
+  }

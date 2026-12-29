@@ -1,41 +1,28 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Formal AAPCS64 contracts for `/usr/lib/libSystem.B.dylib` trampoline entries on Darwin arm64.
--- Covers virtual memory (16 KiB granularity + W^X), pthreads, ulock/os_sync futexes, Darwin's
--- special TLV calling convention (`X0`/`X16`/`X17`/`NZCV` only), per-thread `*__error()`,
--- termination, and POSIX syscall dispatch bridged to `darwin_calls` (`-1` + `*errno` ↔ `-errno`).
+-- What the libSystem functions that the runtime calls take, and which answers they give. Darwin's
+-- failures come as -1 and an error number in `errno`.
 
-from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from RattleArm64.Memory use Arm64Memory, clear_overlapping, is_empty_pending
-from RattleArm64.Step use Registers, all_read, all_write
-from RattleArm64.Words use read_le, trunc, write_le
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, trunc
 from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, pointer_r, wide_r
 from RattleDarwin.SystemCalls use to_system_call
 from RattleDarwinProcess.Dyld use
-    LibSysSym, PageProt, PthreadQuery, prot_none, stack_addr, stack_extent, sym_os_sync_wait,
-    sym_os_sync_wait_deadline, sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any,
-    sym_posix_row, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
-from RattleDarwinProcess.MachO use
-    align_up_16k, darwin_page_size, has_prot, vm_prot_exec, vm_prot_read, vm_prot_write
-from RattleDenotation.Platform use Buffer, Event, Exchange, OpenCall, map_refused, spawn_refused
-from RattleFunction.Processor use Rights
+    LibSysSym, PthreadQuery, stack_addr, stack_extent, sym_os_sync_wait, sym_os_sync_wait_deadline,
+    sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_posix_row,
+    sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, thread_self
 from RattleIntegers.Integer use negsuc, pos, ℤ
-from RattleLanguage.Bytes use Range, end_of, in_range, range
-from RattleLanguage.Options use all, any, bind, is_some, only_if, ◌>>=◌
-from RattleLanguage.Value use no_provenance
-from RattleMemory.Memory use ThreadId
-from RattleThreads.Kernel use Transfer, sent_from
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.Options use bind, is_some, only_if
+from RattleThreads.Kernel use Transfer
 from RattleThreads.Operands use itself, resolved_operands, valid_transfer
-from native.Bool use all_below, eqb, leb, ltb
+from native.Bool use all_below, eqb, ltb
 from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use ◌⊎◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌
-
--- ## Darwin errno and mmap constants
 
 abbrev pub map_failed : ℕ
 map_failed = 2 ^ 64 - 1
@@ -50,23 +37,14 @@ enoent = 2
 abbrev pub eintr : ℕ
 eintr = 4
 
-abbrev pub eperm : ℕ
-eperm = 1
-
 abbrev pub enomem : ℕ
 enomem = 12
-
-abbrev pub eacces : ℕ
-eacces = 13
 
 abbrev pub efault : ℕ
 efault = 14
 
 abbrev pub einval : ℕ
 einval = 22
-
-abbrev pub eagain : ℕ
-eagain = 35
 
 abbrev pub etimedout : ℕ
 etimedout = 60
@@ -76,15 +54,6 @@ sigpipe = 13
 
 abbrev pub sig_ign : ℕ
 sig_ign = 1
-
-abbrev pub sigabrt : ℕ
-sigabrt = 6
-
-abbrev pub sigkill : ℕ
-sigkill = 9
-
-abbrev pub sigterm : ℕ
-sigterm = 15
 
 abbrev pub map_private : ℕ
 map_private = 0x2
@@ -101,14 +70,11 @@ os_clock_mach_absolute_time = 32
 abbrev pub ulf_wake_all : ℕ
 ulf_wake_all = 0x100
 
--- ## AAPCS64 callee-saved and Darwin TLV register preservation
-
 -- A register is 64 bits wide.
 abbrev pub holds_words : Registers → Bool
 holds_words r = all_below 31 λ i. ltb (r.x i) (2 ^ 64)
 
--- Standard AAPCS64 C function call preserves X19..X29, SP, TPIDRRO_EL0, and low 64 bits (D8..D15)
--- of V8..V15, and returns to `before.x 30`.
+-- A C function returns to X30 and keeps X19 to X29, SP and the lower halves of V8 to V15.
 abbrev pub preserves_aapcs64 : Registers → Registers → Bool
 preserves_aapcs64 before after =
     eqb after.pc (trunc 64 (before.x 30))
@@ -135,163 +101,24 @@ preserves_aapcs64 before after =
     && eqb (trunc 64 (after.v 14)) (trunc 64 (before.v 14))
     && eqb (trunc 64 (after.v 15)) (trunc 64 (before.v 15))
 
--- Darwin arm64 TLV thunk (`_tlv_bootstrap` / `tlv_get_addr`): preserves every register except
--- `X0`, `X16`, `X17`, and `NZCV` (matching Apple's ABI).
-abbrev pub preserves_tlv_abi : Registers → Registers → Type 0
-preserves_tlv_abi before after =
-    (after.pc ≡ trunc 64 (before.x 30))
-    × (after.sp ≡ before.sp)
-    × (after.tpidrro ≡ before.tpidrro)
-    × ((i : ℕ) → ¬ (i ≡ 0) → ¬ (i ≡ 16) → ¬ (i ≡ 17) → after.x i ≡ before.x i)
-    × ((i : ℕ) → after.v i ≡ before.v i)
-    × (holds_words after ≡ true)
+-- How much of its caller's stack a call may use, right below SP.
+abbrev pub call_room : ℕ
+call_room = 4048
 
--- Set `errno` cell for `tid` in `ram`.
-abbrev pub write_errno : (errno_addr err : ℕ) → (ℕ → ℕ) → ℕ → ℕ
-write_errno errno_addr err ram = write_le 4 err errno_addr ram
+abbrev pub room_below : Registers → Range
+room_below r = range (r.sp - call_room) call_room
 
--- Check W^X on Darwin `mmap`/`mprotect` protection flags.
-abbrev pub is_valid_darwin_prot : ℕ → Bool
-is_valid_darwin_prot prot = not (has_prot prot vm_prot_write && has_prot prot vm_prot_exec)
-
-abbrev pub prot_of_darwin_flags : ℕ → PageProt
-prot_of_darwin_flags prot = record {
-  readable = has_prot prot vm_prot_read;
-  writable = has_prot prot vm_prot_write;
-  executable = has_prot prot vm_prot_exec;
-}
-
--- Draining earlier stores can delay a call. Only a bad stack is an ABI fault.
-abbrev pub valid_call_stack : Registers → Range → Bool
-valid_call_stack regs stack =
-    eqb (regs.sp % 16) 0 && leb stack.start regs.sp && leb regs.sp (stack.start + stack.size)
-
-abbrev pub can_call_libsystem : Registers → Arm64Memory → ThreadId → Range → Bool
-can_call_libsystem regs mem tid stack =
-    valid_call_stack regs stack && is_empty_pending (mem.pending_stores tid)
-
--- ## State-independent contracts for individual `libSystem` calls
-
--- `___error()` returns the thread's 4-byte aligned `errno` cell address in `X0` without mutating RAM.
-pub record ErrorCallEffect (before after : Registers) (errno_addr : ℕ) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub returns_errno_ptr : after.x 0 ≡ errno_addr
-
--- Darwin `_tlv_bootstrap(desc)` returns `tls_base + offset` in `X0` with TLV register preservation.
-pub record TlvCallEffect (before after : Registers) (tls_offset : ℕ) : Type 0 where
-  pub abi : preserves_tlv_abi before after
-  pub returns_addr : after.x 0 ≡ trunc 64 (before.tpidrro + tls_offset)
-
--- The only mapping that is modeled: private, anonymous and wherever the kernel likes. Its flags and
--- descriptor are C ints.
+-- The only mapping that is modeled: private, anonymous, for reading and writing, and wherever the
+-- kernel likes. Its protection, flags and descriptor are C ints.
 abbrev pub is_anonymous_map : Registers → Bool
 is_anonymous_map r =
     eqb (r.x 0) 0
+    && eqb (trunc 32 (r.x 2)) 3
     && eqb (trunc 32 (r.x 3)) (map_private + map_anon)
     && eqb (trunc 32 (r.x 4)) int_failed
     && eqb (r.x 5) 0
 
--- `_mmap(0, len, prot, MAP_PRIVATE|MAP_ANON, -1, 0)` at 16 KiB page granularity with W^X.
-pub data MmapOutcome (before after : Registers) (ram_before ram_after : ℕ → ℕ)
-    (perms_before perms_after : ℕ → PageProt) (errno_addr : ℕ) (events : List Event) : Type 0 where
-  mmap_ok : (base aligned_len : ℕ)
-      → (0 < before.x 1)
-      → (aligned_len ≡ align_up_16k (before.x 1))
-      → (base % darwin_page_size ≡ 0)
-      → (2 ^ 32 ≤ base)
-      → (base + aligned_len ≤ 2 ^ 47 - darwin_page_size)
-      → (is_valid_darwin_prot (before.x 2) ≡ true)
-      → ((a : ℕ) → in_range (range base aligned_len) a ≡ true → perms_before a ≡ prot_none)
-      → (after.x 0 ≡ base)
-      → (preserves_aapcs64 before after ≡ true)
-      → ((a : ℕ) → in_range (range base aligned_len) a ≡ true → ram_after a ≡ 0)
-      → ((a : ℕ) → in_range (range base aligned_len) a ≡ false → ram_after a ≡ ram_before a)
-      → ((a : ℕ)
-          → in_range (range base aligned_len) a ≡ true
-          → perms_after a ≡ prot_of_darwin_flags (before.x 2))
-      → ((a : ℕ) → in_range (range base aligned_len) a ≡ false → perms_after a ≡ perms_before a)
-      → (events ≡ [])
-      → MmapOutcome before after ram_before ram_after perms_before perms_after errno_addr events
-  mmap_refused :
-      (after.x 0 ≡ map_failed)
-      → (preserves_aapcs64 before after ≡ true)
-      → (ram_after ≡ write_errno errno_addr enomem ram_before)
-      → (perms_after ≡ perms_before)
-      → (events ≡ [ map_refused (before.x 1) ])
-      → MmapOutcome before after ram_before ram_after perms_before perms_after errno_addr events
-  mmap_invalid_wx :
-      (is_valid_darwin_prot (before.x 2) ≡ false)
-      → (after.x 0 ≡ map_failed)
-      → (preserves_aapcs64 before after ≡ true)
-      → (ram_after ≡ write_errno errno_addr eacces ram_before)
-      → (perms_after ≡ perms_before)
-      → (events ≡ [])
-      → MmapOutcome before after ram_before ram_after perms_before perms_after errno_addr events
-
--- `_munmap(addr, len)` requires 16 KiB-aligned `addr` and positive `len`.
-pub record MunmapEffect (before after : Registers) (ram_before ram_after : ℕ → ℕ)
-    (perms_before perms_after : ℕ → PageProt) (errno_addr : ℕ) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub aligned : before.x 0 % darwin_page_size ≡ 0
-  pub positive : 0 < before.x 1
-  pub returns_zero : after.x 0 ≡ 0
-  pub unmapped : (a : ℕ)
-      → in_range (range (before.x 0) (align_up_16k (before.x 1))) a ≡ true
-      → perms_after a ≡ prot_none
-  pub kept_perms : (a : ℕ)
-      → in_range (range (before.x 0) (align_up_16k (before.x 1))) a ≡ false
-      → perms_after a ≡ perms_before a
-  pub kept_ram : ram_after ≡ ram_before
-
--- `_mprotect(addr, len, prot)` enforces 16 KiB alignment and W^X.
-pub data MprotectOutcome (before after : Registers) (ram_before ram_after : ℕ → ℕ)
-    (perms_before perms_after : ℕ → PageProt) (errno_addr : ℕ) : Type 0 where
-  mprotect_ok :
-      (before.x 0 % darwin_page_size ≡ 0)
-      → (0 < before.x 1)
-      → (is_valid_darwin_prot (before.x 2) ≡ true)
-      → (after.x 0 ≡ 0)
-      → (preserves_aapcs64 before after ≡ true)
-      → (ram_after ≡ ram_before)
-      → ((a : ℕ)
-          → in_range (range (before.x 0) (align_up_16k (before.x 1))) a ≡ true
-          → perms_after a ≡ prot_of_darwin_flags (before.x 2))
-      → ((a : ℕ)
-          → in_range (range (before.x 0) (align_up_16k (before.x 1))) a ≡ false
-          → perms_after a ≡ perms_before a)
-      → MprotectOutcome before after ram_before ram_after perms_before perms_after errno_addr
-  mprotect_wx_denied :
-      (is_valid_darwin_prot (before.x 2) ≡ false)
-      → (after.x 0 ≡ map_failed)
-      → (preserves_aapcs64 before after ≡ true)
-      → (ram_after ≡ write_errno errno_addr eacces ram_before)
-      → (perms_after ≡ perms_before)
-      → MprotectOutcome before after ram_before ram_after perms_before perms_after errno_addr
-
--- `_pthread_create(thread_out, attr, start_routine, arg)` either spawns a fresh thread with its own
--- 16 KiB guard page, stack, TLS block, and `errno` cell, or returns `EAGAIN` (35) directly in `X0`.
-pub data PthreadCreateOutcome (before after : Registers) (events : List Event) : Type 0 where
-  spawned : (new_tid : ThreadId) (guard_r stack_r : Range) (tls_base errno_addr : ℕ)
-      → (guard_r.size ≡ darwin_page_size)
-      → (stack_r.start % darwin_page_size ≡ 0)
-      → (stack_r.size % darwin_page_size ≡ 0)
-      → (preserves_aapcs64 before after ≡ true)
-      → (after.x 0 ≡ 0)
-      → (events ≡ [])
-      → PthreadCreateOutcome before after events
-  refused : (asked_stack : ℕ)
-      → (preserves_aapcs64 before after ≡ true)
-      → (after.x 0 ≡ eagain)
-      → (events ≡ [ spawn_refused asked_stack ])
-      → PthreadCreateOutcome before after events
-
--- `_pthread_detach(thread)` succeeds with 0 and preserves AAPCS64 callee-saved registers.
-pub record PthreadDetachEffect (before after : Registers) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub returns_zero : after.x 0 ≡ 0
-
--- The stack queries take the handle of the calling thread. The stack
--- address marks the high end of the mapping.
+-- The stack queries take the handle of the calling thread. The stack address is the stack's high end.
 abbrev pub accepts_thread : PthreadQuery → ℕ → ℕ → Bool
 accepts_thread thread_self _ _ = true
 accepts_thread _ arg handle = eqb arg handle
@@ -305,18 +132,6 @@ thread_value stack_extent _ stack = stack.size
 -- thread's stack is elsewhere.
 abbrev pub own_stack_end : (thread_pointer : ℕ) → Range
 own_stack_end thread_pointer = range (thread_pointer - 8192) 8192
-
-pub record PthreadQueryEffect (query : PthreadQuery) (before after : Registers) (handle : ℕ)
-    (stack : Range) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub argument : accepts_thread query (before.x 0) handle ≡ true
-  pub result : after.x 0 ≡ thread_value query handle stack
-
--- `_signal(SIGPIPE, SIG_IGN)`, which returns the last handler. No other use is modeled.
-pub record IgnorePipeEffect (before after : Registers) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub signal : trunc 32 (before.x 0) ≡ sigpipe
-  pub handler : before.x 1 ≡ sig_ign
 
 -- A wait on a 32-bit word, as its caller asked for it.
 pub record WaitCall : Type 0 where
@@ -380,71 +195,10 @@ wait_errors slept it =
     cond (may_wait it)
       ([ eintr, efault, enomem ] ++ cond (slept && is_some it.timeout) [ etimedout ] []) [ einval ]
 
--- How a wait returns, either at once or after it has slept. Success counts the remaining waiters.
-pub data UlockWaitOutcome (it : WaitCall) (slept : Bool) (before after : Registers)
-    (ram_before ram_after : ℕ → ℕ) (errno_addr : ℕ) : Type 0 where
-  ulock_mismatch :
-      (slept ≡ false)
-      → (may_wait it ≡ true)
-      → ¬ (read_le 4 ram_before it.address ≡ trunc 32 it.expected)
-      → (preserves_aapcs64 before after ≡ true)
-      → (trunc 32 (after.x 0) < 2 ^ 31)
-      → (ram_after ≡ ram_before)
-      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
-  ulock_woken :
-      (slept ≡ true)
-      → (preserves_aapcs64 before after ≡ true)
-      → (trunc 32 (after.x 0) < 2 ^ 31)
-      → (ram_after ≡ ram_before)
-      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
-  ulock_failed : (error : ℕ)
-      → (any (eqb error) (wait_errors slept it) ≡ true)
-      → (preserves_aapcs64 before after ≡ true)
-      → (trunc 32 (after.x 0) ≡ int_failed)
-      → (ram_after ≡ write_errno errno_addr error ram_before)
-      → UlockWaitOutcome it slept before after ram_before ram_after errno_addr
-
 -- A wake fails with `ENOENT` only if nobody is asleep at the address. The kernel may also refuse an
 -- address where nobody can wait.
 abbrev pub wake_errors : (address : ℕ) → List ℕ
 wake_errors address = enoent ∷ cond (may_hold_word address) [] [ einval ]
-
--- `___ulock_wake`, `_os_sync_wake_by_address_any`, and `_os_sync_wake_by_address_all`. The model
--- also lets one of them succeed when nobody is asleep.
-pub data UlockWakeOutcome (address : ℕ) (every : Bool) (is_asleep is_woken : ThreadId → Bool)
-    (before after : Registers) (ram_before ram_after : ℕ → ℕ) (errno_addr : ℕ) : Type 0 where
-  ulock_woke :
-      (address % 4 ≡ 0)
-      → ((tid : ThreadId) → is_woken tid ≡ true → is_asleep tid ≡ true)
-      → ((every ≡ false) × ((tid : ThreadId) × (is_woken tid ≡ true)))
-        ⊎ ((tid : ThreadId) → is_woken tid ≡ is_asleep tid)
-      → (preserves_aapcs64 before after ≡ true)
-      → (trunc 32 (after.x 0) ≡ 0)
-      → (ram_after ≡ ram_before)
-      → UlockWakeOutcome address every is_asleep is_woken before after ram_before ram_after
-          errno_addr
-  ulock_not_woken : (error : ℕ)
-      → (any (eqb error) (wake_errors address) ≡ true)
-      → ((tid : ThreadId) → is_woken tid ≡ false)
-      → (error ≡ enoent → (tid : ThreadId) → is_asleep tid ≡ false)
-      → (preserves_aapcs64 before after ≡ true)
-      → (trunc 32 (after.x 0) ≡ int_failed)
-      → (ram_after ≡ write_errno errno_addr error ram_before)
-      → UlockWakeOutcome address every is_asleep is_woken before after ram_before ram_after
-          errno_addr
-
--- `__exit(code)` and returning from `_main` via `sym_main_return_exit`.
-pub record ExitCallEffect (before : Registers) (code : ℕ) : Type 0 where
-  pub exit_code : code ≡ before.x 0 % 256
-
--- `_pthread_exit()` terminates only a non-main worker thread.
-pub record PthreadExitEffect (tid : ThreadId) : Type 0 where
-  pub not_main : ¬ (tid ≡ 0)
-
--- `_abort()` raises `SIGABRT` (no return).
-pub record AbortCallEffect : Type 0 where
-  pub signal : ℕ
-  pub is_sigabrt : signal ≡ sigabrt
 
 -- A variadic argument is the last one, and takes the first eight bytes of the stack. The others are in
 -- registers, after standard error's descriptor if the row leaves that out.
@@ -459,59 +213,19 @@ asked_by row r bytes = bind (only_if (not row.is_report || eqb (trunc 32 (r.x 0)
     valid_transfer itself (to_system_call row).accepts row.name bytes
       (resolved_operands itself row.params (words_at row r bytes) bytes)
 
-abbrev can_read : Rights → Range → Bool
-can_read rights part = leb (end_of part) (2 ^ 64) && all_read rights part.start part.size
+-- The stack holds a variadic argument, so the call reads that along with its buffers. It may use its
+-- caller's stack until the caller has its answer.
+abbrev pub transfer_at : DarwinRow → Registers → (bytes : ℕ → ℕ) → Option Transfer
+transfer_at row r bytes =
+    let passed = cond row.last_is_variadic [ range r.sp 8 ] [] in
+    bind (asked_by row r bytes) λ it. some (record it {
+      sent = passed ++ it.sent;
+      unshown = length passed;
+      lent = some (record { bytes = room_below r; returns_to = none });
+    })
 
-abbrev pub prepare_call : DarwinRow → Registers → Rights → (ℕ → ℕ) → Option OpenCall
-prepare_call row r rights ram = do
-  let bytes = λ (address : ℕ). ram address % 256
-  _ ← only_if (not row.exits && (not row.last_is_variadic || can_read rights (range r.sp 8))) tt
-  it ← asked_by row r bytes
-  only_if (all (can_read rights) it.sent) (record {
-    row = to_system_call row;
-    request = record { name = row.name; arguments = it.arguments; sent = sent_from bytes it };
-    filled =
-        map
-          (λ (part : Range). record {
-            start = record { address = part.start; provenance = no_provenance };
-            size = part.size;
-          })
-          it.filled;
-  })
-
-abbrev store_bytes : ℕ → List ℕ → (ℕ → ℕ) → ℕ → ℕ
-store_bytes _ [] ram = ram
-store_bytes addr (b ∷ rest) ram = store_bytes (suc addr) rest (write_le 1 b addr ram)
-
--- Copy the actual reply prefix, leaving the rest of the destination intact.
-abbrev receive : Rights → List Buffer → List (List ℕ) → Arm64Memory → Option Arm64Memory
-receive _ _ [] mem = some mem
-receive rights (buffer ∷ buffers) (bytes ∷ rest) mem = do
-  let addr = buffer.start.address
-  let size = length bytes
-  _ ← only_if (leb size buffer.size && all (λ b. ltb b 256) bytes) tt
-  _ ← only_if (leb (addr + size) (2 ^ 64) && all_write rights addr size) tt
-  receive rights buffers rest (record mem {
-    ram = store_bytes addr bytes mem.ram;
-    monitors = clear_overlapping addr size mem.monitors;
-  })
-receive _ _ _ _ = none
-
--- A call that fails may have filled its buffers too, as an interrupted `nanosleep` does.
-abbrev pub reply_memory : Rights → Arm64Memory → ℕ → List Buffer → Exchange → Option Arm64Memory
-reply_memory rights mem errno_addr buffers ex = do
-  next ← receive rights buffers ex.received mem
-  elim ex.result [
-    | negsuc n ↦
-        only_if (leb (errno_addr + 4) (2 ^ 64) && all_write rights errno_addr 4) (record next {
-          ram = write_errno errno_addr (suc n) next.ram;
-          monitors = clear_overlapping errno_addr 4 next.monitors;
-        })
-    | pos _ ↦ some next
-  ]
-
--- Darwin returns NULL on a pointer error and -1 on an integer error.
--- For a C int the upper half of X0 is unspecified.
+-- A pointer that is NULL stands for a failure, and so does an integer that is -1. For a C int the upper
+-- half of X0 is unspecified.
 abbrev pub returned_bits : ResultKind → ℕ
 returned_bits pointer_r = 64
 returned_bits wide_r = 64
@@ -521,12 +235,6 @@ abbrev pub result_value : ResultKind → ℤ → ℕ
 result_value kind (pos n) = trunc (returned_bits kind) n
 result_value pointer_r (negsuc _) = 0
 result_value kind (negsuc _) = trunc (returned_bits kind) map_failed
-
-pub record PosixCallEffect (spec : DarwinRow) (buffers : List Buffer) (before after : Registers)
-    (rights : Rights) (mem next : Arm64Memory) (errno_addr : ℕ) (ex : Exchange) : Type 0 where
-  pub abi : preserves_aapcs64 before after ≡ true
-  pub retval : trunc (returned_bits spec.result) (after.x 0) ≡ result_value spec.result ex.result
-  pub memory : reply_memory rights mem errno_addr buffers ex ≡ some next
 
 abbrev pub posix_row_of : LibSysSym → Option DarwinRow
 posix_row_of (sym_posix_row idx) = get_elem? darwin_rows idx

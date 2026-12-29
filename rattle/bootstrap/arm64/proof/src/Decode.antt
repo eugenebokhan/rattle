@@ -11,12 +11,11 @@ from RattleArm64.Syntax use
     decode_atomic_size, div, load_store, load_u, logical_shift, mov_wide, movk, movz, mul_add_sub,
     mul_high, op_and, op_eor, op_orr, rbit, sbfm, shift_var, store_m, ubfm, unsigned_off
 from RattleArm64.Words use
-    Condition, ExtendKind, ShiftKind, asr, cond_decode, cond_encode, extend_decode, extend_encode,
-    lsl, lsr, ror, sign_extend, trunc
+    Condition, ExtendKind, ShiftKind, asr, cond_decode, cond_encode, lsl, lsr, ror, sign_extend,
+    trunc
 from RattleLanguage.Options use only_if
 from native.Bool use eqb, eqb-eq-false_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
 from std.Bool use Bool, cond, false, true, ◌&&◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use some
 from std.Path use refl, ◌≡◌
 
@@ -61,44 +60,6 @@ cond_encode_lt16 Condition.gt = omega
 cond_encode_lt16 Condition.le = omega
 cond_encode_lt16 Condition.al = omega
 cond_encode_lt16 Condition.nv = omega
-
-pub extend_rt : (e : ExtendKind) → extend_decode (extend_encode e) ≡ e
-extend_rt ExtendKind.uxtb = refl
-extend_rt ExtendKind.uxth = refl
-extend_rt ExtendKind.uxtw = refl
-extend_rt ExtendKind.uxtx = refl
-extend_rt ExtendKind.sxtb = refl
-extend_rt ExtendKind.sxth = refl
-extend_rt ExtendKind.sxtw = refl
-extend_rt ExtendKind.sxtx = refl
-
-pub extend_encode_lt8 : (e : ExtendKind) → extend_encode e < 8
-extend_encode_lt8 ExtendKind.uxtb = omega
-extend_encode_lt8 ExtendKind.uxth = omega
-extend_encode_lt8 ExtendKind.uxtw = omega
-extend_encode_lt8 ExtendKind.uxtx = omega
-extend_encode_lt8 ExtendKind.sxtb = omega
-extend_encode_lt8 ExtendKind.sxth = omega
-extend_encode_lt8 ExtendKind.sxtw = omega
-extend_encode_lt8 ExtendKind.sxtx = omega
-
-pub atomic_size_rt : (s : AtomicSize) → decode_atomic_size (atomic_size_code s) ≡ s
-atomic_size_rt AtomicSize.a1 = refl
-atomic_size_rt AtomicSize.a2 = refl
-atomic_size_rt AtomicSize.a4 = refl
-atomic_size_rt AtomicSize.a8 = refl
-
-pub atomic_size_lt4 : (s : AtomicSize) → atomic_size_code s < 4
-atomic_size_lt4 AtomicSize.a1 = omega
-atomic_size_lt4 AtomicSize.a2 = omega
-atomic_size_lt4 AtomicSize.a4 = omega
-atomic_size_lt4 AtomicSize.a8 = omega
-
-pub shift_rt : (s : ShiftKind) → s ≢ ror → (s ≡ lsl) ⊎ (s ≡ lsr) ⊎ (s ≡ asr)
-shift_rt lsl _ = inl refl
-shift_rt lsr _ = inr (inl refl)
-shift_rt asr _ = inr (inr refl)
-shift_rt ror ne = absurd (ne refl)
 
 -- ---- Round-trips for GPR, branch, and unsigned-offset load/store instructions
 
@@ -301,7 +262,8 @@ pub rt_div : (sf signed : Bool) (rm rn rd w : ℕ)
     → encode (div sf signed rm rn rd) ≡ some w
     → (w < 2 ^ 32) × (decode w ≡ some (div sf signed rm rn rd))
 rt_div sf signed rm rn rd w eq =
-    let (ok, val) = only_if_some _ _ w eq in (grind_qf only (val, ok), grind_qf only (val, ok))
+    let (ok, val) = only_if_some _ _ w eq in
+    (grind_qf only (val, ok), grind_qf only (val, ok) steps 12800000)
 
 pub rt_clz64 : (rn rd w : ℕ)
     → encode (bit_op1 true clz rn rd) ≡ some w

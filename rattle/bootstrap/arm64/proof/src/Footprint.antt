@@ -5,8 +5,8 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleDarwinProcess.Dyld use slid_range
+from RattleDarwinProcess.Launch use DarwinLaunch, first_permissions, is_valid_launch, main_stack
 from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size
-from RattleDarwinProcess.Process use DarwinLaunch, init_process, is_valid_launch
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from std.Bool use Bool, false, true, ◌||◌
@@ -31,8 +31,7 @@ mod _ (f : MachOFile) (launch : DarwinLaunch) where
   -- A segment lies on one side of all of the main thread's stack.
   abbrev IsOffStack : (segment : Range) → Type 0
   IsOffStack segment =
-      (end_of segment ≤ (init_process f launch).loaded.stack.start)
-      ⊎ (launch.stack_top ≤ segment.start)
+      (end_of segment ≤ (main_stack launch).start) ⊎ (launch.stack_top ≤ segment.start)
 
   mod _ (dest : Destination) (valid : is_valid_launch dest f launch ≡ true) where
     pub image_start :
@@ -47,25 +46,25 @@ mod _ (f : MachOFile) (launch : DarwinLaunch) where
         IsOffStack (slid_range launch.slide f.text)
         × IsOffStack (slid_range launch.slide f.data_const)
         × IsOffStack (slid_range launch.slide f.data_seg)
-        × (init_process f launch).loaded.stack.start < launch.stack_top
+        × (main_stack launch).start < launch.stack_top
     segments_off_stack =
         (grind_qf only valid, grind_qf only valid, grind_qf only valid, grind_qf only valid)
 
     pub may_read_loaded : (address : ℕ)
         → is_loaded address ≡ true
-        → ((init_process f launch).perms address).readable ≡ true
+        → ((first_permissions f launch) address).readable ≡ true
     may_read_loaded address inside =
         by_test (in_range launched_area address) (λ given. grind_qf only (valid, given))
           λ not_given. grind_qf only (valid, inside, not_given)
 
     pub may_write_loaded : (address : ℕ)
         → is_loaded_writable address ≡ true
-        → ((init_process f launch).perms address).writable ≡ true
+        → ((first_permissions f launch) address).writable ≡ true
     may_write_loaded _ inside = grind_qf only (valid, inside)
 
     pub loaded_may_be_written : (address : ℕ)
         → is_loaded address ≡ true
-        → ((init_process f launch).perms address).writable ≡ true
+        → ((first_permissions f launch) address).writable ≡ true
         → is_loaded_writable address ≡ true
     loaded_may_be_written address inside may =
         by_test (in_range launched_area address) (λ given. grind_qf only given)
@@ -78,7 +77,7 @@ mod _ (f : MachOFile) (launch : DarwinLaunch) where
 
     -- The stack that startup claims isn't part of what is loaded.
     pub stack_not_loaded : (address : ℕ)
-        → (init_process f launch).loaded.stack.start ≤ address
+        → (main_stack launch).start ≤ address
         → address < launch.sp_init
         → is_loaded address ≡ false
     stack_not_loaded _ above below = grind_qf only (valid, above, below)

@@ -9,8 +9,8 @@ pub mod Math
 pub mod Operators
 pub mod State
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8, Width
-from Rattle.assembler.specs.Lemmas.Bytes use load-lt, load_cong
+from Rattle.assembler.specs.Instructions use Bits16, Bits32, Bits64, Bits8
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong
 from Rattle.assembler.specs.Machine use byte_count, load as read
 from RattleArm64.Processor use Abi, arm64
 from RattleArm64.Step use Registers, all_read, exec_instr, read_sp
@@ -18,12 +18,11 @@ from RattleArm64.Syntax use
     a1, a8, add_sub_imm, add_sub_shift, bit_op1, bitfield, clz, load_store, load_u, mov_wide, movz,
     rbit, sbfm, ubfm, unsigned_off
 from RattleArm64.Words use Condition, cond_holds, eq, lsl, sub_with_borrow, trunc
-from RattleFunction.Processor use Cpu, Image, Setting
-from RattleFunction.Proofs.Blocks use by_test
+from RattleFunction.Processor use Cpu, Setting
 from RattleFunction.Simulation use Reaches, State as SimState, plain_rights
 from RattleLanguage.Options use is_some
 from RattleLanguage.Proofs.Options use bind_found
-from RattleMini.Code use Code, invalid, mention, nothing, size_of, ◌++◌
+from RattleMini.Code use Code, invalid, mention, size_of, ◌++◌
 from RattleMini.Frames use image_depth, temporary_bytes
 from RattleMini.Item use Item, Places
 from RattleMini.Words use
@@ -33,14 +32,14 @@ from RattleMini.Words use
     shift_right_signed, sign_extend_from, subtract, thread_pointer, trailing_zeros, unary, xor,
     zero_extend
 from RattleMiniArm64.A64 use
-    Target, based, cmp_next_byte, cmp_next_word, compared, comparing, comparison, comparison_step,
-    cset, direct, displacement, division_step, fails_if, flag_imm, in_half, into, is_chain,
-    is_working, item_address, jump_if_zero, long_division, long_operands, on_registers, operands,
-    popcount_code, r_acc, r_fp, r_sec, r_sp, r_tp, reload, skip_equal_words, skipping, small_number,
-    spill, unary_code, until_zero, word_code
+    Target, based, compared, comparing, comparison, comparison_step, cset, direct, displacement,
+    division_step, fails_if, flag_imm, in_half, into, is_chain, is_working, item_address,
+    jump_if_zero, long_division, long_operands, on_registers, operands, popcount_code, r_acc, r_fp,
+    r_sec, r_tp, reload, skip_equal_words, skipping, small_number, spill, unary_code, until_zero,
+    word_code
 from RattleMiniArm64.Code use
-    emit, given, jump, jump_back, jump_if, jump_if_size, jump_size, lea_above, lea_below, load_at,
-    load_below, mov64, mov64_fixed, mov_reg, scratch0, scratch1, store_at
+    emit, given, jump, jump_back, jump_if, jump_size, load_at, load_below, mov64_fixed, mov_reg,
+    scratch0, scratch1
 from RattleMiniArm64Proof.A64.Comparison use SameOn, comparison_runs
 from RattleMiniArm64Proof.A64.Division use
     Spares, long_division_runs, size_of_compare_128_mod4, size_of_double_128_mod4,
@@ -48,29 +47,28 @@ from RattleMiniArm64Proof.A64.Division use
 from RattleMiniArm64Proof.A64.Operators use
     PureGpr, direct_runs, fails_if_zero, on_registers_runs, unary_code_runs
 from RattleMiniArm64Proof.A64.State use
-    BytesWellFormed, Changed, IsAside, IsAt, Kept, SameStateRegs, Station, Suits, WordsWellFormed,
-    all_read_of_in, changed_is_kept, changed_refl, changed_trans, changed_widen, changes,
-    is_saved_gpr, may_read_at, reload_runs, spill_runs, station_same, still_at, suits_lt31,
-    suits_not_saved, suits_not_scratch, wf_after_set_gpr, working_is_kept
+    BytesWellFormed, Changed, IsAt, Kept, SameStateRegs, Station, Suits, WordsWellFormed,
+    all_read_of_in, changed_is_kept, changed_refl, changed_widen, changes, may_read_at, reload_runs,
+    spill_runs, station_same, still_at, suits_lt31, suits_not_saved, suits_not_scratch,
+    wf_after_set_gpr, working_is_kept
 from RattleMiniArm64Proof.Decode use rt_add_sub_imm, rt_add_sub_shift64
 from RattleMiniArm64Proof.Placed use
-    AtArm64, ends_low_arm64, first_arm64, jump_at, jump_back_at, jump_if_at, not_invalid_arm64,
-    size_of_add_imm_mod4, size_of_assemble_mod4, size_of_emit_mod4, size_of_emit_valid,
-    size_of_join_mod4, size_of_load_at_mod4, size_of_load_below_mod4, size_of_mention,
-    size_of_mov64_mod4, size_of_store_at_mod4, size_of_sub_imm_mod4, split_arm64
+    AtArm64, ends_low_arm64, jump_at, jump_if_at, not_invalid_arm64, size_of_add_imm_mod4,
+    size_of_assemble_mod4, size_of_emit_mod4, size_of_emit_valid, size_of_join_mod4,
+    size_of_load_at_mod4, size_of_load_below_mod4, size_of_mention, size_of_mov64_mod4,
+    size_of_store_at_mod4, size_of_sub_imm_mod4, split_arm64
 from RattleMiniArm64Proof.Step use
     Runs, SameMeta, emit_runs, jump_if_runs, jump_runs, lea_above_runs, lea_below_runs,
     load_at_runs, load_below_runs, mov64_fixed_runs, mov64_runs, mov_reg_runs, reaches_moves,
     runs_mention, same_meta_refl, same_meta_trans
 use RattleMiniProof.Machine.Meaning as Meaning
 from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, address_for, half_of, joined, value
-from RattleMiniProof.Machine.Placed use past, past-join, size_of-join, size_of-nothing
+from RattleMiniProof.Machine.Placed use past, past-join, size_of-nothing
 from RattleMiniProof.Machine.Words use value_is_word
 from native.Bool use eqb, ltb
-from native.Nat use div-le_self, mod-le
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use [], ◌∷◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Logic use inl, inr, ◌≢◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -507,9 +505,6 @@ mutual
 abbrev pub working_mask : ℕ → Bool
 working_mask i = eqb i scratch0 || eqb i scratch1 || is_working i
 
-pub changes_false_acc : (i : ℕ) → changes false r_acc i ≡ working_mask i
-changes_false_acc i = grind_qf
-
 pub changes_only_working :
     (chain : Bool) (r i : ℕ) → r ≡ r_acc → working_mask i ≡ false → changes chain r i ≡ false
 changes_only_working _ _ i e_eq keeps = grind_qf only (e_eq, keeps)
@@ -643,22 +638,6 @@ changed_set_gpr {r} {val} {a} {b} _ v_lt wf bf b_eq xr xo tw st = record {
   state = st;
   bytes = λ addr _. ap (λ f. f addr) b_eq;
 }
-
-pub changed_set_working : {stack depth r val : ℕ} {a b c : Cpu Registers}
-    → r < 31
-    → is_working r ≡ true
-    → val < 2 ^ 64
-    → Changed stack depth working_mask a b
-    → c.bytes ≡ b.bytes
-    → c.registers.x r ≡ val
-    → ((i : ℕ) → i ≢ r → i ≢ scratch0 → c.registers.x i ≡ b.registers.x i)
-    → (b.registers.x scratch0 < 2 ^ 64 → c.registers.x scratch0 < 2 ^ 64)
-    → SameStateRegs b.registers c.registers
-    → Changed stack depth working_mask a c
-changed_set_working {depth} {r} r_lt is_w v_lt ab b_eq xr xo tw st =
-    changed_then (λ i ok. (ok, grind_qf only (ok, is_w))) (omega only) ab
-      (changed_set_gpr {depth = depth} {chain = true} r_lt v_lt ab.words ab.cpu_bytes b_eq xr xo tw
-        st)
 
 pub slot_is_kept : {stack depth deeper : ℕ} {a b : Cpu Registers}
     → depth + 1 ≤ deeper
@@ -1217,7 +1196,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : SimState (arm64 abi) → Type 0} w
                     ≡ some c3 =
                   grind_qf only (pc2, ends_low_arm64 p_add, r_lt, xs2, xr2, sum_eq) in
                 emit_runs (add_sub_shift true false false lsl scratch0 0 r r) _ st2 c3 p_add
-                  (rt_add_sub_shift64 false false scratch0 r r) (λ _ f. f) ok3 refl pc2
+                  (rt_add_sub_shift64 false false scratch0 r r) ok3 refl pc2
                   λ st3 m3 pc3 eq3.
                     let end_eq : past (item_address station.frame.places r item) from
                         ≡ past (emit (add_sub_shift true false false lsl scratch0 0 r r)) (
@@ -1297,7 +1276,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : SimState (arm64 abi) → Type 0} w
                 ≡ some c2 =
               grind_qf only (pc1, ends_low_arm64 p_cmp, ha, n_lt) in
             emit_runs (add_sub_imm 1 1 1 0 n r_acc 31) _ st1 c2 p_cmp
-              (rt_add_sub_imm 1 1 1 0 n r_acc 31) (λ _ f. f) ok2 refl pc1
+              (rt_add_sub_imm 1 1 1 0 n r_acc 31) ok2 refl pc1
               λ st2 m2 pc2 eq2.
                 let end_eq : past (comparing first second b depth) from
                     ≡ past (emit (add_sub_imm 1 1 1 0 n r_acc 31)) (past (first r_acc depth) from) =
@@ -1330,7 +1309,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : SimState (arm64 abi) → Type 0} w
                   ≡ some c2 =
                 grind_qf only (pc1, ends_low_arm64 p_cmp, ha, hb) in
               emit_runs (add_sub_shift true true true lsl r_sec 0 r_acc 31) _ st1 c2 p_cmp
-                (rt_add_sub_shift64 true true r_sec r_acc 31) (λ _ f. f) ok2 refl pc1
+                (rt_add_sub_shift64 true true r_sec r_acc 31) ok2 refl pc1
                 λ st2 m2 pc2 eq2.
                   let end_eq : past (comparing first second b depth) from
                       ≡ past (emit (add_sub_shift true true true lsl r_sec 0 r_acc 31))
@@ -1427,7 +1406,7 @@ mod _ {abi : Abi} {setting : Setting} {Goal : SimState (arm64 abi) → Type 0} w
         } in
         let ok2 : exec_instr (plain_rights (arm64 abi) setting st1) cmp_i st1.cpu ≡ some c2 =
           grind_qf only (pc1, ends_low_arm64 p_c, has) in
-        emit_runs cmp_i _ st1 c2 p_c (rt_add_sub_imm 1 1 1 0 0 r_acc 31) (λ _ f. f) ok2 refl pc1
+        emit_runs cmp_i _ st1 c2 p_c (rt_add_sub_imm 1 1 1 0 0 r_acc 31) ok2 refl pc1
           λ st2 m2 pc2 eq2.
             let eq_c : cond_holds eq st2.cpu.registers.nzcv ≡ eqb n 0 = grind_qf only (eq2, n_lt) in
             let wk2 : Changed station.stack depth working_mask st1.cpu st2.cpu =

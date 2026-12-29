@@ -15,7 +15,7 @@ from std.Bool use Bool, cond
 from std.List use List
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, none-ne-some, some
-from std.Path use subst, sym, ◌∙◌, ◌≡◌
+from std.Path use sym, ◌∙◌, ◌≡◌
 
 -- What the platform's own code does as it goes back to the image.
 pub record Outside : Type 1 where
@@ -73,8 +73,6 @@ pub not_outside : {image : Image} {rights : Rights} {before after : Cpu Register
     → A
 not_outside missing (inl (Step.retires word _ found _ _)) =
     absurd (none-ne-some word (sym missing ∙ found))
-not_outside missing (inl (Step.stxr_fails word _ found _ _ _)) =
-    absurd (none-ne-some word (sym missing ∙ found))
 not_outside _ (inr other) = other
 
 pub fetch_same_code : (old new : Image) (address : ℕ)
@@ -86,30 +84,3 @@ fetch_same_code old new address same =
           ≡ cond (in_range old.code (address + i)) (old.bytes (address + i)) none =
       λ i j. same j (address + i) in
     grind_qf only (at 0, at 1, at 2, at 3)
-
-pub may_run_same_code : (old new : Image) (rights : Rights) (cpu : Cpu Registers)
-    → code_bytes new ≡ code_bytes old
-    → MayRun new rights cpu
-    → MayRun old rights cpu
-may_run_same_code old new _ cpu same run = record {
-  word = run.word;
-  instr = run.instr;
-  fetched =
-      subst (λ res. res ≡ some run.word) (fetch_same_code old new cpu.registers.pc same)
-        run.fetched;
-  decoded = run.decoded;
-  runs = run.runs;
-}
-
-pub step_same_code : (old new : Image) (rights : Rights) (before after : Cpu Registers)
-    → code_bytes new ≡ code_bytes old
-    → Step old rights before after
-    → Step new rights before after
-step_same_code old new _ before _ same (Step.retires w it fetched decoded ok) =
-    Step.retires w it
-      (subst (λ res. res ≡ some w) (fetch_same_code new old before.registers.pc (sym same)) fetched)
-      decoded ok
-step_same_code old new _ before _ same (Step.stxr_fails w it fetched decoded ok failed) =
-    Step.stxr_fails w it
-      (subst (λ res. res ≡ some w) (fetch_same_code new old before.registers.pc (sym same)) fetched)
-      decoded ok failed

@@ -70,7 +70,7 @@ With `Z` as the first argument, the program prints `Z` and exits with status 90.
 
 `write` and `close` return `-errno` on failure. Test for a negative result so the same code also handles the `-1` returned by `bootstrap/apple/build.sh`.
 
-Rattle links the Mach-O file and `codesign` signs it ad hoc. Running on an iPhone requires a provisioned app and a developer signature. AnTT checks the function proof and the file layout before and after signing. The [proof scope](../../compiler/backend/refinement/darwin/README.md#what-is-proved) explains the assumptions. The front end still requires `--unproved`.
+Rattle links the Mach-O file and `codesign` signs it ad hoc. Running on an iPhone requires a provisioned app and a developer signature. AnTT checks that the signed file is compiled from its MIR. [The backend's page](../../bootstrap/BACKEND.md#apple-arm64) has the theorem and what it trusts. The front end still requires `--unproved`.
 
 ## Limits
 

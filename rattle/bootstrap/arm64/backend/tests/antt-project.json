@@ -24,6 +24,7 @@
     "RattleMachineTests": "../../../../logic/semantics/machine/tests",
     "RattleMini": "../../../backend",
     "RattleMiniArm64": "..",
+    "RattleThreads": "../../../../compiler/backend/refinement/threads",
     "native": "../../../../antt/lib/native",
     "std": "../../../../antt/lib"
   },

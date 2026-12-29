@@ -5,12 +5,13 @@
 
 pub mod MachO
 pub mod Dyld
+pub mod Launch
+pub mod Launchable
 pub mod LibSystem
 pub mod Traces
 pub mod Process
 pub mod Services
-pub mod Instructions
 pub mod Executable
-pub mod Threads
+pub mod Follows
 pub mod Claim
 pub mod Library

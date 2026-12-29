@@ -61,7 +61,7 @@ first_is_new first rest passes =
     let is_new = (only_if_found (not (has_id first inner)) _ more).0 in
     (ap is_some has_inner, grind_qf only (rw (is_tree rest inner has_inner) at is_new))
 
-like_main : (f : Function)
+pub like_main : (f : Function)
     → is_like_main f ≡ true
     → (f.generics.parameter_count ≡ 0) × (f.parameters ≡ []) × (f.result ≡ Ty.int u8)
 like_main f passes = (grind_qf only passes, is_empty f.parameters (grind_qf only passes),

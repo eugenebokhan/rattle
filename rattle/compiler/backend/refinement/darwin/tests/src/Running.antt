@@ -1,0 +1,276 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One concrete run of the main thread, on which every store lands before the next instruction. Each
+-- state that it reaches comes with its steps.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from RattleArm64.Memory use in_order, is_drained, performed
+from RattleArm64.Step use Registers, effect
+from RattleArm64.Words use trunc
+from RattleDarwin.SystemCalls use to_system_call
+from RattleDarwinProcess.Dyld use
+    LibSysSym, PageProt, PthreadQuery, prot_none, stack_addr, stack_extent, sym_error, sym_exit,
+    sym_mmap, sym_munmap, sym_pthread, sym_signal, thread_self
+from RattleDarwinProcess.Launch use DarwinLaunch, main_stack
+from RattleDarwinProcess.LibSystem use
+    accepts_thread, is_anonymous_map, posix_row_of, preserves_aapcs64, result_value, returned_bits,
+    room_below, sig_ign, sigpipe, thread_value, transfer_at
+from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use
+    Calls, DarwinProcess, DarwinStep, DarwinSteps, DarwinTask, HasRoom, IsTold, Works, awaiting,
+    ends_process, ignores_pipe, instruction_at, lands, maps_pages, own_handle, pages_at,
+    pages_permit, ready, replies, requests, returns, runs, stays, step_then, tells_errno,
+    tells_thread, unmaps_pages
+from RattleDenotation.Platform use Exchange
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use ℤ
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Options use all, is_some, ◌>>=◌
+from RattleThreads.Buffers use Store
+from RattleThreads.Kernel use in_ranges, request_for, sent_from
+from RattleThreads.Machine use Label
+from native.Bool use all_below, eqb, leb, ltb, of_all_below
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev found : {A : Type 0} (o : Option A) → Option ((x : A) × (o ≡ some x))
+found none = none
+found (some x) = some (x, refl)
+
+abbrev missing : {A : Type 0} (o : Option A) → Option (o ≡ none)
+missing none = some refl
+missing (some _) = none
+
+abbrev checked : (b : Bool) → Option (b ≡ true)
+checked true = some refl
+checked false = none
+
+abbrev emptied : {A : Type 0} (items : List A) → Option (items ≡ [])
+emptied [] = some refl
+emptied (_ ∷ _) = none
+
+abbrev running_task : (task : DarwinTask) → Option ((r : Registers) × (task ≡ ready r))
+running_task (ready r) = some (r, refl)
+running_task _ = none
+
+abbrev first_store : (buffer : List Store)
+    → Option ((oldest : Store) × (rest : List Store) × (buffer ≡ oldest ∷ rest))
+first_store [] = none
+first_store (oldest ∷ rest) = some (oldest, rest, refl)
+
+-- ## Every byte of a range
+
+abbrev everywhere : (ℕ → Bool) → Range → Bool
+everywhere test part = all_below part.size λ i. test (part.start + i)
+
+pub in_part : (test : ℕ → Bool) (part : Range)
+    → everywhere test part ≡ true
+    → (address : ℕ) → in_range part address ≡ true
+    → test address ≡ true
+in_part test part each address inside =
+    let same : part.start + (address - part.start) ≡ address = grind_qf only inside in
+    let one =
+      of_all_below part.size (λ i. test (part.start + i)) each (address - part.start)
+        (grind_qf only inside) in
+    rw same at one
+
+pub in_parts : (test : ℕ → Bool) (parts : List Range)
+    → all (everywhere test) parts ≡ true
+    → (address : ℕ) → in_ranges parts address ≡ true
+    → test address ≡ true
+in_parts _ [] _ _ never = absurd (cc only never)
+in_parts test (part ∷ rest) each address inside =
+    by_test (in_range part address) (in_part test part (grind_qf only each) address)
+      λ outside. in_parts test rest (grind_qf only each) address (grind_qf only (inside, outside))
+
+-- The smoke program maps one anonymous page and releases it.
+abbrev pub test_page : ℕ
+test_page = 0x200000000
+
+abbrev is_nothing : PageProt → Bool
+is_nothing prot = not prot.readable && not prot.writable && not prot.executable
+
+pub is_unmapped : (prot : PageProt) → is_nothing prot ≡ true → prot ≡ prot_none
+is_unmapped prot none_of_them = grind_qf only none_of_them
+
+abbrev pub is_at : (address : ℕ) → DarwinProcess → Bool
+is_at address now = elim (now.tasks 0) [ ready r ↦ eqb r.pc address | _ ↦ false ]
+
+mod _ (launch : DarwinLaunch) where
+  abbrev pub Reached : DarwinProcess → Type 0
+  Reached start = (now : DarwinProcess) × DarwinSteps launch start now
+
+  abbrev pub Answer : Type 0
+  Answer = (now : DarwinProcess) → Option (Reached now)
+
+  abbrev moves :
+      {now next : DarwinProcess} {label : Label} → DarwinStep launch now label next → Reached now
+  moves step = (_, step_then step stays)
+
+  abbrev pub instruction : Answer
+  instruction now = do
+    live ← missing now.ended
+    (before, task) ← running_task (now.tasks 0)
+    (instr, is_there) ← found (instruction_at launch.table now before.pc)
+    (it, does) ← found (effect instr before)
+    permitted ← checked (pages_permit now.perms it)
+    ((after, memory), done) ← found (performed 0 it now.memory)
+    some (moves (runs 0 before after instr it memory live task is_there does permitted done))
+
+  abbrev pub advance : Answer
+  advance now = elim (first_store (now.memory.buffers 0)) [
+    | some (oldest, rest, waits) ↦ do
+      live ← missing now.ended
+      some (moves (lands 0 true _ live (in_order oldest rest waits)))
+    | none ↦ instruction now
+  ]
+
+  pub append : {start now last : DarwinProcess}
+      → DarwinSteps launch start now
+      → DarwinSteps launch now last
+      → DarwinSteps launch start last
+  append stays rest = rest
+  append (step_then step path) rest = step_then step (append path rest)
+
+  abbrev pub continue_from :
+      {start : DarwinProcess} → Option (Reached start) → Answer → Option (Reached start)
+  continue_from path next = do
+    (now, before) ← path
+    (last, after) ← next now
+    some (last, append before after)
+
+  -- Running out of fuel fails the check.
+  abbrev pub run_until : (stop : DarwinProcess → Bool) (fuel : ℕ) → Answer
+  run_until _ zero _ = none
+  run_until stop (suc fuel) now =
+      cond (stop now) (some (now, stays)) (continue_from (advance now) (run_until stop fuel))
+
+  abbrev is_calling : DarwinProcess → Bool
+  is_calling now = elim (now.tasks 0) [
+    | ready r ↦ is_some (launch.table.resolve r.pc) && is_drained (now.memory.buffers 0)
+    | _ ↦ false
+  ]
+
+  -- ## Calls
+
+  abbrev returning : Registers → ℕ → Registers
+  returning before value = record before {
+    x = λ i. cond (eqb i 0) value (before.x i);
+    pc = trunc 64 (before.x 30);
+  }
+
+  abbrev room : (perms : ℕ → PageProt) (before : Registers) → Option (HasRoom perms before)
+  room perms before = do
+    each ← checked (everywhere (λ address. (perms address).writable) (room_below before))
+    some (in_part (λ address. (perms address).writable) (room_below before) each)
+
+  abbrev calling : (now : DarwinProcess)
+      → Option (
+          (before : Registers) × (symbol : LibSysSym) × (now.ended ≡ none)
+          × (now.tasks 0 ≡ ready before)
+          × Calls launch now 0 before symbol)
+  calling now = do
+    live ← missing now.ended
+    (before, task) ← running_task (now.tasks 0)
+    (symbol, resolved) ← found (launch.table.resolve before.pc)
+    aligned ← checked (eqb (before.sp % 16) 0)
+    has_room ← room now.perms before
+    drained ← emptied (now.memory.buffers 0)
+    some (before, symbol, live, task,
+        record {
+          found = resolved;
+          is_aligned = grind_qf only aligned;
+          has_room = has_room;
+          is_drained = drained;
+        })
+
+  abbrev comes_back :
+      {now next : DarwinProcess} {before : Registers} (task : DarwinTask) (value : ℕ)
+      → now.ended ≡ none
+      → now.tasks 0 ≡ task
+      → Works launch now 0 task before value next
+      → Option (Reached now)
+  comes_back {next = next} {before = before} task value live is_task works = do
+    abi ← checked (preserves_aapcs64 before (returning before value))
+    has_room ← room next.perms before
+    some (moves (
+          returns {after = returning before value} 0 task (λ _. 0) live is_task works abi has_room
+            λ _. omega))
+
+  pub is_told : (query : PthreadQuery) (before : Registers)
+      → IsTold launch query before
+          (thread_value query (own_handle launch before) (main_stack launch))
+  is_told thread_self _ = refl
+  is_told stack_addr _ = λ _. refl
+  is_told stack_extent _ = λ _. refl
+
+  mod _ (now : DarwinProcess) (before : Registers) (live : now.ended ≡ none)
+      (task : now.tasks 0 ≡ ready before) where
+    abbrev done : {next : DarwinProcess} (value : ℕ)
+        → Works launch now 0 (ready before) before value next
+        → Option (Reached now)
+    done value works = comes_back (ready before) value live task works
+
+    -- What the runtime asks libSystem for.
+    abbrev own_call : (symbol : LibSysSym) → Calls launch now 0 before symbol → Option (Reached now)
+    own_call sym_error call = done (launch.errno_of before.tpidrro) (tells_errno call)
+    own_call (sym_pthread query) call = do
+      accepts ← checked (accepts_thread query (before.x 0) (own_handle launch before))
+      done (thread_value query (own_handle launch before) (main_stack launch))
+          (tells_thread query call accepts (is_told query before))
+    own_call sym_mmap call = do
+      anonymous ← checked (is_anonymous_map before)
+      size ← checked (ltb 0 (before.x 1) && leb (before.x 1) (2 ^ 32))
+      free ←
+          checked
+            (everywhere (λ address. is_nothing (now.perms address)) (pages_at test_page before))
+      done test_page (
+          maps_pages test_page call anonymous (grind_qf only size) refl omega (grind_qf only size)
+            λ address inside. is_unmapped (now.perms address) (
+              in_part (λ address. is_nothing (now.perms address)) (pages_at test_page before) free
+                address inside))
+    own_call sym_munmap call = do
+      aligned ← checked (eqb (before.x 0 % darwin_page_size) 0 && ltb 0 (before.x 1))
+      done 0 (unmaps_pages call (grind_qf only aligned) (grind_qf only aligned) refl)
+    own_call sym_signal call = do
+      ignores ← checked (eqb (trunc 32 (before.x 0)) sigpipe && eqb (before.x 1) sig_ign)
+      done 0 (ignores_pipe call (grind_qf only ignores) (grind_qf only ignores))
+    own_call sym_exit call = some (moves (ends_process 0 before live task call.found))
+    own_call _ _ = none
+
+  abbrev pub runtime_call : Answer
+  runtime_call now = do
+    (before, symbol, live, task, call) ← calling now
+    own_call now before live task symbol call
+
+  -- The table has to allow this answer to what the registers and the memory really ask for.
+  abbrev pub answer_call : (result : ℤ) → Answer
+  answer_call result now = do
+    (before, symbol, live, task, call) ← calling now
+    (row, is_row) ← found (posix_row_of symbol)
+    goes_on ← checked (not row.exits)
+    (it, asks) ← found (transfer_at row before now.memory.ram)
+    reads ← checked (all (everywhere λ address. (now.perms address).readable) it.sent)
+    writes ← checked (all (everywhere λ address. (now.perms address).writable) it.filled)
+    let sent = sent_from now.memory.ram it
+    let event : Exchange = record { request = request_for it sent; result = result; received = [] }
+    let value = result_value row.result result
+    let asked = moves (
+        requests 0 before symbol row it live task call is_row (grind_qf only goes_on) asks
+          (in_parts (λ address. (now.perms address).readable) it.sent reads)
+          (in_parts (λ address. (now.perms address).writable) it.filled writes))
+    allowed ← checked ((to_system_call row).allows asked.0.trace event)
+    exact ← checked (eqb (trunc (returned_bits row.result) value) value)
+    (last, rest) ← comes_back {now = asked.0} (awaiting row it sent before) value live refl (
+        replies event refl allowed refl
+          (in_parts (λ address. (now.perms address).writable) it.filled writes)
+          (grind_qf only exact))
+    some (last, append asked.1 rest)
+
+  abbrev pub run_calls : List Answer → Answer
+  run_calls [] now = some (now, stays)
+  run_calls (answer ∷ rest) now =
+      continue_from (continue_from (run_until is_calling 1024 now) answer) (run_calls rest)

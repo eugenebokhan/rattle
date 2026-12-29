@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 use RattleBehavior.Behavior as MirBehavior
-from RattleBehavior.Behavior use Behavior, HangingCalls, MayAsk
+from RattleBehavior.Behavior use Behavior, HangingCalls, MayAsk, Snapshot
 use RattleBehavior.Budget as MirBudget
 from RattleBehavior.Budget use RuntimeConfig, usage_after
 from RattleDenotation.Operations use Builtin
@@ -105,6 +105,14 @@ mod _ {program : Program} where
       ap₂ (usage_after config) (same_mover (it.step time)) (same_usage config it time)
 
 mod _ (source : MirBehavior.Source) where
+  pub explains : (it : OwnFairness.Run (plain source.program)) (time : ℕ) (seen : Snapshot)
+      → OwnBehavior.Explains (plain_source source) it time seen
+      → MirBehavior.Explains source (run {program = source.program} it) time seen
+  explains it time seen (shows, asks, maps, spawns) = (shows,
+      subst⁻¹ (λ used. MayAsk source.config (it.state time) used seen.ledger.asked)
+        (same_usage {program = source.program} source.config it time) asks,
+      maps, spawns)
+
   pub explanation : {may_hang : HangingCalls} {behavior : Behavior}
       → OwnBehavior.Explanation (plain_source source) may_hang behavior
       → MirBehavior.Explanation source may_hang behavior
@@ -115,14 +123,7 @@ mod _ (source : MirBehavior.Source) where
     clock = it.clock;
     never_goes_back = it.never_goes_back;
     never_stops = it.never_stops;
-    explains = λ time.
-        let (shows, asks, maps, spawns) = it.explains time in
-        (shows,
-          subst⁻¹
-            (λ used.
-              MayAsk source.config (it.run.state (it.clock time)) used (behavior time).ledger.asked)
-            (same_usage {program = source.program} source.config it.run (it.clock time)) asks,
-          maps, spawns);
+    explains = λ time. explains it.run (it.clock time) (behavior time) (it.explains time);
   }
 
   pub allows : {may_hang : HangingCalls} {behavior : Behavior}

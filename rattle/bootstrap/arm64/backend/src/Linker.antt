@@ -96,8 +96,7 @@ mod _ (hints : Hints) where
                   && (is_filled ThreadLocals hints.sizes.locals
                       && (eqb (pointer_bytes (batches_in hints Data)) hints.sizes.pointers
                           && (leb (length le.bytes) darwin_page_size
-                              && (ltb (end_of_image hints.sizes + 8 * darwin_page_size)
-                                    (2 ^ 47 - darwin_page_size)
+                              && (ltb (end_of_image hints.sizes + 8 * darwin_page_size) (2 ^ 31)
                                   && (is_some (places hints (routine_item Start))
                                       && (are_distinct runtime
                                           && all (is_placed hints) runtime)))))))))

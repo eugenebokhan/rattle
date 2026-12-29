@@ -13,7 +13,7 @@ from Rattle.x64_refinement.specs.Lemmas.Values use holds_unit, holds_weaken, rep
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Processor use arm64, in_image
 from RattleArm64.Step use
-    Registers, bits_of, exec_instr, is_stxr_fail, read_gpr_w, step_outcome, write_xzr
+    Registers, bits_of, exec_instr, is_plain, read_gpr_w, step_outcome, write_xzr
 from RattleArm64.Syntax use
     AtomicRmwOp, AtomicSize, Instr, add_sub_shift, atomic_cas, atomic_rmw, atomic_size_bits,
     atomic_size_bytes, dmb, ish, ldadd, load_acquire, mov_wide, movz, swp
@@ -147,14 +147,6 @@ rt_atomic atomic_load w = rt_load w
 rt_atomic (AtomicOp.update _) w = rt_add w
 rt_atomic (compare_exchange _ _) w = rt_exchange w
 rt_atomic _ w = rt_swap w
-
-always_retires : (o : AtomicOp) (w : Width) (before after : Cpu Registers)
-    → is_stxr_fail (atomic_instruction o w) before after
-    → ⊥
-always_retires atomic_load _ _ _ never = never
-always_retires (AtomicOp.update _) _ _ _ never = never
-always_retires (compare_exchange _ _) _ _ _ never = never
-always_retires _ _ _ _ never = never
 
 -- ## What they do
 
@@ -406,7 +398,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
         → let thread = at_builtin (on_world request) next this.site.callers in
           AtArm64 this.host.setting.image (emit i) pc
           → RoundTrips i
-          → ((before after : Cpu Registers) → is_stxr_fail i before after → ⊥)
           → IsAtomic this.host.setting h.memory thread access
           → frames_after thread scope.frames ≡ scope.frames
           → IsFrame this scope locals h.memory cpu.bytes
@@ -418,8 +409,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
               → perform_atomic thread before ≡ done (after, memory)
               → Matches i access (record cpu { bytes = bytes }) after memory)
           → At this goal scope.frames (node (op (inl (on_world request)) next)) h pc cpu
-    go_atomic i access request next code round_trip retires is_one same_frames frame matches cur
-          is_thread is_memory is_frames _ current at_pc =
+    go_atomic i access request next code round_trip is_one same_frames frame matches cur is_thread
+          is_memory is_frames _ current at_pc =
         let setting = this.host.setting in
         let thread = at_builtin (on_world request) next this.site.callers in
         let (word, fetched, decoded) = checked_opcode i i code round_trip in
@@ -455,12 +446,10 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                       decoded = decoded;
                       runs = rw it.runs refl;
                     }),
-                      λ last step. elim (step_outcome has_word decoded (in_image has_word step)) [
-                        | inl result ↦
-                            let is_last = some-injective last it.last (sym result ∙ it.runs) in
-                            rw is_last it.frame.is_laid_out.in_frame.agree
-                        | inr failure ↦ absurd (retires _ _ failure)
-                      ]))
+                      λ last step.
+                        let result = step_outcome has_word decoded (in_image has_word step) in
+                        let is_last = some-injective last it.last (sym result ∙ it.runs) in
+                        rw is_last it.frame.is_laid_out.in_frame.agree))
               λ before final after memory last synchronized.
                 synchronizing
                   (λ it.
@@ -476,17 +465,13 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                     let it =
                       matches shared bytes after memory at_pc grows new_frame well_formed
                         performed in
-                    elim (step_outcome has_word decoded (in_image has_word step)) [
-                      | inl result ↦
-                          let is_last = some-injective last it.last (sym result ∙ it.runs) in
-                          synchronizing {scope = scope} {locals = locals}
-                            (Reaches machine setting goal) _ final (rw is_last at again) it.frame
-                            it.hidden
-                            λ latest new grows_again last_frame _.
-                              it.goes_on latest new grows_again last_frame _ it.is_next refl
-                                same_frames refl refl refl
-                      | inr failure ↦ absurd (retires _ _ failure)
-                    ])
+                    let result = step_outcome has_word decoded (in_image has_word step) in
+                    let is_last = some-injective last it.last (sym result ∙ it.runs) in
+                    synchronizing {scope = scope} {locals = locals} (Reaches machine setting goal) _
+                      final (rw is_last at again) it.frame it.hidden
+                      λ latest new grows_again last_frame _.
+                        it.goes_on latest new grows_again last_frame _ it.is_next refl same_frames
+                          refl refl refl)
 
     -- What synchronizing needs from MIR's rules holds in every state that a proof meets.
     assuming : {tree : Computation}
@@ -533,7 +518,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
               (node (op (inl (on_world (atomic_on order o pointer n))) next)) h pc cpu)
           has_size
           (go_atomic i access (atomic_on order o pointer count) next code (rt_atomic o w)
-            (always_retires o w)
             (IsAtomic.is_atomic (public_is_shared (Described this) h.memory pointer is_public)
               (has_word_size w).0 true)
             refl ready.frame
@@ -718,8 +702,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) (scope : Scope this) (lo
   setting_acc :
       {tree : Computation} {pc : ℕ} {cpu : Cpu Registers} (i : Instr) (value : ℕ) (later : Code)
       → RoundTrips i
-      → ((before after : Cpu Registers) → is_stxr_fail i before after → ⊥)
       → ((rights : Rights)
+          → is_plain rights ≡ true
           → exec_instr rights i cpu
             ≡ some (record cpu {
               registers = record (write_xzr true r_acc value cpu.registers) {
@@ -735,15 +719,15 @@ mod _ {image_base : ℕ} (this : Activation image_base) (scope : Scope this) (lo
           → IsNext later (past (emit i) pc)
           → Runs tree (past (emit i) pc) t)
       → Runs tree pc cpu
-  setting_acc {pc = pc} {cpu = cpu} i value later round_trip retires runs code ready go cur thread
-        memory frames touched current at =
+  setting_acc {pc = pc} {cpu = cpu} i value later round_trip runs code ready go cur thread memory
+        frames touched current at =
       let here = first_arm64 code.placed in
       let next_pc = trunc 64 (cpu.registers.pc + 4) in
       let last : Cpu Registers = record cpu {
         registers = record (write_xzr true r_acc value cpu.registers) { pc = next_pc };
       } in
-      emit_runs i pc cur last here round_trip (retires _)
-        (rw current (runs (plain_rights (machine this) this.host.setting cur)))
+      emit_runs i pc cur last here round_trip
+        (rw current (runs (plain_rights (machine this) this.host.setting cur) refl))
         (omega only (at, ends_low_arm64 here, size_of_emit_mod4 i)) (rw current at)
         λ now meta new_pc is_last.
           go last
@@ -980,13 +964,13 @@ mod _ {image_base : ℕ} (this : Activation image_base) (scope : Scope this) (lo
           putting 2 b it value _ omega is_word (as_read b are.1.0)
             (rw (some-injective _ later is_it) there) still
             λ s has_operand has_value others one.
-              setting_acc (mov_wide true movz 0 0 r_acc) 0 _ (rt_movz 0 0 r_acc) (λ _ _ no. no)
-                (λ _. refl) one has_operand
+              setting_acc (mov_wide true movz 0 0 r_acc) 0 _ (rt_movz 0 0 r_acc)
+                (λ _ is. rw is refl) one has_operand
                 λ t is_clear cleared kept two.
                   setting_acc (add_sub_shift true true false lsl 2 0 r_acc r_acc)
                     (sub_with_borrow (bits_of true) (read_gpr_w true t.registers r_acc)
                       (shift_value (bits_of true) lsl (read_gpr_w true t.registers 2) 0) true).0
-                    _ (rt_add_sub_shift64 true false 2 r_acc r_acc) (λ _ _ no. no) (λ _. refl) two
+                    _ (rt_add_sub_shift64 true false 2 r_acc r_acc) (λ _ is. rw is refl) two
                     is_clear
                     λ u matching negated also three.
                       let operand : t.registers.x 2 ≡ s.registers.x 2 = kept 2 omega in
@@ -1044,7 +1028,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) (scope : Scope this) (lo
           λ well_formed.
             go_atomic this (dmb ish) (updates private) Request.fence
               (λ _. or_fault (some unit) >>= caller) (first_arm64 now.placed) rt_fence
-              (λ _ _ no. no)
               (is_fence (
                 is_unreachable this {scope = scope} ready.frame.is_laid_out.in_frame well_formed
                   (frame_pointer this) (inr (omega, omega))))
@@ -1063,7 +1046,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) (scope : Scope this) (lo
                     tree = or_fault (some unit) >>= caller;
                     last = record { registers = record cpu.registers { pc = to }; bytes = bytes };
                     is_next = refl;
-                    runs = refl;
+                    runs = grind_qf only ready.registers.fp;
                     hidden = is_hidden this {scope = scope} frame.is_laid_out.in_frame sound;
                     frame = frame;
                     goes_on = λ later latest _ last_frame.

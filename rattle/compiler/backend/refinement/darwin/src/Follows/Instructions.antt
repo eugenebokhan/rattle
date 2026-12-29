@@ -1,0 +1,370 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The shared machine runs each instruction that Darwin runs.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
+use RattleArm64.Acting as Acting
+from RattleArm64.Acting use
+    Went, begun, in_parts, performed_alike, performed_keeps, performs, reads_are_let, reads_of
+from RattleArm64.Decode use decode
+from RattleArm64.Keeping use IsNext, effect_keeps
+from RattleArm64.Memory use Lands, early, in_order, performed
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Effect, Registers, effect, fetch_word
+from RattleArm64.Syntax use Instr, trap
+from RattleArm64.Words use read_congr
+from RattleDarwinProcess.Follows.Frame use
+    Amid, MayTouch, amid, at_other, at_own, by_thread, goes_quietly, is_back, its_buffer
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Agrees, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_run, both_sleep,
+    both_wait, goes_on, has_failed, is_known, is_present, is_sound, neither, stays_home, was_woken
+from RattleDarwinProcess.Follows.Returning use reaches
+from RattleDarwinProcess.Launch use first_permissions, first_ram
+from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, code_word, instruction_at, ready
+from RattleDarwinProcess.Services use on_the_way, trap_service
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Options use any, bind, is_some
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Buffered, Patch, Store, assigned, no_patch, patched
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    Label, ProcessStep, advancing, begins, by_user, flushes, flushes_early, landing, other_step
+from RattleThreads.Runs use is_advance_of, is_buffered, one_more, stays
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+only_traps : (instr : Instr)
+    → (trap_service instr ≡ none) ⊎ ((kind : _) × (code : ℕ) × (instr ≡ trap kind code))
+only_traps (trap kind code) = inr (kind, code, refl)
+only_traps _ = inl refl
+
+no_trap : {instr : Instr} {r : Registers} {it : Effect}
+    → effect instr r ≡ some it
+    → trap_service instr ≡ none
+no_trap {instr} {r} is = elim (only_traps instr) [
+  | inl none_there ↦ none_there
+  | inr (kind, code, same) ↦ absurd (cc only (rw same at is))
+]
+
+mod _ {link : Links} where
+  -- Code is constant, and stays executable.
+  pub same_code :
+      {p : DarwinProcess} {s : SharedProcess link} (agrees : Agrees link p s) {pc word : ℕ}
+      → fetch_word link.host.image pc ≡ some word
+      → code_word p.perms p.memory.ram pc ≡ some word
+  same_code {p} agrees {pc} {word} fetched =
+      let (first_is, _, _, loaded) = link.code pc word fetched in
+      let perms_at : (i : ℕ)
+          → i < 4
+          → p.perms (pc + i) ≡ first_permissions link.file link.launch (pc + i) =
+        λ i low. agrees.layout.loaded (pc + i) (loaded i low).0 in
+      let same =
+        read_congr 4 pc p.memory.ram (first_ram link.file link.launch)
+          λ i low. agrees.constant (pc + i) (loaded i low).0 (loaded i low).1 in
+      rw (same, perms_at 0 omega, perms_at 1 omega, perms_at 2 omega, perms_at 3 omega) first_is
+
+  pub serves_code : {r : Registers}
+      → r.pc < 2 ^ 64
+      → link.launch.table.resolve r.pc ≡ none
+      → link.host.kernel.service_at r
+        ≡ bind (bind (fetch_word link.host.image r.pc) decode) trap_service
+  serves_code {r} low outside =
+      let below : leb on_the_way r.pc ≡ false = grind_qf only low in
+      link.serves r ∙ rw (below, outside) refl
+
+  mod _ {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+      (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+      {instr : Instr} (own : p.tasks id ≡ ready before) (its : s.tasks id ≡ Shared.ready before)
+      (home : IsHome link (area_of link p id) id before)
+      (found : instruction_at link.launch.table p before.pc ≡ some instr) where
+    alive : s.ended ≡ none
+    alive = tied.agrees.both_go_on.1
+
+    outside : link.launch.table.resolve before.pc ≡ none
+    outside =
+        by_test (in_range link.launch.table.island before.pc)
+          (λ inside. absurd (cc only (rw inside at found)))
+          λ out. link.launch.table.outside_island before.pc out
+
+    abbrev at_start : SharedProcess link
+    at_start = record s { tasks = begun s id before; stable = assigned s.stable id s.mapped }
+
+    sound_once_begun :
+        link.host.kernel.service_at before ≡ none → RattleThreads.Runs.IsSound link.host at_start id
+    sound_once_begun serves =
+        is_sound link (reaches reached (one_more id alive stays (by_user its (begins serves))))
+          alive id
+
+    pub in_image :
+        (word : ℕ) × (fetch_word link.host.image before.pc ≡ some word) × (decode word ≡ some instr)
+    in_image =
+        by_option (fetch_word link.host.image before.pc)
+          (λ missing.
+            let sound = sound_once_begun (serves_code home.is_low.0 outside ∙ rw missing refl) in
+            let (_, _, alone, _, _, _, _) = sound.instruction before [] (at_own s.tasks id _) in
+            elim alone.may_run [
+              | inl run ↦ absurd (cc only (missing, run.fetched))
+              | inr (_, may) ↦
+                  let far = (link.may_go_back may).0 in absurd (omega only (far, home.is_low.0))
+            ])
+          λ word fetched.
+            let not_far : in_range link.launch.table.island before.pc ≡ false =
+              (link.code before.pc word fetched).1 in
+            (word, fetched, rw (not_far, same_code tied.agrees fetched) at found)
+
+    pub runs_too : {it : Effect} {after : Registers} {memory : Buffered}
+        → effect instr before ≡ some it
+        → performed id it p.memory ≡ some (after, memory)
+        → Followed link left s
+            (advancing id)
+            (record p { tasks = assigned p.tasks id (ready after); memory = memory })
+    runs_too {it} {after} {memory} is done = record {
+      labels = went.labels;
+      now = _;
+      steps = went.steps;
+      still_left = assigned left id 0;
+      related = goes_on (
+          is_back
+            (goes_quietly (amid tied id) reached (is_there, now_there)
+              (λ other differ. (at_other p.tasks id other _ differ, went.others other differ,
+                alike.keeps_others other differ))
+              (λ address. elim (alike.kept address) [
+                | inl same ↦ inl same
+                | inr here ↦
+                    let is_known_here = reads_known address here in
+                    elim (went.touches address) [
+                      | inl same ↦ inl (
+                          alike.same_ram address is_known_here
+                          ∙ same
+                          ∙ sym (tied.agrees.same_ram address is_known_here))
+                      | inr may ↦ inr (its_buffer may)
+                    ]
+              ])
+              (λ address known. alike.same_ram address known ∙ sym (went.same_ram address))
+              (λ other. went.same_buffers other ∙ alike.same_buffers other)
+              (tied.agrees.same_trace, tied.agrees.same_ledger) tied.agrees.is_set_up)
+            (rw (at_own p.tasks id (ready after), went.own) (both_run home_after)));
+      advances = λ other.
+          by_test (eqb other id)
+            (λ same. let same : other ≡ id = grind_qf only same in inl (rw same went.advances))
+            λ differ. inr (grind_qf only differ, λ is_own. absurd (grind_qf only (differ, is_own)));
+      lands = λ _ never. absurd (cc only never);
+    }
+      where
+        fetched : fetch_word link.host.image before.pc ≡ some in_image.0
+        fetched = in_image.1
+
+        serves : link.host.kernel.service_at before ≡ none
+        serves =
+            serves_code home.is_low.0 outside
+            ∙ rw (fetched, in_image.2) (no_trap {instr = instr} {r = before} is)
+
+        sound : RattleThreads.Runs.IsSound link.host at_start id
+        sound = sound_once_begun serves
+
+        reads_known : (address : ℕ)
+            → in_parts (reads_of it) address ≡ true
+            → is_known link s.mapped address ≡ true
+        reads_known address here =
+            let (rights, _, alone, _, _, _, _) =
+              sound.instruction before [] (at_own s.tasks id _) in
+            let allowed =
+              Acting.is_permitted link.host s id alive before fetched in_image.2 is alone in
+            let may = alone.can_read address (reads_are_let rights it address allowed here) in
+            rw (at_own s.stable id s.mapped) at may
+
+        alike : Acting.DoneAlike (is_known link s.mapped) id it after p.memory memory s.memory
+        alike =
+            performed_alike (is_known link s.mapped) id it done reads_known tied.agrees.same_ram
+              tied.agrees.same_buffers
+
+        went : Went link.host s id after alike.left
+        went =
+            performs link.host s id alive before it fetched in_image.2 is serves its sound
+              alike.done
+
+        is_there : is_present (p.tasks id) ≡ true
+        is_there = rw own refl
+
+        now_there : is_present (assigned p.tasks id (ready after) id) ≡ true
+        now_there = ap is_present (at_own p.tasks id (ready after))
+
+        next : IsNext before.tpidrro after
+        next =
+            performed_keeps it
+              (effect_keeps {instr = instr} {r = before} is
+                (record { words = home.words; same_pointer = refl }))
+              done
+
+        home_after : IsHome link (area_of link p id) id after
+        home_after = stays_home link home next.0.same_pointer next.0.words next.1
+
+  is_in_buffer : (older newer : List Store) (it : Store) (address : ℕ)
+      → is_some (it.patch address) ≡ true
+      → any (λ (it : Store). is_some (it.patch address)) (older ++ it ∷ newer) ≡ true
+  is_in_buffer [] _ _ _ here = rw here refl
+  is_in_buffer (_ ∷ older) newer it address here =
+      rw (is_in_buffer older newer it address here) grind_qf
+
+  record IsRunning (area : Range) (id : ThreadId) (left : ℕ) (task : DarwinTask)
+      (shared : Shared.Task (arm64 link.abi)) : Type 0 where
+    pub registers : Registers
+    pub own : task ≡ ready registers
+    pub its : shared ≡ Shared.ready registers
+    pub home : IsHome link area id registers
+    pub is_done : left ≡ 0
+
+  -- Only a thread that runs has stores in its buffer.
+  is_running :
+      {area : Range} {ram : ℕ → ℕ} {buffer : List Store} {id : ThreadId} {left : ℕ}
+      {task : DarwinTask} {shared : Shared.Task (arm64 link.abi)}
+      → Paired link area ram buffer id left task shared
+      → ¬ (buffer ≡ [])
+      → IsRunning area id left task shared
+  is_running (both_run {r = r} home) _ = record {
+    registers = r;
+    own = refl;
+    its = refl;
+    home = home;
+    is_done = refl;
+  }
+  is_running (neither empty) waits = absurd (waits empty)
+  is_running (both_sleep _ _ empty) waits = absurd (waits empty)
+  is_running (was_woken _ _ empty) waits = absurd (waits empty)
+  is_running (both_wait _ _ empty) waits = absurd (waits empty)
+  is_running (has_failed _ _ _ empty _ _ _ _) waits = absurd (waits empty)
+
+  not_empty : (older newer : List Store) (it : Store) {buffer : List Store}
+      → buffer ≡ older ++ it ∷ newer
+      → ¬ (buffer ≡ [])
+  not_empty [] _ _ is empty = absurd (cc only (is, empty))
+  not_empty (_ ∷ _) _ _ is empty = absurd (cc only (is, empty))
+
+  pub lands_too :
+      {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {is_oldest : Bool} {memory : Buffered}
+      → Tied link left p s
+      → Reached link s
+      → Lands p.memory id is_oldest memory
+      → Followed link left s (cond is_oldest (landing id) other_step) (record p { memory = memory })
+  lands_too {left} {p} {s} {id} {memory = memory} tied reached lands = by_case lands
+    where
+      alive_now : s.ended ≡ none
+      alive_now = tied.agrees.both_go_on.1
+
+      -- What the store changes is its thread's to write.
+      touches : (patch : Patch)
+          → ((address : ℕ)
+              → is_some (patch address) ≡ true
+              → is_buffered p.memory id address ≡ true)
+          → (address : ℕ)
+          → (patched patch p.memory.ram address ≡ p.memory.ram address)
+            ⊎ MayTouch link p s id address
+      touches patch buffered address =
+          by_option (patch address) (λ missing. inl (rw missing refl))
+            λ n is.
+              let held = buffered address (rw is refl) in
+              inr (its_buffer (
+                (is_sound link reached alive_now id).buffer address
+                  (rw (tied.agrees.same_buffers id) held)))
+
+      after_landing : (patch : Patch) (queue : List Store) {label : Label}
+          → ((address : ℕ)
+              → is_some (patch address) ≡ true
+              → is_buffered p.memory id address ≡ true)
+          → ¬ (p.memory.buffers id ≡ [])
+          → ProcessStep link.host s id label (record s {
+            memory = record {
+              ram = patched patch s.memory.ram;
+              buffers = assigned s.memory.buffers id queue;
+            };
+          })
+          → ((other : ThreadId) → is_advance_of other label ≡ false)
+          → Followed link left s label (record p {
+            memory = record {
+              ram = patched patch p.memory.ram;
+              buffers = assigned p.memory.buffers id queue;
+            };
+          })
+      after_landing patch queue {label} buffered waits step quiet = record {
+        labels = [ label ];
+        now = _;
+        steps = one_more id alive_now stays step;
+        still_left = left;
+        related = goes_on (record {
+          agrees = busy.agrees;
+          threads =
+              λ other. by_thread id other (λ same. rw same own) λ differ. busy.others other differ;
+        });
+        advances = λ other. inr (omega, λ never. absurd (cc only (never, quiet other)));
+        lands = λ other is. rw is refl;
+      }
+        where
+          running : IsRunning (area_of link p id) id (left id) (p.tasks id) (s.tasks id)
+          running = is_running (tied.threads id) waits
+
+          present : is_present (p.tasks id) ≡ true
+          present = rw running.own refl
+
+          busy :
+              Amid link left
+                (record p {
+                  memory = record {
+                    ram = patched patch p.memory.ram;
+                    buffers = assigned p.memory.buffers id queue;
+                  };
+                })
+                (record s {
+                  memory = record {
+                    ram = patched patch s.memory.ram;
+                    buffers = assigned s.memory.buffers id queue;
+                  };
+                })
+                id
+          busy =
+              goes_quietly (amid tied id) reached (present, present)
+                (λ other differ. (refl, refl, at_other p.memory.buffers id other queue differ))
+                (touches patch buffered)
+                (λ address known.
+                  by_option (patch address)
+                    (λ missing. rw missing (tied.agrees.same_ram address known)) λ n is. rw is refl)
+                (λ other.
+                  by_test (eqb other id) (λ same. rw same refl)
+                    λ differ. rw differ (tied.agrees.same_buffers other))
+                (tied.agrees.same_trace, tied.agrees.same_ledger) tied.agrees.is_set_up
+
+          own :
+              Paired link
+                (area_of link p id)
+                (patched patch p.memory.ram)
+                (assigned p.memory.buffers id queue id)
+                id
+                (left id)
+                (p.tasks id)
+                (s.tasks id)
+          own = rw (running.own, running.its, running.is_done) (both_run running.home)
+
+      by_case : {is_oldest : Bool} {memory : Buffered}
+          → Lands p.memory id is_oldest memory
+          → Followed link left s
+              (cond is_oldest (landing id) other_step)
+              (record p { memory = memory })
+      by_case (in_order oldest rest is) =
+          after_landing oldest.patch rest (λ address here. rw is (grind_qf only here))
+            (not_empty [] rest oldest is) (flushes oldest rest (tied.agrees.same_buffers id ∙ is))
+            λ _. refl
+      by_case (early older patch newer is alone) =
+          let loose : Store = record { patch = patch; is_unordered = true } in
+          after_landing patch (older ++ record { patch = no_patch; is_unordered = true } ∷ newer)
+            (λ address here. rw is (is_in_buffer older newer loose address here))
+            (not_empty older newer loose is)
+            (flushes_early older patch newer false (tied.agrees.same_buffers id ∙ is) alone)
+            λ _. refl

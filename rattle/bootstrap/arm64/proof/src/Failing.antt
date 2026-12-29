@@ -1,0 +1,546 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- After a failed call, the wrapper of a named system call asks for `errno` and answers with its
+-- negation. Other threads may run in between, so this holds whatever the rest of memory is.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.base.specs.Item use item_id
+from RattleArm64.Decode use decode, encode
+from RattleArm64.Step use Registers, effect, exec_instr, is_plain, loads, may_load, write_xzr
+from RattleArm64.Syntax use
+    Instr, MovWideKind, a4, a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, branch_cond,
+    branch_reg, load_store, load_u, mov_wide, movk, movn, movz, sbfm, unsigned_off
+from RattleArm64.Words use
+    Flags, add_with_carry, cond_holds, eq, lsl, ne, read_congr, read_le, sbfm_op, sign_extend,
+    sub_with_borrow, trunc
+from RattleDarwin.Rows use
+    DarwinRow, ResultKind, darwin_rows, exit_r, pointer_r, small_r, wide_r, zero_r
+from RattleDarwin.SystemCalls use is_valid_result
+from RattleDarwinProcess.Dyld use sym_error
+from RattleDarwinProcess.Follows.Links use Fails, asks_errno, runs_on
+from RattleDarwinProcess.Launch use first_ram
+from RattleDarwinProcess.LibSystem use
+    int_failed, map_failed, preserves_aapcs64, result_value, returned_bits
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Bytes use in_range, range
+from RattleLemmas.Text use codes
+from RattleMini.Code use ◌++◌
+from RattleMini.Control use routine_named
+from RattleMini.Item use routine_item
+from RattleMiniArm64.Code use emit, jump_if, jump_if_size, mov64_fixed
+from RattleMiniArm64.Directory use calls_made, places
+from RattleMiniArm64.MachO use bound_imports, got_slot_offset, import_names
+from RattleMiniArm64.Program use usual_config
+from RattleMiniArm64.Runtime use
+    exit_syscall_code, load_got_at, load_slot, posix_syscall_code, test_success
+from RattleMiniArm64.Statements.Calls use image_base_at
+from RattleMiniArm64Proof.Alone use setup
+from RattleMiniArm64Proof.Bindings use loaded_binding
+from RattleMiniArm64Proof.Decode use
+    rt_add_sub_imm, rt_add_sub_shift64, rt_branch_cond, rt_load_u_uoff, rt_sbfm64
+from RattleMiniArm64Proof.Imports use own_slot
+from RattleMiniArm64Proof.Launch use host_at_first
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, file, system_call_placed
+from RattleMiniArm64Proof.Placed use
+    AtArm64, ends_low_arm64, jump_if_at, moved_arm64, size_of_emit_mod4, size_of_emit_valid,
+    split_arm64
+from RattleMiniArm64Proof.Requests use Kept, keeps
+from RattleMiniArm64Proof.Services use finds_slot
+from RattleMiniArm64Proof.Step use checked_opcode, constant_steps, target_cond_skip
+from RattleMiniArm64Proof.SystemCalls use
+    call_site, errno_code, failure_size, got_is, return_from, test_size, test_takes, wrapped
+from RattleMiniArm64Proof.Waiting use find_mod4
+from RattleThreads.Machine use Host
+from native.Bool use all_below_of_forall, eqb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- An element's place is within the list.
+placed_in : {A : Type 0} (list : List A) (i : ℕ) (x : A)
+    → get_elem? list i ≡ some x
+    → (i < length list) × (get_or list i x ≡ x)
+placed_in [] _ _ never = absurd (cc only never)
+placed_in (_ ∷ _) zero _ is = (omega, some-injective _ _ is)
+placed_in (_ ∷ rest) (suc i) x is =
+    let (inside, there) = placed_in rest i x is in (omega only inside, there)
+
+is_short : (kind : ResultKind) → test_size kind ≤ 8
+is_short pointer_r = omega
+is_short wide_r = omega
+is_short exit_r = omega
+is_short small_r = omega
+is_short zero_r = omega
+
+reads_errno : (is_loaded : ℕ → Bool) (cell : ℕ)
+    → may_load (plain (λ a. is_loaded a || in_range (range cell 4) a) λ _. false) [ range cell 4 ]
+      ≡ true
+reads_errno _ _ = grind_qf
+
+mod _ (link : Loaded) (row : DarwinRow) (before : Registers) (error : ℕ) where
+  abbrev constant : ℕ → ℕ
+  constant = first_ram (file link) link.launch
+
+  abbrev at_first : Host (cpu link)
+  at_first = host_at_first link usual_config
+
+  abbrev image : Image
+  image = at_first.image
+
+  abbrev Owes : (left : ℕ) → Registers → Type 0
+  Owes = Fails link.launch at_first constant (setup link) row before error
+
+  -- Each step takes the code at least one byte further, so there are no more steps than bytes left.
+  abbrev Ends : (to : ℕ) → Registers → Type 0
+  Ends to r = (left : ℕ) × (left + r.pc ≤ to) × Owes left r
+
+  -- An instruction that only changes registers.
+  runs_one : (instr decoded : Instr) (pc : ℕ) {r s : Registers} {left : ℕ}
+      → AtArm64 image (emit instr) pc
+      → ((w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some decoded))
+      → r.pc ≡ pc
+      → effect decoded r ≡ some (loads [] λ _. s)
+      → Owes left s
+      → Owes (suc left) r
+  unfolding Fails
+  runs_one instr decoded pc code round here does later =
+      let (word, fetched, decodes) = checked_opcode instr decoded code round in
+      runs_on word decoded [] (λ _. _) (rw here fetched) decodes does refl λ _ _ _. later
+
+  goes : {to pc : ℕ} (instr decoded : Instr) {r s : Registers}
+      → AtArm64 image (emit instr) pc
+      → ((w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some decoded))
+      → r.pc ≡ pc
+      → pc < s.pc
+      → effect decoded r ≡ some (loads [] λ _. s)
+      → Ends to s
+      → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r
+  goes instr decoded code round here on does (left, room, later) =
+      (left, omega only (room, here, on), runs_one instr decoded _ code round here does later)
+
+  abbrev more :
+      {to : ℕ} {r : Registers} → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r → Ends to r
+  more (left, room, later) = (suc left, room, later)
+
+  -- `exec_instr` says of a move what `effect` does.
+  moves_wide : (op : MovWideKind) (hw value rd : ℕ) {r s : Registers}
+      → rd < 31
+      → ((rights : Rights)
+          → is_plain rights ≡ true
+          → (bytes : ℕ → ℕ)
+          → exec_instr rights
+              (mov_wide true op hw value rd)
+              (record { registers = r; bytes = bytes })
+            ≡ some (record { registers = s; bytes = bytes }))
+      → (effect (mov_wide true op hw value rd) r ≡ some (loads [] λ _. s))
+        × (s.pc ≡ trunc 64 (r.pc + 4))
+  moves_wide op hw value rd {r} {s} small does =
+      by_op op (does (plain (λ _. true) λ _. true) refl λ _. 0)
+    where
+      go : {t : Registers}
+          → ◌≡◌ {A = Option (Cpu Registers)}
+              (some (record { registers = t; bytes = λ _. 0 }))
+              (some (record { registers = s; bytes = λ _. 0 }))
+          → (some (loads [] λ _. t) ≡ some (loads [] λ _. s)) × (s.pc ≡ t.pc)
+      go same =
+          let is = ap (λ (it : Cpu Registers). it.registers) (some-injective _ _ same) in
+          (ap (λ (it : Registers). some (loads [] λ _. it)) is,
+            ap (λ (it : Registers). it.pc) (sym is))
+
+      by_op : (op : MovWideKind)
+          → exec_instr
+              (plain (λ _. true) λ _. true)
+              (mov_wide true op hw value rd)
+              (record { registers = r; bytes = λ _. 0 })
+            ≡ some (record { registers = s; bytes = λ _. 0 })
+          → (effect (mov_wide true op hw value rd) r ≡ some (loads [] λ _. s))
+            × (s.pc ≡ trunc 64 (r.pc + 4))
+      by_op movn does = let (is, at) = go does in (is, at ∙ grind_qf only small)
+      by_op movz does = let (is, at) = go does in (is, at ∙ grind_qf only small)
+      by_op movk does = let (is, at) = go does in (is, at ∙ grind_qf only small)
+
+  puts : {to pc after : ℕ} (rd value : ℕ) {r : Registers}
+      → rd < 31
+      → AtArm64 image (mov64_fixed rd value) pc
+      → r.pc ≡ pc
+      → after ≡ pc + 16
+      → Ends to (record (write_xzr true rd (value % 2 ^ 64) r) { pc = after })
+      → Ends to r
+  puts {to} {pc} rd value {r} small code here ends later =
+      constant_steps image rd value pc r small code here (Ends to)
+        (λ op hw part address now next placed round does at_pc later.
+          let instr = mov_wide true op hw part rd in
+          let (is, on) = moves_wide op hw part rd small does in
+          let low = ends_low_arm64 placed in
+          more {r = now} (
+            goes instr instr placed round at_pc
+              (omega only (on, at_pc, low, size_of_emit_valid instr placed.placed.is_valid)) is
+              later))
+        (subst (λ at. Ends to (record (write_xzr true rd (value % 2 ^ 64) r) { pc = at })) ends
+          later)
+
+  then_keeps : {r s : Registers} → Kept before r → Kept r s → Kept before s
+  then_keeps first later = record {
+    sp = later.sp ∙ first.sp;
+    x = λ i lo hi. later.x i lo hi ∙ first.x i lo hi;
+    simd = λ i lo hi. later.simd i lo hi ∙ first.simd i lo hi;
+    tpidrro = later.tpidrro ∙ first.tpidrro;
+    words = later.words;
+  }
+
+  same : {pc : ℕ} {flags : Flags} {r : Registers}
+      → Kept before r
+      → Kept before (record r { pc = pc; nzcv = flags })
+  same kept = record {
+    sp = kept.sp;
+    x = kept.x;
+    simd = kept.simd;
+    tpidrro = kept.tpidrro;
+    words = kept.words;
+  }
+
+  -- Writes to a register that a C function may change.
+  writes : (rd value pc : ℕ) {r : Registers}
+      → (rd < 19) ⊎ (rd ≡ 30)
+      → Kept before r
+      → Kept before (record (write_xzr true rd value r) { pc = pc })
+  writes rd value pc is_free kept = record {
+    sp = grind_qf only kept.sp;
+    x = λ i lo hi. grind_qf only (kept.x i lo hi, lo, hi, is_free);
+    simd = λ i lo hi. grind_qf only (kept.simd i lo hi);
+    tpidrro = grind_qf only kept.tpidrro;
+    words = λ i low. grind_qf only (kept.words i low);
+  }
+
+  -- `cmp x0, #0`, or `cmn x0, #1` after sign extension: the call has failed.
+  tests : {to pc : ℕ} (kind : ResultKind) {r : Registers}
+      → trunc (returned_bits kind) (r.x 0) ≡ result_value kind (negsuc error)
+      → AtArm64 image (test_success kind) pc
+      → r.pc ≡ pc
+      → Kept before r
+      → ((s : Registers)
+          → s.pc ≡ pc + test_size kind
+          → cond_holds ne s.nzcv ≡ false
+          → Kept before s
+          → Ends to s)
+      → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r
+  tests {to} {pc} kind {r} failed code here kept next =
+      elim kind
+          as (λ kind.
+            trunc (returned_bits kind) (r.x 0) ≡ result_value kind (negsuc error)
+            → AtArm64 image (test_success kind) pc
+            → ((s : Registers)
+                → s.pc ≡ pc + test_size kind
+                → cond_holds ne s.nzcv ≡ false
+                → Kept before s
+                → Ends to s)
+            → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r) [
+              | pointer_r ↦ λ failed code next.
+                  let instr = add_sub_imm 1 1 1 0 0 0 31 in
+                  let low = ends_low_arm64 code in
+                  let size = size_of_emit_valid instr code.placed.is_valid in
+                  let s = record r { pc = pc + 4; nzcv = (sub_with_borrow 64 (r.x 0) 0 true).1 } in
+                  goes instr instr code (rt_add_sub_imm 1 1 1 0 0 0 31) here omega
+                    (grind_qf only (here, low, size, kept.words 0 omega))
+                    (next s refl (grind_qf only (failed, kept.words 0 omega)) (same kept))
+              | wide_r ↦ λ failed code next.
+                  more_minus {r = r} (grind_qf only (failed, kept.words 0 omega)) code here kept
+                    next
+              | exit_r ↦ λ failed code next. extends failed code next
+              | small_r ↦ λ failed code next. extends failed code next
+              | zero_r ↦ λ failed code next. extends failed code next
+            ]
+        failed code next
+    where
+      more_minus : {pc : ℕ} {r : Registers}
+          → r.x 0 ≡ map_failed
+          → AtArm64 image (emit (add_sub_imm 1 0 1 0 1 0 31)) pc
+          → r.pc ≡ pc
+          → Kept before r
+          → ((s : Registers)
+              → s.pc ≡ pc + 4
+              → cond_holds ne s.nzcv ≡ false
+              → Kept before s
+              → Ends to s)
+          → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r
+      more_minus {pc} {r} failed code here kept next =
+          let instr = add_sub_imm 1 0 1 0 1 0 31 in
+          let low = ends_low_arm64 code in
+          let size = size_of_emit_valid instr code.placed.is_valid in
+          let s = record r { pc = pc + 4; nzcv = (add_with_carry 64 (r.x 0) 1 false).1 } in
+          goes instr instr code (rt_add_sub_imm 1 0 1 0 1 0 31) here omega
+            (grind_qf only (here, low, size, failed)) (next s refl (rw failed refl) (same kept))
+
+      extends :
+          trunc 32 (r.x 0) ≡ int_failed
+          → AtArm64 image (test_success small_r) pc
+          → ((s : Registers)
+              → s.pc ≡ pc + 8
+              → cond_holds ne s.nzcv ≡ false
+              → Kept before s
+              → Ends to s)
+          → (left : ℕ) × (suc left + r.pc ≤ to) × Owes (suc left) r
+      extends failed code next =
+          let extend = bitfield true sbfm 0 31 0 0 in
+          let test = emit (add_sub_imm 1 0 1 0 1 0 31) in
+          let (extend_at, test_at) =
+            split_arm64 (emit extend) test (size_of_emit_mod4 extend) code in
+          let size = size_of_emit_valid extend extend_at.placed.is_valid in
+          let value = sbfm_op 64 (r.x 0) 0 31 in
+          let is : trunc 64 value ≡ map_failed = grind_qf only (failed, kept.words 0 omega) in
+          let s = record (write_xzr true 0 value r) { pc = pc + 4 } in
+          goes extend extend extend_at (rt_sbfm64 0 31 0 0) here omega
+            (grind_qf only (here, ends_low_arm64 extend_at, size, kept.words 0 omega))
+            (more {r = s} (
+              more_minus {r = s} is (moved_arm64 (omega only size) test_at) refl
+                (writes 0 value (pc + 4) (inl omega) kept) λ last at. next last (omega only at)))
+
+  -- The slot of `___error`, where the loader has bound its address. No thread writes there.
+  abbrev slot : ℕ
+  slot = link.launch.slide + (file link).data_const.vmaddr + 8 * 6
+
+  slot_is_constant : (address : ℕ)
+      → slot ≤ address
+      → address < slot + 8
+      → (at_first.is_loaded address ≡ true) × (at_first.is_loaded_writable address ≡ false)
+  slot_is_constant address low high = grind_qf only (link.valid, low, high)
+
+  slot_is_bound : (bytes : ℕ → ℕ)
+      → ((address : ℕ)
+          → at_first.is_loaded address ≡ true
+          → at_first.is_loaded_writable address ≡ false
+          → bytes address ≡ constant address)
+      → read_le 8 bytes slot ≡ link.launch.table.addr_of sym_error
+  slot_is_bound bytes same =
+      read_congr 8 slot bytes constant (λ i inside.
+        let (loaded, fixed) = slot_is_constant (slot + i) omega (omega only inside) in
+        same (slot + i) loaded fixed)
+      ∙ (loaded_binding link.dest (file link) link.launch link.valid
+          (bound_imports (calls_made link.hints)) import_names refl 6 "___error" sym_error
+          (grind_qf only link.valid) refl refl refl refl).0
+
+  -- What a failed call gives its caller, once the wrapper has come to its end.
+  finished : {r : Registers}
+      → Kept before r
+      → r.pc ≡ trunc 64 (before.x 30 + failure_size row)
+      → r.x 0 ≡ 2 ^ 64 - suc error
+      → Owes 0 r
+  unfolding Fails
+  finished {r} kept back is =
+      let words =
+        all_below_of_forall 31 (λ i. ltb (r.x i) (2 ^ 64))
+          λ i low. grind_qf only (kept.words i low) in
+      (grind_qf only (back, words, kept.sp, kept.tpidrro, kept.x 19 omega omega,
+          kept.x 20 omega omega, kept.x 21 omega omega, kept.x 22 omega omega,
+          kept.x 23 omega omega, kept.x 24 omega omega, kept.x 25 omega omega,
+          kept.x 26 omega omega, kept.x 27 omega omega, kept.x 28 omega omega,
+          kept.x 29 omega omega, kept.simd 8 omega omega, kept.simd 9 omega omega,
+          kept.simd 10 omega omega, kept.simd 11 omega omega, kept.simd 12 omega omega,
+          kept.simd 13 omega omega, kept.simd 14 omega omega, kept.simd 15 omega omega),
+        is)
+
+  -- `ldr w0, [x0]; neg x0, x0`, once `___error` has given the address of `errno`.
+  reads : {pc : ℕ} {r : Registers}
+      → is_valid_result row.result (negsuc error) ≡ true
+      → AtArm64 image (emit (load_store a4 load_u (unsigned_off 0) 0 0)) pc
+      → AtArm64 image (emit (add_sub_shift true true false lsl 0 0 31 0)) (pc + 4)
+      → pc + 8 ≡ trunc 64 (before.x 30 + failure_size row)
+      → r.pc ≡ pc
+      → r.x 0 ≡ link.launch.errno_of before.tpidrro
+      → Kept before r
+      → Owes 2 r
+  unfolding Fails
+  reads {pc} {r} valid read_at negate_at home here there kept =
+      let read = load_store a4 load_u (unsigned_off 0) 0 0 in
+      let negate = add_sub_shift true true false lsl 0 0 31 0 in
+      let (word, fetched, decodes) = checked_opcode read read read_at (rt_load_u_uoff a4 0 0 0) in
+      let low = ends_low_arm64 negate_at in
+      let size = size_of_emit_valid negate negate_at.placed.is_valid in
+      let small : suc error < 2 ^ 32 = grind_qf only valid in
+      let cell = link.launch.errno_of before.tpidrro in
+      let fits : cell < 2 ^ 64 = rw there at (kept.words 0 omega) in
+      let loaded : Registers = record (write_xzr true 0 (suc error) r) { pc = pc + 4 } in
+      let last : Registers = record (write_xzr true 0 (2 ^ 64 - suc error) loaded) {
+        pc = pc + 8;
+      } in
+      let k1 = writes 0 (suc error) (pc + 4) (inl omega) kept in
+      let ends : Owes 1 loaded =
+        runs_one negate negate (pc + 4) {r = loaded} {s = last} {left = 0} negate_at
+          (rt_add_sub_shift64 true false 0 31 0) refl (grind_qf only (low, size, small))
+          (finished {r = last} (writes 0 (2 ^ 64 - suc error) (pc + 8) (inl omega) k1) home
+            (grind_qf only small)) in
+      runs_on word read [ range cell 4 ]
+        (λ values. record (write_xzr false 0 (get_or values 0 0) r) { pc = pc + 4 })
+        (rw here fetched) decodes (grind_qf only (here, low, size, there, fits))
+        (reads_errno at_first.is_loaded cell)
+        λ bytes _ holds.
+          subst (λ value. Owes 1 (record (write_xzr false 0 value r) { pc = pc + 4 })) (sym holds)
+            (subst
+              (λ value. Owes 1 (record r { x = λ i. cond (eqb i 0) value (r.x i); pc = pc + 4 }))
+              (omega only small) ends)
+
+  -- `___error` is asked for the address of `errno`, and its negation is the answer.
+  finds : (here : ℕ) {r : Registers}
+      → AtArm64 image (errno_code link.hints.sizes here) (base link + here)
+      → r.pc ≡ base link + here
+      → Kept before r
+      → trunc 64 (before.x 30 + failure_size row) ≡ base link + here + 60
+      → is_valid_result row.result (negsuc error) ≡ true
+      → Ends (base link + here + 60) r
+  unfolding Fails
+  finds here {r} placed at_pc kept home valid =
+      let load = load_got_at link.hints.sizes here "___error" in
+      let find = image_base_at 16 17 here ++ load_slot link.hints.sizes 16 6 in
+      let call = branch_reg blr 16 in
+      let read = load_store a4 load_u (unsigned_off 0) 0 0 in
+      let negate = add_sub_shift true true false lsl 0 0 31 0 in
+      let load_is : load ≡ find = got_is link.hints.sizes here "___error" 6 refl in
+      let (load_at, rest) =
+        split_arm64 find (emit call ++ emit read ++ emit negate) (find_mod4 link (range 0 0) here 6)
+          (rw load_is at placed) in
+      let (call_at, rest') = split_arm64 (emit call) _ (size_of_emit_mod4 call) rest in
+      let (read_at, negate_at) = split_arm64 (emit read) _ (size_of_emit_mod4 read) rest' in
+      let it = finds_slot link (range 0 0) here 6 load_at in
+      let pc = base link + here in
+      let s7 = size_of_emit_valid call call_at.placed.is_valid in
+      let s8 = size_of_emit_valid read read_at.placed.is_valid in
+      let s9 = size_of_emit_valid negate negate_at.placed.is_valid in
+      let low : pc + 60 < 2 ^ 47 = omega only (ends_low_arm64 negate_at, it.size, s7, s8, s9) in
+      let target = link.launch.table.addr_of sym_error in
+      let small : target < 2 ^ 47 =
+        grind_qf only
+          (link.launch.table.in_island sym_error refl, link.launch.table.aligned_island) in
+      let slot_low : slot + 8 < 2 ^ 47 = grind_qf only link.valid in
+      let get_pc = adr false 0 16 in
+      let sub = add_sub_shift true true false lsl 17 0 16 16 in
+      let add = add_sub_shift true false false lsl 17 0 16 16 in
+      let load = load_store a8 load_u (unsigned_off 0) 16 16 in
+      let offset = got_slot_offset link.hints.sizes 6 in
+      let r1 = record (write_xzr true 16 pc r) { pc = pc + 4 } in
+      let r2 = record (write_xzr true 17 (here % 2 ^ 64) r1) { pc = pc + 20 } in
+      let r3 = record (write_xzr true 16 (base link) r2) { pc = pc + 24 } in
+      let r4 = record (write_xzr true 17 (offset % 2 ^ 64) r3) { pc = pc + 40 } in
+      let r5 = record (write_xzr true 16 slot r4) { pc = pc + 44 } in
+      let r6 = record (write_xzr true 16 target r5) { pc = pc + 48 } in
+      let r7 = record (write_xzr true 30 (pc + 52) r6) { pc = target } in
+      let k5 : Kept before r5 = writes 16 slot (pc + 44) (inl omega) (
+        writes 17 (offset % 2 ^ 64) (pc + 40) (inl omega) (
+          writes 16 (base link) (pc + 24) (inl omega) (
+            writes 17 (here % 2 ^ 64) (pc + 20) (inl omega)
+              (writes 16 pc (pc + 4) (inl omega) kept)))) in
+      let k7 : Kept before r7 =
+        writes 30 (pc + 52) target (inr refl) (writes 16 target (pc + 48) (inl omega) k5) in
+      more {r = r} (
+        goes get_pc get_pc {s = r1} it.gets_pc
+          (λ w enc. rw (← some-injective _ w enc) (omega, refl)) at_pc omega
+          (grind_qf only (at_pc, low))
+          (puts 17 here {r = r1} omega it.puts_here refl omega (
+            more {r = r2} (
+              goes sub sub {s = r3} it.subtracts (rt_add_sub_shift64 true false 17 16 16) refl omega
+                (grind_qf only low)
+                (puts 17 offset {r = r3} omega it.puts_offset refl omega (
+                  more {r = r4} (
+                    goes add add {s = r5} it.adds (rt_add_sub_shift64 false false 17 16 16) refl
+                      omega (grind_qf only (low, slot_low)) (5, omega,
+                        let (word, fetched, decodes) =
+                            checked_opcode load load it.loads (rt_load_u_uoff a8 0 16 16) in
+                          runs_on word load [ range slot 8 ]
+                            (λ values. record (write_xzr true 16 (get_or values 0 0) r5) {
+                              pc = pc + 48;
+                            })
+                            fetched decodes (grind_qf only (low, slot_low))
+                            (grind_qf only (slot_is_constant slot omega omega,
+                              slot_is_constant (slot + 1) omega omega,
+                              slot_is_constant (slot + 2) omega omega,
+                              slot_is_constant (slot + 3) omega omega,
+                              slot_is_constant (slot + 4) omega omega,
+                              slot_is_constant (slot + 5) omega omega,
+                              slot_is_constant (slot + 6) omega omega,
+                              slot_is_constant (slot + 7) omega omega))
+                            λ bytes constants _.
+                              subst
+                                (λ value.
+                                  Owes 4 (record (write_xzr true 16 value r5) { pc = pc + 48 }))
+                                (sym (slot_is_bound bytes constants))
+                                (runs_one call call (pc + 48) {r = r6} {s = r7} {left = 3}
+                                  (moved_arm64 (omega only it.size) call_at)
+                                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) refl
+                                  (grind_qf only (low, small))
+                                  (asks_errno (link.launch.table.round_trip sym_error refl)
+                                    (k7.sp, k7.tpidrro)
+                                    λ after saves there.
+                                      let k8 = keeps {before = r7} {after = after} saves in
+                                      reads {pc = pc + 52} valid
+                                        (moved_arm64 (omega only (it.size, s7)) read_at)
+                                        (moved_arm64 (omega only (it.size, s7, s8)) negate_at)
+                                        (omega only home) (grind_qf only (saves, low)) there
+                                        (then_keeps k7 k8)))))))))))
+
+  -- The test finds the failure, so the branch goes past the jump over what reads `errno`.
+  goes_on : {to pc distance : ℕ} {r : Registers}
+      → AtArm64 image (jump_if ne distance) pc
+      → r.pc ≡ pc
+      → cond_holds ne r.nzcv ≡ false
+      → Ends to (record r { pc = pc + jump_if_size })
+      → Ends to r
+  goes_on {pc = pc} {distance} {r} placed here failed later =
+      let branch_at = (jump_if_at ne distance placed).3 in
+      let taken = branch_cond (sign_extend 19 64 2) eq in
+      more {r = r} (
+        goes (branch_cond 2 eq) taken {s = record r { pc = pc + jump_if_size }} branch_at
+          (rt_branch_cond 2 eq) here omega
+          (grind_qf only (here, ends_low_arm64 branch_at, failed, target_cond_skip pc)) later)
+
+  -- From where the failed call returns to where its wrapper has the answer.
+  pub fails : {after : Registers} (k : ℕ)
+      → get_elem? darwin_rows k ≡ some row
+      → row.exits ≡ false
+      → before.x 30 ≡ call_site link row
+      → before.x 30 < 2 ^ 64
+      → is_valid_result row.result (negsuc error) ≡ true
+      → preserves_aapcs64 before after ≡ true
+      → trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result (negsuc error)
+      → (left : ℕ) × (left < 76) × Owes (suc left) after
+  fails {after} k is_row returns from_wrapper low valid saves failed =
+      by_place (places link.hints (routine_item (routine_named row.name))) refl
+    where
+      by_place : (place : Option ℕ)
+          → places link.hints (routine_item (routine_named row.name)) ≡ place
+          → (left : ℕ) × (left < 76) × Owes (suc left) after
+      by_place none missing = absurd (grind_qf only (rw missing at from_wrapper, low))
+      by_place (some here) found =
+          let made : calls_made link.hints (item_id [ codes row.name ]) ≡ true = rw found refl in
+          let (inside, there) = placed_in darwin_rows k row is_row in
+          let own = own_slot (calls_made link.hints) k row inside is_row returns made in
+          let placed =
+            subst
+              (λ ends.
+                AtArm64 image
+                  (cond ends (exit_syscall_code link.hints.sizes here)
+                    (posix_syscall_code link.hints.sizes here row))
+                  (base link + here))
+              returns (system_call_placed link row here (k, inside, there) found) in
+          let it = wrapped link (range 0 0) here own.idx row own.at placed in
+          let parts = it.after in
+          let pc = base link + return_from here row in
+          let site : before.x 30 ≡ pc = from_wrapper ∙ rw found refl in
+          let back : after.pc ≡ pc = grind_qf only (saves, site, it.ends.1) in
+          let test = test_takes row.result parts.test_at.placed.is_valid in
+          let kept = keeps {before = before} {after = after} saves in
+          let to = pc + failure_size row in
+          let next = pc + test_size row.result + jump_if_size in
+          let (left, room, rest) =
+            tests {to = to} row.result failed parts.test_at back kept λ s at taken kept.
+              goes_on
+                (moved_arm64 {other = pc + test_size row.result} (omega only test) parts.skip_at) at
+                taken
+                (subst (λ end. Ends end (record s { pc = next })) omega
+                  (finds (return_from here row + test_size row.result + jump_if_size)
+                    (moved_arm64 (omega only (test, parts.skip_size)) parts.errno_at) omega
+                    (same kept) (rw site (omega only it.ends.1)) valid)) in
+          (left, omega only (room, back, is_short row.result), rest)

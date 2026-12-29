@@ -113,7 +113,7 @@ mod _ (setting : Setting) (signature : Signature) (start : Cpu Registers) where
 
 pub record Host (image_base : ℕ) : Type 1 where
   pub places : Places
-  pub sees_returns : Bool  -- libSystem's way back is a step of its own
+  pub main_pointer : ℕ  -- what TPIDRRO holds on the main thread
   pub setting : Setting
   pub is_for_arm64 : setting.program.declarations.target ≡ apple_arm64
   pub is_not_null : 0 < image_base
@@ -123,10 +123,7 @@ pub record Host (image_base : ℕ) : Type 1 where
 
 abbrev pub mini_abi : {image_base : ℕ} → Host image_base → Abi
 mini_abi {image_base} host = record {
-  outside = record {
-    MayRun = λ rights cpu. (host.sees_returns ≡ true) × going_back.MayRun rights cpu;
-    Step = going_back.Step;
-  };
+  outside = going_back host.main_pointer;
   Tables = Unit;
   Passes = λ setting _ Stands is_private routine arguments start.
       IsStartArm64 setting (signature_for setting routine arguments) start Stands is_private

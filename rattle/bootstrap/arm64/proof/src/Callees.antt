@@ -18,7 +18,7 @@ from RattleDenotation.Expressions use
     holds_of, impl_of, method_of, nonzero_addresses, part_too_deep, pointer_to, read_any,
     read_callee, read_generic, read_known, read_pointee, unless_too_deep
 from RattleDenotation.Intrinsics use as_callee
-from RattleDenotation.Tables use if_late, late_method
+from RattleDenotation.Tables use if_late
 from RattleFunction.Agreement use IsWellFormed
 from RattleFunction.Frames use frames_after
 from RattleFunction.Operations use resumed
@@ -152,19 +152,6 @@ any_found c locals src witness found =
     let (own, is_read, rest) = bind_found (read_generic c locals src) _ found in
     let (_, _, last) = bind_found (impl_of c.declarations own) _ rest in
     is_read ∙ ap some (only_if_found _ own last).1
-
-pub pointer_not_late :
-    {image_base : ℕ} (this : Activation image_base) (target : Local) (name : FunctionRef)
-    (word : Word)
-    → callee_pointer this.prepared.context this.prepared.plan this.host.places name ≡ some word
-    → late_method (assign target (Syntax.function_pointer name)) ≡ none
-unfolding callee_pointer
-pointer_not_late _ _ (Syntax.function _ _) _ _ = refl
-pointer_not_late _ _ (method (known _) _ _ _) _ _ = refl
-pointer_not_late _ _ (method (from_table _) _ _ []) _ _ = refl
-pointer_not_late _ _ (method (table_part _ _) _ _ []) _ _ = refl
-pointer_not_late _ _ (indirect _) _ _ = refl
-pointer_not_late _ _ _ word never = absurd (none-ne-some word never)
 
 same_known : (c : Context) (locals : Locals) (arguments : List GenericArg)
     → traverse (read_known c locals) arguments ≡ traverse (read_known c λ _. none) arguments

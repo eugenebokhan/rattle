@@ -1,0 +1,399 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- After a failed call, its wrapper asks for `errno` and turns it into a result. On the shared machine
+-- that is still part of the call, which returns once the wrapper has done so.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from RattleArm64.Keeping use effect_keeps
+from RattleArm64.Memory use performed
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Effect, Registers, effect, fetch_word, loads, value_in
+from RattleArm64.Syntax use Instr, TrapKind, trap
+from RattleArm64.Words use read_congr, read_le
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwin.SystemCalls use is_valid_result
+from RattleDarwinProcess.Dyld use LibSysSym, sym_error
+from RattleDarwinProcess.Follows.Calls use Enters, keeps_caller
+from RattleDarwinProcess.Follows.Frame use Amid, amid, at_other, at_own, goes_quietly, is_back
+from RattleDarwinProcess.Follows.Instructions use same_code
+from RattleDarwinProcess.Follows.Links use Fails, FailsIn, GoesOn, Links, asks_errno, runs_on
+from RattleDarwinProcess.Follows.Relation use
+    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_run, goes_on,
+    has_failed, is_present, stays_home
+from RattleDarwinProcess.Follows.Returning use has_landed, lands_tied, reaches
+from RattleDarwinProcess.Follows.Writing use
+    has_spoiled, is_known_there, is_spoiled, keeps_errno, keeps_filled, spoiled, still_copying
+from RattleDarwinProcess.Launch use first_ram
+from RattleDarwinProcess.LibSystem use call_room, preserves_aapcs64, room_below
+from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, instruction_at, ready
+from RattleDarwinProcess.Services use Answers, past_failure
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use any
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Buffered, assigned, no_patch, seen_by
+from RattleThreads.Kernel use Transfer, in_ranges, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    Label, Task, advancing, answered, copying, in_kernel, with_bytes, with_task
+from RattleThreads.Runs use ProcessSteps, is_advance_of, kernel_step, stays, steps_append
+from native.Bool use eqb
+from std.Bool use Bool, true
+from std.List use List, [], map, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A call that has failed, whose wrapper has yet to return.
+pub record Failed (link : Links) (p : DarwinProcess) (s : SharedProcess link) (id : ThreadId)
+    (before : Registers) (row : DarwinRow) (it : Transfer) (wanted : ℕ → ℕ) (error : ℕ)
+    : Type 0 where
+  pub its : s.tasks id ≡ in_kernel before (transfers it) (copying wanted (negsuc error))
+  pub present : is_present (p.tasks id) ≡ true
+  pub home : IsHome link (area_of link p id) id before
+  pub asked : Asked link before row it
+  pub empty : p.memory.buffers id ≡ []
+  pub is_valid : is_valid_result row.result (negsuc error) ≡ true
+  pub is_filled :
+      (address : ℕ) → in_ranges it.filled address ≡ true → p.memory.ram address ≡ wanted address
+  pub tells : read_le 4 p.memory.ram (link.launch.errno_of before.tpidrro) ≡ suc error
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    {id : ThreadId} {before : Registers} {row : DarwinRow} {it : Transfer} {wanted : ℕ → ℕ}
+    {error : ℕ} (busy : Amid link left p s id) (reached : Reached link s)
+    (failed : Failed link p s id before row it wanted error) where
+  -- Its wrapper goes on.
+  pub still_fails : {owed : ℕ} {after : Registers}
+      → IsHome link (area_of link p id) id after
+      → FailsIn link row before error (suc owed) after
+      → Tied link (assigned left id owed) (record p { tasks = assigned p.tasks id (ready after) }) s
+  still_fails {after = after} home_after fails =
+      is_back
+        (goes_quietly busy reached (failed.present, ap is_present (at_own p.tasks id (ready after)))
+          (λ other differ. (at_other p.tasks id other (ready after) differ, refl, refl))
+          (λ _. inl refl) busy.agrees.same_ram busy.agrees.same_buffers
+          (busy.agrees.same_trace, busy.agrees.same_ledger) busy.agrees.is_set_up)
+        (rw (at_own p.tasks id (ready after), failed.its)
+          (has_failed failed.home home_after failed.asked failed.empty failed.is_valid fails
+            failed.is_filled failed.tells))
+
+  -- What the wrapper did, up to its return if that is where it is.
+  pub record Continued (owed : ℕ) (after : Registers) : Type 0 where
+    pub labels : List Label
+    pub now : SharedProcess link
+    pub steps : ProcessSteps link.host s labels now
+    pub still_owed : ℕ
+    pub tied :
+        Tied link
+          (assigned left id still_owed)
+          (record p { tasks = assigned p.tasks id (ready after) })
+          now
+    pub advances : (any (is_advance_of id) labels ≡ true) ⊎ (still_owed < owed)
+
+  returns_now : {after : Registers} → FailsIn link row before error 0 after → Continued 0 after
+  unfolding Fails
+  returns_now {after} fails =
+      let returned = fails in
+      let keeps =
+        keeps_caller {before = past_failure link.launch.table link.setup row before} {after = after}
+          returned.0 in
+      let last = in_kernel before (transfers it) (answered (negsuc error)) in
+      let has_answered : ProcessSteps link.host s _ (with_task s id last) =
+        kernel_step busy.agrees.both_go_on.1 failed.its (
+          Shared.has_copied λ address inside.
+            rw (busy.agrees.same_buffers id ∙ failed.empty) refl
+            ∙ sym (
+                busy.agrees.same_ram address (
+                  is_known_there busy reached failed.its failed.empty address
+                    (grind_qf only inside)))
+            ∙ failed.is_filled address inside) in
+      let there = reaches reached has_answered in
+      let answered_too : Amid link left p (with_task s id last) id =
+        goes_quietly busy reached (failed.present, failed.present)
+          (λ other differ. (refl, at_other s.tasks id other last differ, refl)) (λ _. inl refl)
+          busy.agrees.same_ram busy.agrees.same_buffers
+          (busy.agrees.same_trace, busy.agrees.same_ledger) busy.agrees.is_set_up in
+      let answers : Answers link.launch.table link.setup before (negsuc error) after =
+        rw (failed.asked.found, failed.asked.has_row) (failed.is_valid, returned.0, returned.1) in
+      let asked = at_own s.tasks id last in
+      record {
+        labels = _;
+        now = _;
+        steps = steps_append has_answered (
+            has_landed answered_too there asked failed.present failed.empty failed.home answers
+              (keeps.same_stack, keeps.same_pointer) (keeps.words, keeps.is_low) no_patch
+              (λ _ never. absurd (cc only never)) λ _ _ never. absurd (cc only never));
+        still_owed = 0;
+        tied =
+            lands_tied answered_too there asked failed.present failed.empty failed.home answers
+              (keeps.same_stack, keeps.same_pointer) (keeps.words, keeps.is_low) no_patch
+              (λ _ never. absurd (cc only never)) (λ _ _ never. absurd (cc only never)) λ _. refl;
+        advances = inl let same : eqb id id ≡ true = grind_qf in rw same refl;
+      }
+
+  -- One step of the wrapper's.
+  pub continues : {owed : ℕ} {after : Registers}
+      → IsHome link (area_of link p id) id after
+      → FailsIn link row before error owed after
+      → Continued owed after
+  continues {owed = zero} _ fails = returns_now fails
+  continues {owed = suc owed} home fails = record {
+    labels = [];
+    now = s;
+    steps = stays;
+    still_owed = owed;
+    tied = still_fails home fails;
+    advances = inr omega;
+  }
+
+  pub spoils_failed : (junk : ℕ → ℕ) (low_junk : (address : ℕ) → junk address < 256)
+      → Failed link
+          (record p { memory.ram = with_bytes (room_below before) junk p.memory.ram })
+          (spoiled busy reached failed.its failed.empty failed.present failed.home failed.asked junk
+            low_junk)
+          id before row it wanted error
+  spoils_failed junk low_junk = record {
+    its =
+        still_copying busy reached failed.its failed.empty failed.present failed.home failed.asked
+          junk low_junk;
+    present = failed.present;
+    home = failed.home;
+    asked = failed.asked;
+    empty = failed.empty;
+    is_valid = failed.is_valid;
+    is_filled = λ address inside.
+        keeps_filled busy reached failed.its failed.empty failed.present failed.home failed.asked
+          junk low_junk address inside
+        ∙ failed.is_filled address inside;
+    tells =
+        keeps_errno busy reached failed.its failed.empty failed.present failed.home failed.asked
+          junk low_junk
+        ∙ failed.tells;
+  }
+
+any_later : (test : Label → Bool) (first labels : List Label)
+    → any test labels ≡ true
+    → any test (first ++ labels) ≡ true
+any_later _ [] _ did = did
+any_later test (_ ∷ first) labels did = rw (any_later test first labels did) grind_qf
+
+-- A thread runs on its own in both machines, or in the wrapper of a failed call.
+pub record Failing (link : Links) (p : DarwinProcess) (s : SharedProcess link) (id : ThreadId)
+    (r : Registers) (owed : ℕ) : Type 0 where
+  pub before : Registers
+  pub row : DarwinRow
+  pub it : Transfer
+  pub wanted : ℕ → ℕ
+  pub error : ℕ
+  pub failed : Failed link p s id before row it wanted error
+  pub home : IsHome link (area_of link p id) id r
+  pub fails : FailsIn link row before error (suc owed) r
+
+pub both_are_ready :
+    {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    {id : ThreadId} {r : Registers}
+    → Tied link left p s
+    → p.tasks id ≡ ready r
+    → ((s.tasks id ≡ Shared.ready r) × IsHome link (area_of link p id) id r)
+      ⊎ Failing link p s id r (left id)
+both_are_ready {link} {left} {p} {s} {id} {r} tied own =
+    go
+      (subst
+        (λ (task : DarwinTask).
+          Paired link (area_of link p id) p.memory.ram (p.memory.buffers id) id (left id) task
+            (s.tasks id))
+        own (tied.threads id))
+      refl
+  where
+    go : {owed : ℕ} {shared : Task (arm64 link.abi)}
+        → Paired link
+            (area_of link p id)
+            p.memory.ram
+            (p.memory.buffers id)
+            id owed
+            (ready r)
+            shared
+        → s.tasks id ≡ shared
+        → ((s.tasks id ≡ Shared.ready r) × IsHome link (area_of link p id) id r)
+          ⊎ Failing link p s id r owed
+    go (both_run home) its = inl (its, home)
+    go
+          (has_failed {before = before} {row = row} {it = it} {wanted = wanted} {error = error} home
+            runs asked empty valid fails filled tells)
+          its =
+        inr (record {
+          before = before;
+          row = row;
+          it = it;
+          wanted = wanted;
+          error = error;
+          failed = record {
+            its = its;
+            present = rw own refl;
+            home = home;
+            asked = asked;
+            empty = empty;
+            is_valid = valid;
+            is_filled = filled;
+            tells = tells;
+          };
+          home = runs;
+          fails = fails;
+        })
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {r : Registers}
+    (own : p.tasks id ≡ ready r) (failing : Failing link p s id r (left id)) where
+  pub goes :
+      GoesOn link.launch link.host
+        (first_ram link.file link.launch)
+        failing.before failing.error r
+        (FailsIn link failing.row failing.before failing.error (left id))
+  unfolding Fails
+  goes = failing.fails
+
+  -- What follows once its step has changed no more than its own memory.
+  follows_on :
+      {changed : DarwinProcess} {now : SharedProcess link} {after : Registers} {labels : List Label}
+      → ProcessSteps link.host s labels now
+      → Amid link left changed now id
+      → Failed link changed now id failing.before failing.row failing.it failing.wanted
+          failing.error
+      → IsHome link (area_of link changed id) id after
+      → FailsIn link failing.row failing.before failing.error (left id) after
+      → Followed link left s
+          (advancing id)
+          (record changed { tasks = assigned changed.tasks id (ready after) })
+  follows_on {after = after} {labels = first} steps busy failed home fails =
+      let went = continues busy (reaches reached steps) failed home fails in
+      record {
+        labels = first ++ went.labels;
+        now = went.now;
+        steps = steps_append steps went.steps;
+        still_left = assigned left id went.still_owed;
+        related = goes_on went.tied;
+        advances = λ other.
+            by_test (eqb other id)
+              (λ same.
+                let same : other ≡ id = grind_qf only same in
+                rw same (elim went.advances [
+                  | inl did ↦ inl (any_later (is_advance_of id) first went.labels did)
+                  | inr less ↦
+                      inr (rw (at_own left id went.still_owed) (omega only less, λ _. less))
+                ]))
+              λ differ. inr (grind_qf only differ, λ its. absurd (grind_qf only (differ, its)));
+        lands = λ _ never. absurd (cc only never);
+      }
+
+  outside_code : {word : ℕ}
+      → fetch_word link.host.image r.pc ≡ some word
+      → link.launch.table.resolve r.pc ≡ none
+  outside_code {word} fetched =
+      link.launch.table.outside_island r.pc (link.code r.pc word fetched).1
+
+  -- It loads a constant or `errno`.
+  pub runs_on_too : {instr : Instr} {it : Effect} {after : Registers} {memory : Buffered}
+      → instruction_at link.launch.table p r.pc ≡ some instr
+      → effect instr r ≡ some it
+      → performed id it p.memory ≡ some (after, memory)
+      → Followed link left s
+          (advancing id)
+          (record p { tasks = assigned p.tasks id (ready after); memory = memory })
+  runs_on_too {instr} {it} {after} {memory} found is done = elim goes [
+    | asks_errno at_errno _ _ ↦
+        by_test (in_range link.launch.table.island r.pc)
+          (λ inside. absurd (cc only (rw inside at found)))
+          λ outside. absurd (cc only (link.launch.table.outside_island r.pc outside, at_errno))
+    | runs_on word instr' parts gives fetched decoded is' _ goes_there ↦
+        let not_far = (link.code r.pc word fetched).1 in
+        let same_instr : instr' ≡ instr =
+          some-injective _ _ (sym decoded ∙ rw (not_far, same_code tied.agrees fetched) at found) in
+        let same_effect : loads parts gives ≡ it =
+          some-injective _ _ (sym is' ∙ ap (λ instr. effect instr r) same_instr ∙ is) in
+        let done : (gives (map (value_in (seen_by p.memory id)) parts), p.memory)
+            ≡ (after, memory) =
+          some-injective _ _ (ap (λ it. performed id it p.memory) same_effect ∙ done) in
+        let after_is : gives (map (value_in (seen_by p.memory id)) parts) ≡ after =
+          ap (λ it. it.0) done in
+        let memory_is : p.memory ≡ memory = ap (λ it. it.1) done in
+        let drained : (address : ℕ) → seen_by p.memory id address ≡ p.memory.ram address =
+          λ address. rw failing.failed.empty refl in
+        let fails =
+          goes_there (seen_by p.memory id)
+            (λ address loaded sealed. drained address ∙ tied.agrees.constant address loaded sealed)
+            (read_congr 4 _ (seen_by p.memory id) p.memory.ram (λ i _. drained _)
+              ∙ failing.failed.tells) in
+        let keeps =
+          effect_keeps {instr = instr'} {r = r} is'
+            (record { words = failing.home.words; same_pointer = refl })
+            (map (value_in (seen_by p.memory id)) parts) in
+        let home : IsHome link (area_of link p id) id
+            (gives (map (value_in (seen_by p.memory id)) parts)) =
+          stays_home link failing.home keeps.0.same_pointer keeps.0.words keeps.1 in
+        subst
+          (λ (it : Registers × Buffered).
+            Followed link left s (advancing id)
+              (record p { tasks = assigned p.tasks id (ready it.0); memory = it.1 }))
+          done (follows_on stays (amid tied id) failing.failed home fails)
+  ]
+
+  -- It asks where `errno` is.
+  pub asks_errno_too : {after : Registers} (junk : ℕ → ℕ)
+      → Enters link.launch p id r sym_error
+      → after.x 0 ≡ link.launch.errno_of r.tpidrro
+      → preserves_aapcs64 r after ≡ true
+      → ((address : ℕ) → junk address < 256)
+      → Followed link left s (advancing id) (record p {
+        tasks = assigned p.tasks id (ready after);
+        memory.ram = with_bytes (room_below r) junk p.memory.ram;
+      })
+  asks_errno_too {after} junk calls is preserved low_junk = elim goes [
+    | runs_on _ _ _ _ fetched _ _ _ _ ↦ absurd (cc only (outside_code fetched, calls.found))
+    | asks_errno _ same goes_there ↦
+        let failed = failing.failed in
+        let busy = amid tied id in
+        let keeps = keeps_caller {before = r} {after = after} preserved in
+        let after_is : after.x 0 ≡ link.launch.errno_of failing.before.tpidrro =
+          is ∙ ap link.launch.errno_of same.1 in
+        let home : IsHome link (area_of link p id) id after =
+          stays_home link failing.home keeps.same_pointer keeps.words keeps.is_low in
+        let same_room : room_below failing.before ≡ room_below r =
+          ap (λ sp. range (sp - call_room) call_room) (sym same.0) in
+        subst
+          (λ (room : Range). Followed link left s (advancing id) (record p {
+            tasks = assigned p.tasks id (ready after);
+            memory.ram = with_bytes room junk p.memory.ram;
+          }))
+          same_room
+          (follows_on
+            (has_spoiled busy reached failed.its failed.empty failed.present failed.home
+              failed.asked junk low_junk)
+            (is_spoiled busy reached failed.its failed.empty failed.present failed.home failed.asked
+              junk low_junk)
+            (spoils_failed busy reached failed junk low_junk) home
+            (goes_there after preserved after_is))
+  ]
+
+  -- It calls nothing else, and does not trap.
+  pub calls_only_errno :
+      {symbol : LibSysSym} → link.launch.table.resolve r.pc ≡ some symbol → symbol ≡ sym_error
+  calls_only_errno found = elim goes [
+    | runs_on _ _ _ _ fetched _ _ _ _ ↦ absurd (cc only (outside_code fetched, found))
+    | asks_errno at_errno _ _ ↦ some-injective _ _ (sym found ∙ at_errno)
+  ]
+
+  pub has_no_trap : {kind : TrapKind} {code : ℕ}
+      → instruction_at link.launch.table p r.pc ≡ some (trap kind code)
+      → ⊥
+  has_no_trap {kind} {code} found = elim goes [
+    | asks_errno at_errno _ _ ↦
+        by_test (in_range link.launch.table.island r.pc) (λ inside. cc only (rw inside at found))
+          λ outside. cc only (link.launch.table.outside_island r.pc outside, at_errno)
+    | runs_on word instr parts gives fetched decoded is _ _ ↦
+        let not_far = (link.code r.pc word fetched).1 in
+        let same_instr : instr ≡ trap kind code =
+          some-injective _ _ (sym decoded ∙ rw (not_far, same_code tied.agrees fetched) at found) in
+        cc only (rw same_instr at is)
+  ]

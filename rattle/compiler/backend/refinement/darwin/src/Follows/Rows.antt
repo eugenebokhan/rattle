@@ -1,0 +1,61 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the table of Darwin's calls says of a row that a wrapper calls.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc
+from RattleDarwin.Rows use DarwinRow, ResultKind, exit_r, pointer_r, small_r, wide_r, zero_r
+from RattleDarwin.SystemCalls use call_of_row, darwin_calls, is_valid_result, to_system_call
+from RattleDarwinProcess.Dyld use LibSysSym, sym_posix_row
+from RattleDarwinProcess.LibSystem use asked_by, posix_row_of, room_below, transfer_at
+from RattleDenotation.Platform use Event, Exchange
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Options use only_if
+from RattleLanguage.Proofs.Options use bind_found, only_if_found
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Value use fits
+from RattleThreads.Kernel use Transfer
+from native.Bool use eqb
+from std.Bool use not, true, ◌||◌
+from std.List use List
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub is_named : (symbol : LibSysSym) {row : DarwinRow}
+    → posix_row_of symbol ≡ some row
+    → darwin_calls row.name ≡ some (to_system_call row)
+is_named (sym_posix_row idx) {row} is = call_of_row idx row is
+is_named _ never = absurd (cc only never)
+
+pub allows_valid : (row : DarwinRow) (trace : List Event) (event : Exchange)
+    → (to_system_call row).allows trace event ≡ true
+    → is_valid_result row.result event.result ≡ true
+allows_valid row trace event allowed = go event.result refl
+  where
+    go : (result : ℤ) → event.result ≡ result → is_valid_result row.result result ≡ true
+    go (pos n) is = grind_qf only (rw is at allowed)
+    go (negsuc n) is = grind_qf only (rw is at allowed)
+
+pub is_small :
+    (kind : ResultKind) (result : ℤ) → is_valid_result kind result ≡ true → fits i64 result ≡ true
+is_small exit_r (pos _) never = absurd (cc only never)
+is_small zero_r (pos zero) _ = refl
+is_small zero_r (pos (suc _)) never = absurd (cc only never)
+is_small small_r (pos n) low = grind_qf only low
+is_small wide_r (pos n) low = grind_qf only low
+is_small pointer_r (pos n) low = grind_qf only low
+is_small _ (negsuc n) low = grind_qf only low
+
+pub keeps_name : (row : DarwinRow) (r : Registers) (bytes : ℕ → ℕ) {it : Transfer}
+    → transfer_at row r bytes ≡ some it
+    → (it.name ≡ row.name) × (it.lent ≡ some (record { bytes = room_below r; returns_to = none }))
+keeps_name row r bytes {it} is =
+    let (asked, found, same) = bind_found (asked_by row r bytes) _ is in
+    let whole = some-injective _ _ same in
+    let (_, _, passed) =
+      bind_found (only_if (not row.is_report || eqb (trunc 32 (r.x 0)) 2) tt) _ found in
+    let (_, own) = only_if_found _ _ passed in
+    (sym (ap (λ (it : Transfer). it.name) whole) ∙ sym (ap (λ (it : Transfer). it.name) own),
+      sym (ap (λ (it : Transfer). it.lent) whole))

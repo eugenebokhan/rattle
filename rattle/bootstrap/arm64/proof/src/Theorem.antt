@@ -1,0 +1,104 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The pieces make up an executable of the program, and signing it changes nothing.
+
+from Prim.Native.Nat use suc, ℕ
+from Prim.Native.String use String
+from RattleDarwinProcess.Dyld use imports_resolve, lookup_libsys_name
+from RattleDarwinProcess.Executable use IsCompiledFrom, RunsAs
+from RattleDarwinProcess.Launch use DarwinLaunch, is_valid_launch
+from RattleDarwinProcess.Launchable use launchable, sample_launch
+from RattleDarwinProcess.MachO use Destination, MachOFile, is_valid_executable
+from RattleLanguage.Options use all, is_some
+from RattleLanguage.Syntax use Function, StaticId, Ty, u8
+from RattleLanguage.Target use apple_arm64
+from RattleMini.Source use Source
+from RattleMiniArm64.Directory use Hints, calls_made, file_end
+from RattleMiniArm64.Linker use bytes_from_pieces, is_whole
+from RattleMiniArm64.MachO use bound_imports, got_slots_of, import_names, payload
+from RattleMiniArm64.Program use is_complete, program_of, usual_config
+from RattleMiniArm64Proof.Launch use source as mir_source
+from RattleMiniArm64Proof.Linker use Built, Loaded, complete, executable, sections
+from RattleMiniArm64Proof.LocalRoom use locals_need
+from RattleMiniArm64Proof.Runs use runs
+from RattleMiniProof.Control.Atomics.Spelling use some_found
+from RattleMiniProof.Theorem.Checks use like_main
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use refl, subst⁻¹, ◌≡◌
+
+slots_resolve : (start index : ℕ) (used : List Bool) (names : List String)
+    → all (λ name. is_some (lookup_libsys_name name)) names ≡ true
+    → imports_resolve (got_slots_of start index used names) ≡ true
+slots_resolve _ _ [] _ _ = refl
+slots_resolve _ _ (_ ∷ _) [] _ = refl
+slots_resolve start index (false ∷ rest) (_ ∷ names) known =
+    slots_resolve start (suc index) rest names (grind_qf only known)
+slots_resolve start index (true ∷ rest) (_ ∷ names) known =
+    let later = slots_resolve start (suc index) rest names (grind_qf only known) in
+    grind_qf only (known, later)
+
+mod _ (source : Source) (ids : List StaticId) (hints : Hints) (dest : Destination)
+    (pieces : List (List ℕ)) (published : List ℕ) where
+  abbrev file : MachOFile
+  file = executable hints dest published
+
+  has_main_function :
+      is_complete source ids hints ≡ true
+      → (f : Function) × (source.functions source.main ≡ some f)
+        × (f.generics.parameter_count ≡ 0)
+        × (f.parameters ≡ [])
+        × (f.result ≡ Ty.int u8)
+  unfolding is_complete
+  has_main_function whole =
+      let (f, found) = some_found (source.functions source.main) (grind_qf only whole) in
+      let (takes_no_types, takes_nothing, gives_a_byte) =
+        like_main f (grind_qf only (rw found at whole)) in
+      (f, found, takes_no_types, takes_nothing, gives_a_byte)
+
+  -- `published` is the pieces' own bytes, or those that `codesign` left.
+  pub pieces_are_compiled :
+      source.declarations.target ≡ apple_arm64
+      → Built source ids hints dest pieces
+      → payload (file_end hints.sizes) (bytes_from_pieces pieces)
+        ≡ payload (file_end hints.sizes) published
+      → is_valid_executable dest file ≡ true
+      → IsCompiledFrom usual_config (program_of source ids) source.main dest file
+  unfolding is_whole
+  pieces_are_compiled is_for_arm64 built preserved valid =
+      let loaded_by : (launch : DarwinLaunch) → is_valid_launch dest file launch ≡ true → Loaded =
+        λ launch valid. record {
+          source = source;
+          ids = ids;
+          hints = hints;
+          dest = dest;
+          pieces = pieces;
+          published = published;
+          launch = launch;
+          built = built;
+          valid = valid;
+          arm = is_for_arm64;
+          preserved = preserved;
+        } in
+      let placed = sections source ids hints dest pieces built in
+      let is_launched : is_valid_launch dest file (sample_launch file) ≡ true =
+        launchable dest file valid
+          (slots_resolve _ 0 (bound_imports (calls_made hints)) import_names refl)
+          (grind_qf only placed.whole) omega in
+      record {
+        is_for_darwin = (is_for_arm64, refl);
+        has_signature = has_main_function (complete source ids hints dest pieces built);
+        is_executable = record {
+          valid_exec = valid;
+          launchable = (sample_launch file, is_launched);
+          no_writable_code = (refl, refl, refl, grind_qf, refl, refl, refl, grind_qf);
+          locals_size = (locals_need placed).0;
+          locals_need_it = (locals_need placed).1;
+          runs = λ launch may_hang start safe (is_valid, is_start).
+              let link = loaded_by launch is_valid in
+              subst⁻¹ (RunsAs (mir_source link usual_config) may_hang launch) is_start
+                (runs link safe may_hang);
+        };
+      }

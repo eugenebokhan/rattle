@@ -1,0 +1,181 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the linker has to show of an executable, so that its Darwin processes follow the machine of
+-- `RattleThreads`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Prim.Native.String use String
+from RattleArm64.Decode use decode
+from RattleArm64.Processor use Abi, arm64
+from RattleArm64.Step use Registers, effect, fetch_word, loads, permits, value_in
+from RattleArm64.Syntax use Instr
+from RattleArm64.Words use read_le, trunc
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwin.SystemCalls use darwin_calls, is_valid_result
+from RattleDarwinProcess.Dyld use prot_rw, sym_error
+from RattleDarwinProcess.Launch use
+    DarwinLaunch, first_permissions, first_ram, first_registers, main_stack
+from RattleDarwinProcess.LibSystem use
+    holds_words, posix_row_of, preserves_aapcs64, result_value, returned_bits
+from RattleDarwinProcess.MachO use MachOFile
+from RattleDarwinProcess.Process use code_word, empty_ledger
+from RattleDarwinProcess.Services use Forks, Resumes, Setup, going_back, past_failure, service_at
+from RattleFunction.Processor use Cpu, Rights, plain
+from RattleInstances.Behavior use Source
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Machine use Host, Process, absent, ready, stack_above
+from RattleThreads.Proofs.Sharing.Invariant use HasBytes
+from RattleThreads.Runs use FollowsSource
+from std.Bool use false, true, ◌||◌
+from std.List use List, [], map
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub errno_cell : DarwinLaunch → (thread_pointer : ℕ) → Range
+errno_cell launch thread_pointer = range (launch.errno_of thread_pointer) 4
+
+-- The next step of a wrapper whose call has failed. It reads only constants and `errno`, for which it
+-- calls `___error`.
+pub data GoesOn (launch : DarwinLaunch) {abi : Abi} (host : Host (arm64 abi))
+    (constant : (address : ℕ) → ℕ) (before : Registers) (error : ℕ) (r : Registers)
+    (Then : Registers → Type 0) : Type 0 where
+  runs_on : (word : ℕ) (instr : Instr) (parts : List Range) (gives : (values : List ℕ) → Registers)
+      → fetch_word host.image r.pc ≡ some word
+      → decode word ≡ some instr
+      → effect instr r ≡ some (loads parts gives)
+      → permits
+          (plain
+            (λ a. host.is_loaded a || in_range (errno_cell launch before.tpidrro) a)
+            λ _. false)
+          (loads parts gives)
+        ≡ true
+      → ((bytes : ℕ → ℕ)
+          → ((address : ℕ)
+              → host.is_loaded address ≡ true
+              → host.is_loaded_writable address ≡ false
+              → bytes address ≡ constant address)
+          → read_le 4 bytes (launch.errno_of before.tpidrro) ≡ suc error
+          → Then (gives (map (value_in bytes) parts)))
+      → GoesOn launch host constant before error r Then
+  asks_errno :
+      launch.table.resolve r.pc ≡ some sym_error
+      → (r.sp ≡ before.sp) × (r.tpidrro ≡ before.tpidrro)
+      → ((after : Registers)
+          → preserves_aapcs64 r after ≡ true
+          → after.x 0 ≡ launch.errno_of before.tpidrro
+          → Then after)
+      → GoesOn launch host constant before error r Then
+
+-- What a wrapper does after a failed call, with this many steps left.
+unfoldable pub Fails :
+    (launch : DarwinLaunch) {abi : Abi} (host : Host (arm64 abi)) (constant : (address : ℕ) → ℕ)
+    (setup : Setup) (row : DarwinRow) (before : Registers) (error left : ℕ)
+    → Registers
+    → Type 0
+Fails launch _ _ setup row before error zero r =
+    (preserves_aapcs64 (past_failure launch.table setup row before) r ≡ true)
+    × (r.x 0 ≡ 2 ^ 64 - suc error)
+Fails launch host constant setup row before error (suc left) r =
+    GoesOn launch host constant before error r
+      (Fails launch host constant setup row before error left)
+
+pub record Links : Type 1 where
+  pub file : MachOFile
+  pub launch : DarwinLaunch
+  pub setup : Setup
+  pub abi : Abi
+  pub host : Host (arm64 abi)
+  pub source : Source
+  pub first : Process (arm64 abi)
+  pub follows : FollowsSource host source first
+  pub first_ram_is : (address : ℕ) → first.memory.ram address ≡ first_ram file launch address
+  pub first_is : first ≡ record {
+    tasks = λ id. elim id [ zero ↦ ready (first_registers file launch) | suc _ ↦ absent ];
+    task_count = 1;
+    memory = first.memory;
+    mapped = λ _. false;
+    leaving = λ _. false;
+    stable = first.stable;
+    trace = [];
+    ledger = empty_ledger;
+    is_set_up = false;
+    has_stack = false;
+    main_stack = first.main_stack;
+    ended = none;
+  }
+  pub first_has_bytes : HasBytes first.memory
+  pub first_buffers : (id : ThreadId) → first.memory.buffers id ≡ []
+  pub first_words :
+      (holds_words (first_registers file launch) ≡ true)
+      × ((first_registers file launch).pc < 2 ^ 64)
+  -- The kernel that its proof assumes is Darwin's.
+  pub serves :
+      (r : Registers) → host.kernel.service_at r ≡ service_at launch.table setup host.image r
+  pub resumes : {before after : Registers} {result : RattleIntegers.Integer.ℤ}
+      → Resumes launch.table setup before result after
+      → host.kernel.Resumes before result after
+  pub forks : {parent child : Registers}
+      → Forks setup.main_pointer parent child
+      → host.kernel.Forks parent child
+  pub may_go_back : {rights : Rights} {cpu : Cpu Registers}
+      → abi.outside.MayRun rights cpu
+      → (going_back setup.main_pointer).MayRun rights cpu
+  pub goes_back : {before after : Cpu Registers}
+      → (going_back setup.main_pointer).Step before after
+      → abi.outside.Step before after
+  pub calls : (name : String) → host.system_calls name ≡ darwin_calls name
+  pub main_pointer : (setup.main_pointer ≡ launch.thread_pointer) × (setup.main_pointer < 2 ^ 64)
+  pub handle_of : (pointer : ℕ) → setup.handle_of pointer ≡ trunc 64 (launch.handle_of pointer)
+  pub known_stack : setup.known_stack ≡ main_stack launch
+  pub is_low :
+      (launch.errno_of launch.thread_pointer < 2 ^ 64) × (end_of (main_stack launch) < 2 ^ 64)
+  -- What is loaded, and where.
+  pub code : (pc word : ℕ)
+      → fetch_word host.image pc ≡ some word
+      → (code_word (first_permissions file launch) (first_ram file launch) pc ≡ some word)
+        × (in_range launch.table.island pc ≡ false)
+        × (pc < 2 ^ 64)
+        × ((i : ℕ)
+            → i < 4
+            → (host.is_loaded (pc + i) ≡ true) × (host.is_loaded_writable (pc + i) ≡ false))
+  pub loaded : (address : ℕ)
+      → host.is_loaded address ≡ true
+      → (first_permissions file launch address).readable ≡ true
+  pub loaded_writable : (address : ℕ)
+      → host.is_loaded_writable address ≡ true
+      → (host.is_loaded address ≡ true) × ((first_permissions file launch address).writable ≡ true)
+  -- The bytes that the proof about threads knows nothing of, or not yet.
+  pub handle_place : (address : ℕ)
+      → in_range (range setup.new_handle 8) address ≡ true
+      → (host.is_loaded address ≡ false)
+        × (first_permissions file launch address ≡ prot_rw)
+        × (in_range (errno_cell launch launch.thread_pointer) address ≡ false)
+        × (in_range (stack_above host (setup.main_stack.start - 4096)) address ≡ false)
+  pub errno_place : (address : ℕ)
+      → in_range (errno_cell launch launch.thread_pointer) address ≡ true
+      → (host.is_loaded address ≡ false)
+        × (first_permissions file launch address ≡ prot_rw)
+        × (in_range (stack_above host (setup.main_stack.start - 4096)) address ≡ false)
+  pub stack_place : (address : ℕ)
+      → in_range (stack_above host (setup.main_stack.start - 4096)) address ≡ true
+      → (host.is_loaded address ≡ false) × (first_permissions file launch address ≡ prot_rw)
+  pub longest : ℕ  -- how many steps a wrapper may take after a failed call
+  pub fails :
+      {symbol : RattleDarwinProcess.Dyld.LibSysSym} {row : DarwinRow} {before after : Registers}
+      {error : ℕ}
+      → posix_row_of symbol ≡ some row
+      → row.exits ≡ false
+      → before.x 30 ≡ setup.call_site row
+      → before.x 30 < 2 ^ 64
+      → is_valid_result row.result (negsuc error) ≡ true
+      → preserves_aapcs64 before after ≡ true
+      → trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result (negsuc error)
+      → (left : ℕ) × (left < longest)
+        × Fails launch host (first_ram file launch) setup row before error (suc left) after
+
+abbrev pub FailsIn :
+    (link : Links) (row : DarwinRow) (before : Registers) (error left : ℕ) → Registers → Type 0
+FailsIn link = Fails link.launch link.host (first_ram link.file link.launch) link.setup

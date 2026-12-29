@@ -1,0 +1,308 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `fn main() -> u8 { 0 }` on `apple_arm64`: it is verified, so every executable of it meets its claim.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from RattleBehavior.Budget use RuntimeConfig
+from RattleBehaviorTests.Starting use
+    IsFresh, apart, as_usual, inputs_start, starts_fresh, world_from
+from RattleDarwin.SystemCalls use darwin_calls
+from RattleDarwinProcess.Claim use MeetsClaim, executable_meets_claim
+from RattleDarwinProcess.Executable use IsCompiledFrom
+from RattleDarwinProcess.Launch use first_registers, is_valid_launch, with_inputs
+from RattleDarwinProcess.Launchable use sample_table
+from RattleDarwinProcess.MachO use
+    Destination, MachOFile, darwin_page_size, device, matches_executable_bytes
+from RattleDarwinProcess.Process use init_process, stays
+from RattleDarwinProcessTests.Calls use is_stuck, may_go_on
+from RattleDarwinProcessTests.Files use test_exec_macho, test_image
+from RattleDarwinProcessTests.Launches use test_launch
+from RattleDenotation.Operations use for_frame, reserve
+from RattleDenotation.Platform use Event, calls_in
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs, NoIo, main_call
+from RattleGuarantees.Typed use CrateHeaders, next_crate, no_crates
+from RattleGuarantees.Verified use IsVerified
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use
+    AbortKind, Function, constant, int, return, skip, stack_overflow, u8, ◌⨾◌
+from RattleLanguage.Target use apple_arm64
+from RattleLanguage.Value use Value
+from RattleLinuxInputs.Inputs use Inputs, are_possible, linux_loader
+from RattleMachine.Machine use
+    Outcome, Starts, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts, first_step,
+    halted, halts, is_asleep, moves, no_steps, pauses, returned, running, runs_out, schedules,
+    trace_of, wakes_up
+from RattleMachine.Thread use Thread, ThreadStep, at_node, calls, new_thread, reserves, returns
+from RattleMachine.World use World
+from RattleMachineTests.Build use fn, over, usual_limits
+from RattleMachineTests.Run use ScriptCaller, at_root, thread_of
+from RattleMachineTests.Script use Script, no_scripts, op_script, ret_script, scripted_enter
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use pure, root
+from RattleTypeCheck.Headers use Signature
+from native.Bool use eqb
+from std.Bool use false, false≢true, true
+from std.List use List, [], flat_map, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
+
+abbrev zero_fn : Function
+zero_fn = fn [] (int u8) [] (return (constant (int u8) 0) ⨾ skip)
+
+abbrev zero_crate : CrateCode
+zero_crate = record {
+  types = [];
+  impls = [];
+  functions = [ (0, zero_fn) ];
+  statics = [];
+  thread_locals = [];
+}
+
+abbrev pub zero_crates : List CrateCode
+zero_crates = [ zero_crate ]
+
+abbrev zero_sig : Signature
+zero_sig = record {
+  scope = record { generics = over 0 []; kinds = [] };
+  parameters = [];
+  result = int u8;
+}
+
+abbrev zero_headers : CrateHeaders
+zero_headers = record {
+  type_kinds = [];
+  impl_kinds = [];
+  signatures = [ zero_sig ];
+  traits = [];
+  imported = [];
+}
+
+abbrev pub zero_program : Program
+zero_program = link apple_arm64 usual_limits darwin_calls zero_crates
+
+abbrev pub zero_claim : Claim {0, 0}
+zero_claim = record {
+  always = NoIo;
+  ensures = λ status _. status ≡ 0;
+  may_panic = false;
+  total = none;
+  detaches = false;
+  limit = none;
+}
+
+abbrev pub zero_defaults : RuntimeConfig
+zero_defaults = record {
+  stack_size = darwin_page_size;
+  thread_overhead = darwin_page_size;
+  table_space = 0;
+  inputs = none;
+  uses_avx512 = false;
+  page_size = darwin_page_size;
+}
+
+abbrev zero_val : Value
+zero_val = Value.int u8 (pos 0)
+
+-- Within `steps` transitions, `thread` returns `0`, calling only `main` and reserving its frame.
+abbrev ReturnsZero : Program → (steps : ℕ) → Thread → Type 0
+ReturnsZero _ zero _ = ⊥
+ReturnsZero prog (suc n) (at_node (op (inr invocation) next) callers) =
+    (main_call 0 ≡ invocation)
+    × ReturnsZero prog n (at_node (root (enter prog invocation)) (next ∷ callers))
+ReturnsZero prog (suc n) (at_node (op (inl (reserve for_frame)) next) callers) =
+    ReturnsZero prog n (at_node (root (next tt)) callers)
+ReturnsZero prog (suc n) (at_node (ret value) (caller ∷ callers)) =
+    ReturnsZero prog n (at_node (root (caller value)) callers)
+ReturnsZero _ (suc _) (at_node (ret value) []) = zero_val ≡ value
+ReturnsZero _ (suc _) _ = ⊥
+
+abbrev ScriptReturnsZero : (steps : ℕ) → Script Value → List ScriptCaller → Type 0
+ScriptReturnsZero (suc n) (op_script (inl (reserve for_frame)) next) callers =
+    ScriptReturnsZero n (next tt) callers
+ScriptReturnsZero (suc n) (ret_script value) (caller ∷ callers) =
+    ScriptReturnsZero n (caller value) callers
+ScriptReturnsZero (suc _) (ret_script value) [] = zero_val ≡ value
+ScriptReturnsZero _ _ _ = ⊥
+
+by_script_zero : (prog : Program) (steps : ℕ) (script : Script Value) (callers : List ScriptCaller)
+    → ScriptReturnsZero steps script callers
+    → ReturnsZero prog steps (thread_of (script, callers))
+by_script_zero prog (suc n) (op_script (inl (reserve for_frame)) next) callers later =
+    at_root (ReturnsZero prog (suc n)) _ _ (by_script_zero prog n (next tt) callers later)
+by_script_zero prog (suc n) (ret_script value) (caller ∷ callers) later =
+    at_root (ReturnsZero prog (suc n)) _ _ (by_script_zero prog n (caller value) callers later)
+by_script_zero prog (suc n) (ret_script _) [] same = at_root (ReturnsZero prog (suc n)) _ _ same
+by_script_zero _ _ _ _ never = absurd never
+
+zero_main_returns : (inputs : Inputs)
+    → ReturnsZero (as_usual darwin_page_size zero_program inputs) 8 (new_thread (main_call 0))
+zero_main_returns inputs =
+    let prog = as_usual darwin_page_size zero_program inputs in
+    let entered = scripted_enter prog (no_scripts prog) (main_call 0) in
+    (refl,
+      subst (λ tree. ReturnsZero prog 7 (at_node (root tree) [ pure ])) (entered.denotes tt)
+        (by_script_zero prog 7 entered.script [ ret_script ] refl))
+
+zero_at_ending : (prog : Program) (steps : ℕ) (thread : Thread) (outcome : Outcome)
+    → ReturnsZero prog steps thread
+    → ending 0 thread ≡ some outcome
+    → returned zero_val ≡ outcome
+zero_at_ending _ (suc _) (at_node (ret _) []) _ same ends =
+    ap returned same ∙ some-injective _ _ ends
+zero_at_ending _ (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never =
+    absurd (none-ne-some outcome never)
+zero_at_ending _ (suc _) (at_node (op (inr _) _) _) outcome _ never =
+    absurd (none-ne-some outcome never)
+zero_at_ending _ (suc _) (at_node (op (inl (reserve for_frame)) _) _) outcome _ never =
+    absurd (none-ne-some outcome never)
+zero_at_ending _ _ _ _ never _ = absurd never
+
+zero_only_stack : (prog : Program) (steps : ℕ) (thread : Thread) (kind : AbortKind)
+    → ReturnsZero prog steps thread
+    → runs_out thread ≡ some kind
+    → stack_overflow ≡ kind
+zero_only_stack _ (suc _) (at_node (op (inl (reserve for_frame)) _) _) _ _ same =
+    some-injective _ _ same
+zero_only_stack _ (suc _) (at_node (ret _) _) kind _ never = absurd (none-ne-some kind never)
+zero_only_stack _ (suc _) (at_node (op (inr _) _) _) kind _ never = absurd (none-ne-some kind never)
+zero_only_stack _ _ _ _ never _ = absurd never
+
+zero_after_move : (prog : Program) (steps : ℕ) {before after : Thread}
+    → ThreadStep prog before after
+    → ReturnsZero prog steps before
+    → (left : ℕ) × ReturnsZero prog left after
+zero_after_move _ (suc n) (calls _ _ _) later = (n, later.1)
+zero_after_move _ (suc n) (reserves for_frame _ _) later = (n, later)
+zero_after_move _ (suc n) (returns _ _ _) later = (n, later)
+zero_after_move _ _ _ never = absurd never
+
+mod _ (inputs : Inputs) where
+  abbrev iprog : Program
+  iprog = as_usual darwin_page_size zero_program inputs
+
+  abbrev ZeroInv : State → Type 0
+  ZeroInv (running [ thread ] world) = IsFresh world × (steps : ℕ) × ReturnsZero iprog steps thread
+  ZeroInv (running _ _) = ⊥
+  ZeroInv (halted outcome trace) = ([] ≡ trace) × MayEndAs zero_claim outcome []
+
+  zero_after_own : (steps : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
+      → StepBy iprog [ only ] world 0 thread after
+      → IsFresh world
+      → ReturnsZero iprog steps thread
+      → ZeroInv after
+  zero_after_own steps _ _ (moves move) fresh later =
+      let next = zero_after_move iprog steps move later in (fresh, next.0, next.1)
+  zero_after_own steps _ _ (halts thread outcome ends) fresh later = (λ i. (fresh.0 i).trace,
+      subst (λ it. MayEndAs zero_claim it []) (zero_at_ending iprog steps thread outcome later ends)
+        (0, omega, refl, refl))
+  zero_after_own steps _ _ (exhausts thread eq_k) fresh later = (λ i. (fresh.0 i).trace,
+      subst (λ it. MayEndAs zero_claim (aborted it) [])
+        (zero_only_stack iprog steps thread _ later eq_k) tt)
+  zero_after_own _ _ _ (cleans_up _ id o found) fresh _ =
+      absurd (none-ne-some o (fresh.1 id ∙ found))
+  zero_after_own zero _ _ _ _ never = absurd never
+  zero_after_own (suc _) _ _ _ _ never = absurd never
+
+  zero_after_step :
+      {before after : State} → Step iprog before after → ZeroInv before → ZeroInv after
+  zero_after_step (schedules [ only ] world zero thread found _ move) holds =
+      zero_after_own holds.1 only world move holds.0
+        (subst (ReturnsZero iprog holds.1) (some-injective only thread found) holds.2)
+  zero_after_step (schedules [ _ ] _ (suc _) thread never _ _) _ =
+      absurd (none-ne-some thread never)
+  zero_after_step (wakes_up [ _ ] _ id asleep) holds =
+      absurd (false≢true (ap (λ it. is_asleep it id) holds.0.0 ∙ asleep))
+  zero_after_step (pauses _) holds = holds
+  zero_after_step _ never = absurd never
+
+  zero_after_steps :
+      {before after : State} → Steps iprog before after → ZeroInv before → ZeroInv after
+  zero_after_steps (no_steps _) holds = holds
+  zero_after_steps (first_step move rest) holds = zero_after_steps rest (zero_after_step move holds)
+
+  zero_is_silent : (state : State) → ZeroInv state → ◌≡◌ {A = List Event} [] (trace_of state)
+  zero_is_silent (running [ _ ] _) holds = λ i. (holds.0.0 i).trace
+  zero_is_silent (halted _ _) holds = holds.0
+  zero_is_silent _ never = absurd never
+
+pub zero_is_correct : (inputs : Inputs)
+    → are_possible inputs ≡ true
+    → IsCorrect (as_usual darwin_page_size zero_program inputs) 0 zero_claim
+zero_is_correct inputs possible =
+    let (mem0, eq_mem, _) = inputs_start darwin_page_size zero_program inputs possible in
+    let prog = as_usual darwin_page_size zero_program inputs in
+    let s0 = running [ new_thread (main_call 0) ] (world_from mem0) in
+    let from_start : (f0 last : State)
+        → Starts prog (main_call 0) f0
+        → Steps prog f0 last
+        → ZeroInv inputs last =
+      λ f0 last starts steps.
+        let (_, eq_s, fr) = starts_fresh zero_program inputs possible (main_call 0) f0 starts in
+        zero_after_steps inputs steps
+          (subst (ZeroInv inputs) eq_s (fr, 8, zero_main_returns inputs)) in
+    record {
+      starts = (s0, (apart, ap (RattleMachine.Machine.start (main_call 0)) eq_mem));
+      always = λ _ (f0, last, starts, steps, same).
+          let silent = zero_is_silent inputs last (from_start f0 last starts steps) ∙ same in
+          ∣ record { lower = ap calls_in silent } ∣₁;
+      ends_well = λ outcome trace (f0, starts, steps).
+          let holds = from_start f0 (halted outcome trace) starts steps in
+          ∣ subst (MayEndAs zero_claim outcome) holds.0 holds.1 ∣₁;
+      terminates = λ it never. absurd (none-ne-some it never);
+      threads_return = λ it never. absurd (none-ne-some it never);
+      keeps_limit = tt;
+    }
+
+pub zero_is_verified :
+    IsVerified apple_arm64 usual_limits darwin_calls linux_loader zero_crates 0 λ _. zero_claim
+zero_is_verified =
+    let empty_in : Inputs = record { arguments = []; environment = [] } in
+    let c = zero_is_correct empty_in refl in
+    record {
+      typed = record { each = next_crate _ zero_headers refl no_crates; agree = refl };
+      loads = (apart, [], refl);
+      correct = record {
+        starts = (empty_in, record { is_given = refl; starts = c.starts });
+        given = λ inp sw. zero_is_correct inp sw.is_given;
+      };
+    }
+
+pub zero_meets_claim : (dest : Destination) (file : MachOFile)
+    → IsCompiledFrom zero_defaults zero_program 0 dest file
+    → MeetsClaim zero_defaults zero_program 0 (λ _. zero_claim) dest file
+zero_meets_claim _ file = executable_meets_claim zero_is_verified file
+
+abbrev starting_with : (word : ℕ) → MachOFile
+starting_with word = record test_exec_macho { bytes = test_image word [ 0, 0, 0, 0 ] }
+
+abbrev never_meets : (word : ℕ) → Type 0
+never_meets word = ¬ IsCompiledFrom zero_defaults zero_program 0 device (starting_with word)
+
+cannot_start : (word : ℕ)
+    → is_valid_launch device (starting_with word) test_launch ≡ true
+    → may_go_on test_launch
+        (init_process (starting_with word) test_launch)
+        (first_registers (starting_with word) test_launch)
+      ≡ false
+    → never_meets word
+cannot_start word valid stuck compiled =
+    let start = init_process (starting_with word) test_launch in
+    let runs = (zero_meets_claim device (starting_with word) compiled).runs in
+    is_stuck test_launch start (first_registers (starting_with word) test_launch) refl refl refl
+      stuck ((runs test_launch (λ _ _. false) start (valid, refl)).is_defined start stays)
+
+-- `str x1, [x0]` and `ldr x1, [x0]` use a null pointer, `str x0, [x30]` writes code, and the last
+-- word is no instruction. The program can't compile to a file that starts with one.
+pub nothing_compiles_to_a_stuck_file :
+    never_meets 0xf9000001
+    × never_meets 0xf9400001
+    × never_meets 0xf90003c0
+    × never_meets 0xffffffff
+unfolding sample_table with_inputs flat_map matches_executable_bytes
+nothing_compiles_to_a_stuck_file = (cannot_start 0xf9000001 refl refl,
+    cannot_start 0xf9400001 refl refl, cannot_start 0xf90003c0 refl refl,
+    cannot_start 0xffffffff refl refl)

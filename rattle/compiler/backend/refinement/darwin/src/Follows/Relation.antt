@@ -1,0 +1,242 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How a Darwin process and the shared machine's agree between two Darwin steps.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwin.SystemCalls use is_valid_result
+from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_rw
+from RattleDarwinProcess.Follows.Links use FailsIn, Links, errno_cell
+from RattleDarwinProcess.Launch use first_permissions, first_ram
+from RattleDarwinProcess.LibSystem use WaitCall, posix_row_of, transfer_at, wait_call
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinTask, absent, awaiting, blocked, ready, snapshot
+from RattleDarwinProcess.Services use wait_service
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Options use any, is_some
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Store
+from RattleThreads.Kernel use Transfer, in_lent, in_ranges, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    Label, Process, Task, answered, asking, asleep, copying, in_kernel, stack_above
+from RattleThreads.Runs use IsSound, LooksLike, ProcessSteps, is_advance_of, is_landing_of
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, []
+from std.Logic use ◌⊎◌
+use std.Option
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+abbrev pub is_present : DarwinTask → Bool
+is_present absent = false
+is_present _ = true
+
+mod _ (link : Links) where
+  abbrev pub SharedProcess : Type 0
+  SharedProcess = Process (arm64 link.abi)
+
+  -- The memory that the proof about threads knows of.
+  abbrev pub is_known : (mapped : ℕ → Bool) (address : ℕ) → Bool
+  is_known mapped address = link.host.is_loaded address || mapped address
+
+  abbrev pub handle_cell : Range
+  handle_cell = range link.setup.new_handle 8
+
+  abbrev pub claimed_stack : Range
+  claimed_stack = stack_above link.host (link.setup.main_stack.start - 4096)
+
+  -- Memory of a live thread's own, which only libSystem uses.
+  abbrev pub area_of : DarwinProcess → ThreadId → Range
+  area_of p id = cond (eqb id 0) (errno_cell link.launch link.launch.thread_pointer) (p.areas id)
+
+  abbrev pub owns : DarwinProcess → ThreadId → (address : ℕ) → Bool
+  owns p id address = is_present (p.tasks id) && in_range (area_of p id) address
+
+  pub record Layout (perms : ℕ → PageProt) (mapped : ℕ → Bool) (own : ThreadId → ℕ → Bool)
+      (has_stack : Bool) : Type 0 where
+    pub loaded : (address : ℕ)
+        → link.host.is_loaded address ≡ true
+        → perms address ≡ first_permissions link.file link.launch address
+    pub in_use : (address : ℕ)
+        → mapped address ≡ true
+        → (perms address ≡ prot_rw) × (link.host.is_loaded address ≡ false)
+    pub handle : (address : ℕ)
+        → in_range handle_cell address ≡ true
+        → (perms address ≡ prot_rw) × (is_known mapped address ≡ false)
+    pub owned : (id : ThreadId) (address : ℕ)
+        → own id address ≡ true
+        → (perms address ≡ prot_rw)
+          × (is_known mapped address ≡ false)
+          × (in_range handle_cell address ≡ false)
+    pub apart : (one other : ThreadId) (address : ℕ)
+        → own one address ≡ true
+        → own other address ≡ true
+        → one ≡ other
+    pub unclaimed : (address : ℕ)
+        → has_stack ≡ false
+        → in_range claimed_stack address ≡ true
+        → (perms address ≡ prot_rw)
+          × (is_known mapped address ≡ false)
+          × (in_range handle_cell address ≡ false)
+          × ((id : ThreadId) → own id address ≡ false)
+
+  -- What is alike in both, whatever their threads do.
+  pub record Agrees (p : DarwinProcess) (s : SharedProcess) : Type 0 where
+    pub layout : Layout p.perms s.mapped (owns p) s.has_stack
+    pub same_ram : (address : ℕ)
+        → is_known s.mapped address ≡ true
+        → p.memory.ram address ≡ s.memory.ram address
+    pub constant : (address : ℕ)
+        → link.host.is_loaded address ≡ true
+        → link.host.is_loaded_writable address ≡ false
+        → p.memory.ram address ≡ first_ram link.file link.launch address
+    pub fresh_stack : (address : ℕ)
+        → s.has_stack ≡ false
+        → in_range claimed_stack address ≡ true
+        → p.memory.ram address < 256
+    pub same_buffers : (id : ThreadId) → s.memory.buffers id ≡ p.memory.buffers id
+    pub same_count : s.task_count ≡ p.task_count
+    pub has_main : 0 < p.task_count
+    pub unborn : (id : ThreadId)
+        → p.task_count ≤ id
+        → (p.tasks id ≡ absent) × (s.tasks id ≡ Shared.absent) × (p.memory.buffers id ≡ [])
+    pub same_trace : s.trace ≡ p.trace
+    pub same_ledger : s.ledger ≡ p.ledger
+    pub is_set_up : s.is_set_up ≡ true → p.ignores_pipe ≡ true
+    pub keeps_all : (address : ℕ) → s.leaving address ≡ false
+    pub both_go_on : (p.ended ≡ none) × (s.ended ≡ none)
+    pub no_kill : p.was_killed ≡ false
+
+  -- The registers of a thread, and what its pointer says of its own memory.
+  pub record IsHome (area : Range) (id : ThreadId) (r : Registers) : Type 0 where
+    pub words : (i : ℕ) → i < 31 → r.x i < 2 ^ 64
+    pub is_low : (r.pc < 2 ^ 64) × (r.tpidrro < 2 ^ 64)
+    pub is_main : eqb r.tpidrro link.launch.thread_pointer ≡ eqb id 0
+    pub holds_stack :
+        eqb id 0 ≡ false → (area.start + 12288 ≤ r.tpidrro) × (r.tpidrro ≤ end_of area)
+    pub holds_errno :
+        (area.start ≤ link.launch.errno_of r.tpidrro)
+        × (link.launch.errno_of r.tpidrro + 4 ≤ end_of area)
+    pub low_errno : link.launch.errno_of r.tpidrro < 2 ^ 64
+
+  pub stays_home : {area : Range} {id : ThreadId} {before after : Registers}
+      → IsHome area id before
+      → after.tpidrro ≡ before.tpidrro
+      → ((i : ℕ) → i < 31 → after.x i < 2 ^ 64)
+      → after.pc < 2 ^ 64
+      → IsHome area id after
+  stays_home home same words low = record {
+    words = words;
+    is_low = (low, rw same home.is_low.1);
+    is_main = rw same home.is_main;
+    holds_stack = λ other. rw same (home.holds_stack other);
+    holds_errno = rw same home.holds_errno;
+    low_errno = rw same home.low_errno;
+  }
+
+  -- A thread waits for one of a row's calls, or for the end of its wrapper's work.
+  pub record Asked (before : Registers) (row : DarwinRow) (it : Transfer) : Type 0 where
+    pub symbol : LibSysSym
+    pub found : link.launch.table.resolve before.pc ≡ some symbol
+    pub has_row : posix_row_of symbol ≡ some row
+    pub no_exit : row.exits ≡ false
+    pub is_aligned : before.sp % 16 ≡ 0
+    pub from_wrapper : before.x 30 ≡ link.setup.call_site row
+    pub bytes : ℕ → ℕ
+    pub asks : transfer_at row before bytes ≡ some it
+    pub apart : (address : ℕ) → in_lent it.lent address ≡ true → in_ranges it.filled address ≡ false
+
+  pub record Sleeps (before : Registers) (it : WaitCall) : Type 0 where
+    pub symbol : LibSysSym
+    pub found : link.launch.table.resolve before.pc ≡ some symbol
+    pub waits_so : wait_call symbol before ≡ some it
+
+  -- One thread in both. The last two arguments of the first are how much of a failed call's wrapper it
+  -- has yet to run, which is a bound until the call has failed.
+  pub data Paired (area : Range) (ram : ℕ → ℕ) (buffer : List Store) (id : ThreadId)
+      : (left : ℕ) → DarwinTask → Task (arm64 link.abi) → Type 0 where
+    neither : buffer ≡ [] → Paired area ram buffer id 0 absent Shared.absent
+    both_run :
+        {r : Registers} → IsHome area id r → Paired area ram buffer id 0 (ready r) (Shared.ready r)
+    both_sleep : {before : Registers} {it : WaitCall}
+        → IsHome area id before
+        → Sleeps before it
+        → buffer ≡ []
+        → Paired area ram buffer id 0
+            (blocked it false before)
+            (in_kernel before (wait_service it) (asleep false))
+    was_woken : {before : Registers} {it : WaitCall}
+        → IsHome area id before
+        → Sleeps before it
+        → buffer ≡ []
+        → Paired area ram buffer id 0
+            (blocked it true before)
+            (in_kernel before (wait_service it) (answered (pos 0)))
+    both_wait : {before : Registers} {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
+        → IsHome area id before
+        → Asked before row it
+        → buffer ≡ []
+        → Paired area ram buffer id link.longest
+            (awaiting row it sent before)
+            (in_kernel before (transfers it) (asking sent))
+    has_failed :
+        {before r : Registers} {row : DarwinRow} {it : Transfer} {wanted : ℕ → ℕ} {error left : ℕ}
+        → IsHome area id before
+        → IsHome area id r
+        → Asked before row it
+        → buffer ≡ []
+        → is_valid_result row.result (negsuc error) ≡ true
+        → FailsIn link row before error (suc left) r
+        → ((address : ℕ) → in_ranges it.filled address ≡ true → ram address ≡ wanted address)
+        → read_le 4 ram (link.launch.errno_of before.tpidrro) ≡ suc error
+        → Paired area ram buffer id left
+            (ready r)
+            (in_kernel before (transfers it) (copying wanted (negsuc error)))
+
+  abbrev pub PairedIn : DarwinProcess → SharedProcess → (left : ℕ) → ThreadId → Type 0
+  PairedIn p s left id =
+      Paired (area_of p id) p.memory.ram (p.memory.buffers id) id left (p.tasks id) (s.tasks id)
+
+  pub record Tied (left : ThreadId → ℕ) (p : DarwinProcess) (s : SharedProcess) : Type 0 where
+    pub agrees : Agrees p s
+    pub threads : (id : ThreadId) → PairedIn p s (left id) id
+
+  pub record Reached (s : SharedProcess) : Type 0 where
+    pub labels : List Label
+    pub steps : ProcessSteps link.host link.first labels s
+
+  pub is_sound :
+      {s : SharedProcess} → Reached s → s.ended ≡ none → (id : ThreadId) → IsSound link.host s id
+  is_sound it alive = link.follows.is_sound it.labels _ it.steps alive
+
+  -- Darwin's process has ended. A kill from outside leaves the shared one as it was.
+  pub record Over (p : DarwinProcess) (s : SharedProcess) : Type 0 where
+    pub has_ended : is_some p.ended ≡ true
+    pub looks : LooksLike s (snapshot p)
+    pub ended_too : p.was_killed ≡ false → is_some s.ended ≡ true
+
+  pub data Related (left : ThreadId → ℕ) (p : DarwinProcess) (s : SharedProcess) : Type 0 where
+    goes_on : Tied left p s → Related left p s
+    is_over : Over p s → Related left p s
+
+  -- The shared steps that follow one of Darwin's. A thread that advances does so there too, or is
+  -- closer to the end of its wrapper's work.
+  pub record Followed (left : ThreadId → ℕ) (s : SharedProcess) (label : Label)
+      (next : DarwinProcess) : Type 0 where
+    pub labels : List Label
+    pub now : SharedProcess
+    pub steps : ProcessSteps link.host s labels now
+    pub still_left : ThreadId → ℕ
+    pub related : Related still_left next now
+    pub advances : (id : ThreadId)
+        → (any (is_advance_of id) labels ≡ true)
+          ⊎ ((still_left id ≤ left id) × (is_advance_of id label ≡ true → still_left id < left id))
+    pub lands :
+        (id : ThreadId) → is_landing_of id label ≡ true → any (is_landing_of id) labels ≡ true

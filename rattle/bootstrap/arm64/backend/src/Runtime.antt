@@ -15,9 +15,9 @@ from Rattle.object.types use
     Spawn, Start, UnmapPages, Wait, Wake, contents-Contents as Kinds, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Inputs use bounds_symbol
 from RattleArm64.Syntax use
-    add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_reg, brk, cond_select,
-    csel, load_store, load_store_pair, load_u, mov_wide, movz, pair_offset, ret, sbfm, trap, ubfm,
-    udf, unsigned_off
+    a8, add_sub_imm, add_sub_shift, adr, bitfield, blr, br, branch_cond, branch_reg, brk,
+    cond_select, csel, load_store, load_store_pair, load_u, mov_wide, movz, pair_offset, ret, sbfm,
+    store_release, trap, ubfm, udf, unsigned_off
 from RattleArm64.Words use Condition, eq, lsl, ne
 from RattleDarwin.Rows use DarwinRow, ResultKind, darwin_rows, pointer_r, wide_r
 from RattleDarwinProcess.MachO use darwin_page_size
@@ -58,7 +58,7 @@ abbrev pub load_slot : Sizes → (base idx : ℕ) → Code
 load_slot sizes base idx =
     mov64_fixed scratch1 (got_slot_offset sizes idx)
     ++ emit (add_sub_shift true false false lsl scratch1 0 base scratch0)
-    ++ emit (load_store RattleArm64.Syntax.a8 load_u (unsigned_off 0) scratch0 scratch0)
+    ++ emit (load_store a8 load_u (unsigned_off 0) scratch0 scratch0)
 
 unfoldable pub load_got_at : Sizes → (here_off : ℕ) → String → Code
 load_got_at sizes here_off name = elim (got_slot_index name) [
@@ -406,12 +406,15 @@ spawn_returns answer =
     ++ emit (add_sub_imm 1 0 0 0 32 31 31)
     ++ pop_fp_lr_ret
 
--- X0 is the region's start, and X3 becomes the address of the message at the top of its stack.
+-- X0 is the region's start, and X3 becomes the address of the message at the top of its stack. X4
+-- and X5 become those of its other two words, as a release store takes no offset.
 abbrev pub spawn_finds_message : Sizes → Code
 spawn_finds_message sizes =
     emit (add_sub_shift true false false lsl 21 0 0 3)
     ++ mov64_fixed scratch0 (locals_bytes sizes + message_size)
     ++ emit (add_sub_shift true true false lsl scratch0 0 3 3)
+    ++ emit (add_sub_imm 1 0 0 0 8 3 4)
+    ++ emit (add_sub_imm 1 0 0 0 16 3 5)
 
 -- `_pthread_create` stores the thread's id once the thread may already run, so it stores it where
 -- nobody looks: in the page that the layout keeps for tables, which arm64 code doesn't have.
@@ -452,9 +455,9 @@ after_mapping sizes =
     ++ jump_if ne (size_of (spawn_returns 0))
     ++ spawn_returns 0
     ++ spawn_finds_message sizes
-    ++ store_at Bits64 3 0 19
-    ++ store_at Bits64 3 8 20
-    ++ store_at Bits64 3 16 21
+    ++ emit (store_release a8 3 19)
+    ++ emit (store_release a8 4 20)
+    ++ emit (store_release a8 5 21)
     ++ spawn_creates sizes (distance_to_child sizes)
     ++ spawn_answers sizes
 
@@ -493,9 +496,7 @@ posix_syscall_code sizes here_off row =
       ++ cond row.is_report (mov_reg 2 1 ++ mov_reg 1 0 ++ emit (mov_wide true movz 0 2 0))
           nothing in
     let call_sym =
-      load_got_at sizes (here_off + size_of head) row.symbol
-      ++ emit (branch_reg blr scratch0)
-      ++ cond row.last_is_variadic (add_imm 31 31 16 scratch0) nothing in
+      load_got_at sizes (here_off + size_of head) row.symbol ++ emit (branch_reg blr scratch0) in
     let check_err = test_success row.result in
     let err_off = here_off + size_of head + size_of call_sym + size_of check_err + jump_if_size in
     let handle_err =
@@ -503,7 +504,14 @@ posix_syscall_code sizes here_off row =
       ++ emit (branch_reg blr scratch0)
       ++ emit (load_store RattleArm64.Syntax.a4 load_u (unsigned_off 0) 0 0)
       ++ emit (add_sub_shift true true false lsl 0 0 31 0) in
-    head ++ call_sym ++ check_err ++ jump_if ne (size_of handle_err) ++ handle_err ++ pop_fp_lr_ret
+    let raise = cond row.last_is_variadic (add_imm 31 31 16 scratch0) nothing in
+    head
+    ++ call_sym
+    ++ check_err
+    ++ jump_if ne (size_of handle_err)
+    ++ handle_err
+    ++ raise
+    ++ pop_fp_lr_ret
 
 abbrev pub row_code : Sizes → DarwinRow → (offset : ℕ) → Code
 row_code sizes row off =

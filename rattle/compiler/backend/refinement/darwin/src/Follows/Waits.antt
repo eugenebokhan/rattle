@@ -1,0 +1,420 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls by which a thread waits for a word of memory to change, and wakes those that do.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleArm64.Words use read_le, trunc
+from RattleDarwinProcess.Dyld use
+    LibSysSym, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
+    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake
+from RattleDarwinProcess.Follows.Calls use
+    Enters, Worked, fails_so, has_entered, sound_inside, still_amid, works
+from RattleDarwinProcess.Follows.Frame use
+    Amid, IsSame, amid, at_other, at_other_twice, at_own, by_thread, goes_quietly, is_back,
+    moves_on, stays_alike
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Followed, IsHome, Paired, PairedIn, Reached, SharedProcess, Sleeps, Tied, area_of, both_run,
+    both_sleep, both_wait, goes_on, has_failed, is_known, is_present, neither, was_woken
+from RattleDarwinProcess.LibSystem use WaitCall, posix_row_of, wait_call, wake_call, wakes_every
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinTask, absent, awaiting, blocked, failed, is_asleep_at, ready, wake_task
+from RattleDarwinProcess.Services use OwnAnswer, Setup, own_service, wait_service
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Store, assigned
+from RattleThreads.Kernel use IsEnough, Service, wakes
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    advancing, answered, asleep, count_below, entered, in_kernel, sleeps_at, woken_up
+from RattleThreads.Proofs.Bytes use steps_keep_bytes
+from RattleThreads.Runs use ProcessSteps, kernel_step, stays, steps_append
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- No row of the table has these calls, and their results may be anything.
+abbrev IsOwn : Setup → LibSysSym → Registers → Service → Type 0
+IsOwn setup symbol r service =
+    (posix_row_of symbol ≡ none)
+    × (own_service setup symbol r ≡ some service)
+    × ((result : ℤ) (value : ℕ) → OwnAnswer setup symbol r result value)
+
+waits_so : {setup : Setup} {r : Registers} {it : WaitCall} (symbol : LibSysSym)
+    → wait_call symbol r ≡ some it
+    → IsOwn setup symbol r (wait_service it)
+waits_so sym_ulock_wait is = (refl, rw is refl, λ _ _. tt)
+waits_so sym_ulock_wait2 is = (refl, rw is refl, λ _ _. tt)
+waits_so sym_os_sync_wait is = (refl, rw is refl, λ _ _. tt)
+waits_so sym_os_sync_wait_deadline is = (refl, rw is refl, λ _ _. tt)
+waits_so sym_os_sync_wait_timeout is = (refl, rw is refl, λ _ _. tt)
+waits_so _ never = absurd (cc only never)
+
+abbrev wake_service : LibSysSym → Registers → (address : ℕ) → Service
+wake_service symbol r address = wakes address (cond (wakes_every symbol r) none (some 1))
+
+wakes_so : {setup : Setup} {r : Registers} {address : ℕ} (symbol : LibSysSym)
+    → wake_call symbol r ≡ some address
+    → IsOwn setup symbol r (wake_service symbol r address)
+wakes_so sym_ulock_wake is = (refl, rw is refl, λ _ _. tt)
+wakes_so sym_os_sync_wake_any is = (refl, rw is refl, λ _ _. tt)
+wakes_so sym_os_sync_wake_all is = (refl, rw is refl, λ _ _. tt)
+wakes_so _ never = absurd (cc only never)
+
+counts :
+    (limit : ℕ) (test : ℕ → Bool) (n : ℕ) → n < limit → test n ≡ true → 1 ≤ count_below limit test
+counts zero _ _ never _ = absurd (omega only never)
+counts (suc limit) test n low holds =
+    by_test (eqb n limit)
+      (λ last.
+        let here : test limit ≡ true = subst (λ i. test i ≡ true) (grind_qf only last) holds in
+        rw here omega)
+      λ earlier.
+        let rest = counts limit test n (grind_qf only (low, earlier)) holds in
+        by_test (test limit) (λ here. rw here omega) λ skipped. rw skipped (omega only rest)
+
+still_present : (task : DarwinTask) → is_present (wake_task task) ≡ is_present task
+still_present (ready _) = refl
+still_present (blocked _ _ _) = refl
+still_present (awaiting _ _ _ _) = refl
+still_present absent = refl
+
+mod _ {link : Links} {area : Range} {ram : ℕ → ℕ} {buffer : List Store} {id : ThreadId} where
+  asleep_alike :
+      (address : ℕ) {left : ℕ} {task : DarwinTask} {shared : Shared.Task (arm64 link.abi)}
+      → Paired link area ram buffer id left task shared
+      → is_asleep_at address task ≡ sleeps_at address shared
+  asleep_alike _ (neither _) = refl
+  asleep_alike _ (both_run _) = refl
+  asleep_alike _ (both_sleep _ _ _) = refl
+  asleep_alike _ (was_woken _ _ _) = refl
+  asleep_alike _ (both_wait _ _ _) = refl
+  asleep_alike _ (has_failed _ _ _ _ _ _ _ _) = refl
+
+  is_woken_up : {address left : ℕ} {task : DarwinTask} {shared : Shared.Task (arm64 link.abi)}
+      → Paired link area ram buffer id left task shared
+      → is_asleep_at address task ≡ true
+      → Paired link area ram buffer id left (wake_task task) (woken_up shared)
+  is_woken_up (neither _) never = absurd (cc only never)
+  is_woken_up (both_run _) never = absurd (cc only never)
+  is_woken_up (both_sleep home sleeps empty) _ = was_woken home sleeps empty
+  is_woken_up (was_woken _ _ _) never = absurd (cc only never)
+  is_woken_up (both_wait _ _ _) never = absurd (cc only never)
+  is_woken_up (has_failed _ _ _ _ _ _ _ _) never = absurd (cc only never)
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+    (home : IsHome link (area_of link p id) id before) where
+  alive : s.ended ≡ none
+  alive = tied.agrees.both_go_on.1
+
+  mod _ (own : p.tasks id ≡ ready before) (its : s.tasks id ≡ Shared.ready before) where
+    present : is_present (p.tasks id) ≡ true
+    present = rw own refl
+
+    skips_too : {symbol : LibSysSym} {it : WaitCall} {value : ℕ} (result : ℤ)
+        → Enters link.launch p id before symbol
+        → wait_call symbol before ≡ some it
+        → Worked link left s id before value p
+    skips_too {symbol} {it} result calls is =
+        let (no_row, asks, any_answer) = waits_so {setup = link.setup} symbol is in
+        let first = in_kernel before (wait_service it) entered in
+        let second = in_kernel before (wait_service it) (answered result) in
+        works tied reached its home calls.found no_row calls.is_aligned asks refl
+          (kernel_step alive (at_own s.tasks id first) (Shared.skips_sleep result))
+          (at_own (assigned s.tasks id first) id second)
+          (still_amid tied reached present (at_other_twice s.tasks id first second)
+            tied.agrees.same_ledger tied.agrees.is_set_up)
+          present calls.is_drained home (any_answer result _)
+
+    pub skips : {symbol : LibSysSym} {it : WaitCall} {value : ℕ}
+        → Enters link.launch p id before symbol
+        → wait_call symbol before ≡ some it
+        → Worked link left s id before value p
+    skips = skips_too (pos 0)
+
+    pub refuses_to_wait : {symbol : LibSysSym} {it : WaitCall} {value : ℕ} (error : ℕ)
+        → Enters link.launch p id before symbol
+        → wait_call symbol before ≡ some it
+        → Worked link left s id before value (failed link.launch before error p)
+    refuses_to_wait error calls is = fails_so reached error (skips_too (negsuc error) calls is)
+
+    -- The kernel's look at the word, and its decision to let the thread sleep.
+    pub sleeps_too : {symbol : LibSysSym} {it : WaitCall}
+        → Enters link.launch p id before symbol
+        → wait_call symbol before ≡ some it
+        → read_le 4 p.memory.ram it.address ≡ trunc 32 it.expected
+        → Followed link left s
+            (advancing id)
+            (record p { tasks = assigned p.tasks id (blocked it false before) })
+    sleeps_too {symbol} {it} calls is same_word =
+        let (no_row, asks, _) = waits_so {setup = link.setup} symbol is in
+        let first = in_kernel before (wait_service it) entered in
+        let second = in_kernel before (wait_service it) (asleep true) in
+        let third = in_kernel before (wait_service it) (asleep false) in
+        let sound =
+          sound_inside tied reached its home calls.found no_row calls.is_aligned asks refl in
+        let bytes = steps_keep_bytes reached.steps link.first_has_bytes in
+        let known : (i : ℕ) → i < 4 → is_known link s.mapped (it.address + i) ≡ true = λ i low.
+          let may =
+            sound.futex (it.address + i) (rw (at_own s.tasks id first) (grind_qf only low)) in
+          may.is_mapped in
+        let at : (i : ℕ)
+            → i < 4
+            → (p.memory.ram (it.address + i) ≡ s.memory.ram (it.address + i))
+              × (s.memory.ram (it.address + i) < 256) =
+          λ i low.
+            (tied.agrees.same_ram (it.address + i) (known i low), bytes.in_ram (it.address + i)) in
+        record {
+          labels = _;
+          now = _;
+          steps =
+              steps_append
+                (has_entered tied reached its home calls.found no_row calls.is_aligned asks refl)
+                (steps_append
+                  (kernel_step alive (at_own s.tasks id first) (
+                    Shared.sleeps (tied.agrees.same_buffers id ∙ calls.is_drained)
+                      (grind_qf only (same_word, at 0 omega, at 1 omega, at 2 omega, at 3 omega))))
+                  (kernel_step alive (at_own (assigned s.tasks id first) id second)
+                    Shared.settles));
+          still_left = assigned left id 0;
+          related = goes_on (
+              is_back
+                (goes_quietly (amid tied id) reached
+                  (present, rw (at_own p.tasks id (blocked it false before)) refl)
+                  (λ other differ. (at_other p.tasks id other (blocked it false before) differ,
+                    let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl, refl))
+                  (λ _. inl refl) tied.agrees.same_ram tied.agrees.same_buffers
+                  (tied.agrees.same_trace, tied.agrees.same_ledger) tied.agrees.is_set_up)
+                (rw (at_own p.tasks id (blocked it false before),
+                    at_own (assigned (assigned s.tasks id first) id second) id third)
+                  (both_sleep home (record { symbol = symbol; found = calls.found; waits_so = is })
+                    calls.is_drained)));
+          advances = λ other.
+              by_test (eqb other id) (λ same. inl (grind_qf only same))
+                λ differ. inr (grind_qf only differ, λ its. absurd (grind_qf only (differ, its)));
+          lands = λ _ never. absurd (cc only never);
+        }
+
+    alike : (address : ℕ) (busy : Shared.Task (arm64 link.abi))
+        → sleeps_at address busy ≡ false
+        → (other : ThreadId)
+        → is_asleep_at address (p.tasks other) ≡ sleeps_at address (assigned s.tasks id busy other)
+    alike address busy awake other =
+        by_thread id other (λ same. rw (same, own, at_own s.tasks id busy, awake) refl)
+          λ differ.
+            rw (at_other s.tasks id other busy differ) (asleep_alike address (tied.threads other))
+
+    pub wakes_nobody_too : {symbol : LibSysSym} {address value : ℕ} (error : ℕ)
+        → Enters link.launch p id before symbol
+        → wake_call symbol before ≡ some address
+        → ((other : ThreadId) → is_asleep_at address (p.tasks other) ≡ false)
+        → Worked link left s id before value (failed link.launch before error p)
+    wakes_nobody_too {symbol} {address} error calls is nobody =
+        let (no_row, asks, any_answer) = wakes_so {setup = link.setup} symbol is in
+        let first = in_kernel before (wake_service symbol before address) entered in
+        let second =
+          in_kernel before (wake_service symbol before address) (answered (negsuc error)) in
+        fails_so reached error (
+          works tied reached its home calls.found no_row calls.is_aligned asks refl
+            (kernel_step alive (at_own s.tasks id first) (
+              Shared.wakes_some (λ _. false) (negsuc error)
+                (λ _ _. tied.agrees.same_buffers id ∙ calls.is_drained)
+                (λ _ never. absurd (cc only never))
+                (inr λ other. sym (nobody other) ∙ alike address first refl other)))
+            (at_own (assigned s.tasks id first) id second)
+            (still_amid tied reached present (at_other_twice s.tasks id first second)
+              tied.agrees.same_ledger tied.agrees.is_set_up)
+            present calls.is_drained home (any_answer (negsuc error) _))
+
+    pub wakes_too : {symbol : LibSysSym} {address value : ℕ} (is_woken : ThreadId → Bool)
+        → Enters link.launch p id before symbol
+        → wake_call symbol before ≡ some address
+        → ((other : ThreadId) → is_woken other ≡ true → is_asleep_at address (p.tasks other) ≡ true)
+        → ((wakes_every symbol before ≡ false) × (other : ThreadId) × (is_woken other ≡ true))
+          ⊎ ((other : ThreadId) → is_woken other ≡ is_asleep_at address (p.tasks other))
+        → Worked link left s id before value (record p {
+          tasks = λ other. cond (is_woken other) (wake_task (p.tasks other)) (p.tasks other);
+        })
+    wakes_too {symbol} {address} is_woken calls is asleep_there enough =
+        works tied reached its home calls.found no_row calls.is_aligned asks refl
+          (kernel_step alive (at_own s.tasks id first) (
+            Shared.wakes_some is_woken (pos 0)
+              (λ _ _. tied.agrees.same_buffers id ∙ calls.is_drained)
+              (λ other woken. sym (alike address first refl other) ∙ asleep_there other woken)
+              is_enough))
+          (at_own woken id second)
+          (moves_on (amid tied id) reached (λ _. inl refl) others
+            (stays_alike {id = id} tied.agrees presence unborn (λ _. inl refl) tied.agrees.same_ram
+              tied.agrees.same_buffers (tied.agrees.same_trace, tied.agrees.same_ledger)
+              tied.agrees.is_set_up))
+          (presence id ∙ present) calls.is_drained home (any_answer (pos 0) _)
+      where
+        own_facts : IsOwn link.setup symbol before (wake_service symbol before address)
+        own_facts = wakes_so {setup = link.setup} symbol is
+
+        no_row : posix_row_of symbol ≡ none
+        no_row = own_facts.0
+
+        asks : own_service link.setup symbol before ≡ some (wake_service symbol before address)
+        asks = own_facts.1
+
+        any_answer : (result : ℤ) (value : ℕ) → OwnAnswer link.setup symbol before result value
+        any_answer = own_facts.2
+
+        first : Shared.Task (arm64 link.abi)
+        first = in_kernel before (wake_service symbol before address) entered
+
+        second : Shared.Task (arm64 link.abi)
+        second = in_kernel before (wake_service symbol before address) (answered (pos 0))
+
+        woken : ThreadId → Shared.Task (arm64 link.abi)
+        woken other =
+            cond (is_woken other) (woken_up (assigned s.tasks id first other))
+              (assigned s.tasks id first other)
+
+        is_enough :
+            IsEnough
+              (cond (wakes_every symbol before) none (some 1))
+              (some (count_below s.task_count is_woken))
+            ⊎ ((other : ThreadId)
+                → is_woken other ≡ sleeps_at address (assigned s.tasks id first other))
+        is_enough = elim enough [
+          | inl (not_every, other, chosen) ↦
+              let is_there : other < s.task_count =
+                by_test (ltb other p.task_count)
+                  (λ low. grind_qf only (low, tied.agrees.same_count))
+                  λ high.
+                    let nobody = (tied.agrees.unborn other (grind_qf only high)).0 in
+                    absurd (cc only (rw nobody at (asleep_there other chosen))) in
+              inl (rw not_every (counts s.task_count is_woken other is_there chosen))
+          | inr all ↦ inr λ other. all other ∙ alike address first refl other
+        ]
+
+        presence : (other : ThreadId)
+            → is_present (cond (is_woken other) (wake_task (p.tasks other)) (p.tasks other))
+              ≡ is_present (p.tasks other)
+        presence other =
+            by_test (is_woken other) (λ chosen. rw chosen (still_present (p.tasks other)))
+              λ passed. rw passed refl
+
+        unborn : (other : ThreadId)
+            → p.task_count ≤ other
+            → (cond (is_woken other) (wake_task (p.tasks other)) (p.tasks other) ≡ absent)
+              × (assigned woken id second other ≡ Shared.absent)
+              × (p.memory.buffers other ≡ [])
+        unborn other late =
+            let (task, shared, buffer) = tied.agrees.unborn other late in
+            let differ : ¬ (other ≡ id) = λ same. grind_qf only (rw (sym same, task) at present) in
+            (by_test (is_woken other) (λ chosen. rw (chosen, task) refl) λ passed. rw passed task,
+              rw (at_other woken id other second differ, at_other s.tasks id other first differ,
+                  shared)
+                (by_test (is_woken other) (λ chosen. rw chosen refl) λ passed. rw passed refl),
+              buffer)
+
+        others : (other : ThreadId)
+            → ¬ (other ≡ id)
+            → IsSame {link = link} p
+                (record p {
+                  tasks =
+                      λ other. cond (is_woken other) (wake_task (p.tasks other)) (p.tasks other);
+                })
+                s
+                (record s { tasks = assigned woken id second })
+                other
+              ⊎ PairedIn link
+                  (record p {
+                    tasks =
+                        λ other. cond (is_woken other) (wake_task (p.tasks other)) (p.tasks other);
+                  })
+                  (record s { tasks = assigned woken id second })
+                  (left other)
+                  other
+        others other differ =
+            by_test (is_woken other)
+              (λ chosen. inr (
+                rw (at_other woken id other second differ, at_other s.tasks id other first differ,
+                    chosen)
+                  (is_woken_up (tied.threads other) (asleep_there other chosen))))
+              λ passed. inl (record {
+                task = rw passed refl;
+                area = refl;
+                shared =
+                    at_other woken id other second differ
+                    ∙ rw (passed, at_other s.tasks id other first differ) refl;
+                buffer = refl;
+              })
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) {id : ThreadId} {before : Registers} where
+  stops_so :
+      {it : WaitCall} {value : ℕ} {result : ℤ} {now : SharedProcess link}
+      {labels : List Shared.Label}
+      → p.tasks id ≡ blocked it false before ⊎ p.tasks id ≡ blocked it true before
+      → IsHome link (area_of link p id) id before
+      → Sleeps link before it
+      → p.memory.buffers id ≡ []
+      → ProcessSteps link.host s labels now
+      → now.tasks id ≡ in_kernel before (wait_service it) (answered result)
+      → Amid link left p now id
+      → Worked link left s id before value p
+  stops_so {it} {value} {result} own home sleeps empty steps asked busy =
+      let (no_row, _, any_answer) = waits_so {setup = link.setup} sleeps.symbol sleeps.waits_so in
+      record {
+        labels = _;
+        now = _;
+        steps = steps;
+        busy = busy;
+        service = wait_service it;
+        result = result;
+        asked = asked;
+        present = elim own [ inl is ↦ rw is refl | inr is ↦ rw is refl ];
+        empty = empty;
+        home = home;
+        answers = λ after preserved _.
+            rw (sleeps.found, no_row) (preserved, any_answer result (after.x 0));
+      }
+
+  -- A wait ends by itself, or because of a wake that the shared kernel has answered already.
+  pub stops_too : {it : WaitCall} {is_woken : Bool} {value : ℕ} (result : ℤ)
+      → Reached link s
+      → p.tasks id ≡ blocked it is_woken before
+      → Worked link left s id before value p
+  stops_too {it} {is_woken} {value} result reached own =
+      go
+        (subst
+          (λ (task : DarwinTask).
+            Paired link (area_of link p id) p.memory.ram (p.memory.buffers id) id (left id) task
+              (s.tasks id))
+          own (tied.threads id))
+        own refl
+    where
+      go : {owed : ℕ} {is_woken : Bool} {shared : Shared.Task (arm64 link.abi)}
+          → Paired link
+              (area_of link p id)
+              p.memory.ram
+              (p.memory.buffers id)
+              id owed
+              (blocked it is_woken before)
+              shared
+          → p.tasks id ≡ blocked it is_woken before
+          → s.tasks id ≡ shared
+          → Worked link left s id before value p
+      go (both_sleep home sleeps empty) own its =
+          let answer = in_kernel before (wait_service it) (answered result) in
+          stops_so (inl own) home sleeps empty
+            (kernel_step tied.agrees.both_go_on.1 its (Shared.stops_sleeping result))
+            (at_own s.tasks id answer)
+            (still_amid tied reached (rw own refl)
+              (λ other differ. at_other s.tasks id other answer differ) tied.agrees.same_ledger
+              tied.agrees.is_set_up)
+      go (was_woken home sleeps empty) own its =
+          stops_so (inr own) home sleeps empty stays its (amid tied id)

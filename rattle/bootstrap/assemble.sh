@@ -144,69 +144,16 @@ for ((index = 0; index < count; index++)); do
   { grep -oE '[0-9]+' "Piece$index" || [ $? = 1 ]; } | xargs -r printf '%016X\n'
 done | sed -E 's/(..)(..)(..)(..)(..)(..)(..)(..)/\8\7\6\5\4\3\2\1/' | basenc --base16 --decode > executable
 
-# Keep the linker output intact until the signed copy has passed the checks.
 check_apple() {
-  local file index
-  cp executable signed
-  codesign -s - signed
-  codesign --verify --strict signed
-  cat > src/Image.antt <<SOURCE
-from Prim.Native.Nat use ℕ, ◌^◌, ◌≤◌
-from Build.Compiled use Contract, compiled, contents
-from Build.Layout use value as hints
-from Build.Statics use value as ids
-from Build.Whole use value as source
-from RattleDarwinProcess.MachO use $dest, is_valid_executable, matches_executable_bytes
-from RattleDarwinProcess.Process use DarwinLaunch, is_valid_launch
-from RattleMiniArm64.Directory use end_of_image, offset_of
-from RattleMiniArm64.Linker use bytes_from_pieces
-from RattleMiniArm64.MachO use linkedit_layout
-from RattleMiniArm64Proof.Linker use Built, executable as macho
-from native.List use replicate
-from std.Bool use true
-from std.List use List, [], ◌∷◌
-from std.Path use refl, ◌≡◌
-
-pub small : end_of_image hints.sizes ≤ 2 ^ 31
-small = omega
-
-abbrev pieces : List (List ℕ)
-pieces = [
-SOURCE
-  # Preserve piece boundaries so Built refers to each individual linker job.
+  codesign -s - executable
+  codesign --verify --strict executable
+  # `some (…)` holds a piece.
   for ((index = 0; index < count; index++)); do
     sed -E 's/^some (.*)$/  \1,/' "Piece$index"
-  done >> src/Image.antt
-  echo ']' >> src/Image.antt
-  for file in executable signed; do
-    {
-      echo "abbrev $file : List ℕ"
-      echo "$file = bytes_from_pieces ["
-      image_words "$file"
-      echo ']'
-      echo "pub valid_$file : is_valid_executable $dest (macho hints $dest $file) ≡ true"
-      echo 'unfolding matches_executable_bytes linkedit_layout replicate offset_of
-          RattleMini.Linker.Directory.places RattleMini.Linker.Directory.look_up
-          RattleMini.Linker.Directory.same_item RattleMini.Linker.Directory.hash
-          RattleMini.Linker.Directory.compare_items Rattle.base.specs.Item.child_id'
-      echo "valid_$file = refl"
-    } >> src/Image.antt
-  done
-  cat >> src/Image.antt <<SOURCE
-pub exact : bytes_from_pieces pieces ≡ executable
-exact = refl
-pub preserved : contents (bytes_from_pieces pieces) ≡ contents signed
-preserved = refl
-
-pub checked : (launch : DarwinLaunch) (built : Built source ids hints $dest pieces)
-    (valid : is_valid_launch $dest (macho hints $dest signed) launch ≡ true)
-    → Contract $dest pieces signed launch built valid small preserved
-checked launch built valid = compiled $dest pieces signed launch built valid small preserved
-SOURCE
+  done | apple_image "$dest" executable > src/Image.antt
   echo 'pub mod Image' >>src/Lib.antt
   "$ANTT" check --no-cache --step-limit 400000000000 --memory-limit 256GiB src/Image.antt >image.log 2>&1 ||
     { cat image.log >&2; exit 1; }
-  mv signed executable
 }
 if [[ -n $dest ]]; then check_apple; fi
 chmod +x executable

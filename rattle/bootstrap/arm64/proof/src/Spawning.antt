@@ -12,11 +12,10 @@ use Rattle.x64_refinement.specs.Convention
 from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use holds_of_represents
 from RattleArm64.Step use Registers
-from RattleArm64.Syntax use a8, add_sub_imm, adr, load_store, store_m, unsigned_off
+from RattleArm64.Syntax use a8, add_sub_imm, adr, store_release
 from RattleArm64.Words use add_with_carry, cond_holds, ne, sub_with_borrow, trunc
 from RattleDarwinProcess.Dyld use LibSysSym, sym_mmap, sym_munmap, sym_pthread_create
 from RattleDarwinProcess.LibSystem use map_failed, posix_row_of
-from RattleDarwinProcess.Services use is_on_own_stack
 from RattleDenotation.Operations use Builtin, Invocation, call
 from RattleFunction.Operations use IsRoutine, number
 from RattleFunction.Processor use Cpu, atomic, spawn, writes
@@ -27,7 +26,7 @@ from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Callee, Pointer, Provenance, Value, bool, ptr, to_function
 from RattleMini.Code use Code, size_of, ◌++◌
-from RattleMiniArm64.Code use emit, jump_if, mov_reg, store_at
+from RattleMiniArm64.Code use emit, jump_if, mov_reg
 from RattleMiniArm64.Directory use places, start_of
 from RattleMiniArm64.Program use usual_config
 from RattleMiniArm64.Runtime use
@@ -38,7 +37,7 @@ from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use
     Alone, Others, alone_carries, linked_build, own_stack, region_size
-from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, loaded_at, runtime_linked
+from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, is_small, loaded_at, runtime_linked
 from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, size_of_emit_mod4, size_of_emit_some, size_of_emit_valid,
     size_of_join_mod4, split_arm64
@@ -48,13 +47,14 @@ from RattleMiniArm64Proof.Requests use
 from RattleMiniArm64Proof.RuntimeStubs use
     a_pointer, a_u64, answers, asks_kernel, gives_answer, has_room, is_below, stands, top
 from RattleMiniArm64Proof.Services use Carries
+from RattleMiniArm64Proof.SpawnChild use whole_locals
 from RattleMiniArm64Proof.SpawnParent use
     Framed, Holds, Restores, asks_memory, asks_thread, finds_message, framed_with, locals_are_few,
     returns, size_of_answers_mod4, size_of_asks_mod4, size_of_creates_mod4, size_of_finds_mod4,
     size_of_parent_mod4, size_of_returns_mod4
-from RattleMiniArm64Proof.Spawned use begins
+from RattleMiniArm64Proof.Spawned use OnOwn, begins
 from RattleMiniArm64Proof.Straight use
-    Core, Own, before_rest, calls_named, copies, ends_with, falls, imported, put,
+    Core, Decodes, Own, before_rest, calls_named, copies, ends_with, falls, imported, put,
     size_of_named_mod4, skips, stops, tests_plus, tests_word
 from RattleMiniArm64Proof.TargetBridge use as_x86, holds_as_x86
 from RattleMiniProof.Control.Passing use stored_elsewhere
@@ -84,8 +84,7 @@ stored_alone (suc count) address word old new a from to =
 
 mod _ (link : Loaded) (others : Others) (region : Region)
     (is_region : IsRegion (linked_build link others) region)
-    (arm : others.source.program.declarations.target ≡ apple_arm64)
-    (sees : link.sees_returns ≡ true) where
+    (arm : others.source.program.declarations.target ≡ apple_arm64) where
   abbrev build : Build (cpu link)
   build = linked_build link others
 
@@ -106,7 +105,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
     does = IsRoutine.spawns
 
     abbrev highest : ℕ
-    highest = top link others region is_region arm sees does called
+    highest = top link others region is_region arm does called
 
     -- The rest of what the convention lets a caller expect.
     record Kept (now : Registers) : Type 0 where
@@ -121,16 +120,16 @@ mod _ (link : Loaded) (others : Others) (region : Region)
       words : WordsWellFormed now.registers
 
     fits_in : highest ≤ end_of region.stack
-    fits_in = (is_below link others region is_region arm sees does called).1
+    fits_in = (is_below link others region is_region arm does called).1
 
     low : end_of region.stack < 2 ^ 47
     low = omega only is_region.has_stack
 
     room : region.stack.start + reserve ≤ start.registers.sp
-    room = has_room link others region is_region arm sees does called
+    room = has_room link others region is_region arm does called
 
     under : start.registers.sp ≤ highest
-    under = (is_below link others region is_region arm sees does called).0
+    under = (is_below link others region is_region arm does called).0
 
     instance carried : {Next : Condition build}
         → Carries link
@@ -183,8 +182,8 @@ mod _ (link : Loaded) (others : Others) (region : Region)
     comes_back {now = now} value answer midway placed code restores holds =
         walks link others region highest fits_in low midway.words placed code
           λ last (later, is_last, stage) known_later _.
-            gives_answer link others region is_region arm sees does called value answer last
-              known_later (holds known_later)
+            gives_answer link others region is_region arm does called value answer last known_later
+              (holds known_later)
               (rw (← is_last) (record {
                 at = stage.at ∙ omega only (called.1.words.0 30 omega);
                 sp = stage.sp ∙ restores.sp;
@@ -196,6 +195,16 @@ mod _ (link : Loaded) (others : Others) (region : Region)
               }))
 
     -- The kernel has answered a call, and the routine goes on after it.
+    in_frame :
+        {now asking : Cpu Registers} {core : Core} {idx : ℕ} {symbol : LibSysSym} {rest : Code}
+        {back : ℕ}
+        → Called link others region highest fits_in low now core idx symbol rest back asking
+        → Framed start.registers core
+        → asking.registers.sp % 16 ≡ 0
+    in_frame made framed =
+        let (_, is_asking, stage) = made.reached in
+        rw (← is_asking) (omega only (stage.sp, framed.sp, called.1.is_aligned))
+
     goes_on :
         {held size : ℕ} {Next : Condition build} {now asking after : Cpu Registers} {core : Core}
         {idx : ℕ} {symbol : LibSysSym} {rest : Code} {back : ℕ} {result : ℤ}
@@ -225,7 +234,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
           λ i lo hi. rw (← is_asking) (stage.x i (omega only hi) ∙ grind_qf only (lo, hi)) in
         let link_at : asking.registers.x 30 ≡ back = rw (← is_asking) (stage.x 30 omega) in
         let small : asking.registers.x 30 < 2 ^ 64 = rw (← is_asking) (stage.words.0 30 omega) in
-        comes_home link others region highest fits_in low asking after sees high saves same
+        comes_home link others region highest fits_in low asking after high saves same
           (omega only (sp, framed.sp, room)) (omega only (sp, framed.sp, under))
           λ home came kept.
             let at = came.at ∙ omega only (link_at, small) in
@@ -299,7 +308,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
             (word_bytes (bit b))
     bool_holds b later = holds_as_x86 arm (
         holds_of_represents (as_x86 others.source.program.declarations) refl
-          (stands link others region is_region arm sees) later.memory (bit b) (bool b) refl)
+          (stands link others region is_region arm) later.memory (bit b) (bool b) refl)
 
     -- What the routine asks for.
     abbrev size : ℕ
@@ -307,7 +316,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
 
     is_asked : start.registers.x 2 ≡ asked
     is_asked =
-        a_u64 link others region is_region arm sees {known = known} {n = asked}
+        a_u64 link others region is_region arm {known = known} {n = asked}
           (called.1.words.0 2 omega) called.1.has_arguments.1.1.0
 
     abbrev NoStart : Condition build
@@ -347,6 +356,8 @@ mod _ (link : Loaded) (others : Others) (region : Region)
       mid : Midway (start.registers.x 0) size now
       mapped : now.registers.x 0 ≡ address
       cell : now.registers.x 3 ≡ message
+      cells : (now.registers.x 4 ≡ message + 1 * 8) × (now.registers.x 5 ≡ message + 2 * 8)
+      is_aligned : message % 8 ≡ 0
 
     abbrev told : (message : ℕ) → ℕ → ℕ
     told message = stored 8 (message + 2 * 8) size (
@@ -370,26 +381,38 @@ mod _ (link : Loaded) (others : Others) (region : Region)
         AtArm64 build.host.image rest now.registers.pc × (now.registers.pc + size_of rest ≡ at)
 
     stores :
-        (rs index : ℕ) {address message at : ℕ} {Next : Condition build} {now : Cpu Registers}
+        (rs rn index : ℕ) {address message at : ℕ} {Next : Condition build} {now : Cpu Registers}
         {rest : Code}
         → rs < 31
+        → rn < 31
+        → Decodes (store_release a8 rn rs)
+        → now.registers.x rn ≡ message + index * 8
         → ((bytes : ℕ → ℕ) (a : ℕ)
             → message + index * 8 ≤ a
             → a < message + index * 8 + 8
             → stored 8 (message + index * 8) (now.registers.x rs) bytes a ≡ told message a)
         → message + index * 8 + 16 < 2 ^ 64
         → Has address message now
-        → Ahead (emit (load_store a8 store_m (unsigned_off index) 3 rs) ++ rest) at now
+        → Ahead (emit (store_release a8 rn rs) ++ rest) at now
         → ((next : Cpu Registers) → Has address message next → Ahead rest at next → Next next)
         → Stores index message Next now
-    stores rs index {message = message} {Next = Next} {now = now} {rest} s same fits has
-          (placed, ends) next _ =
-        let instr = load_store a8 store_m (unsigned_off index) 3 rs in
+    stores rs rn index {message = message} {Next = Next} {now = now} {rest} s n decodes is same fits
+          has (placed, ends) next _ =
+        let instr = store_release a8 rn rs in
         let (at, more) = follows link others region highest fits_in low instr placed in
-        tells_word link others region highest fits_in low rs 3 index (message + index * 8)
-          {After = Stored index message Next} s omega has.mid.words at (rw has.cell refl) fits
+        tells_word link others region highest fits_in low rs rn (message + index * 8)
+          {After = Stored index message Next} s n decodes has.mid.words at is
+          (omega only has.is_aligned) fits
           (λ a inside. same now.bytes a (grind_qf only inside) (grind_qf only inside),
-            next _ (record { mid = moved_on has.mid; mapped = has.mapped; cell = has.cell }) (more,
+            next _
+              (record {
+                mid = moved_on has.mid;
+                mapped = has.mapped;
+                cell = has.cell;
+                cells = has.cells;
+                is_aligned = has.is_aligned;
+              })
+              (more,
                 omega only (ends, size_of-join (emit instr) rest,
                   size_of_emit_valid instr at.placed.is_valid)))
 
@@ -446,7 +469,8 @@ mod _ (link : Loaded) (others : Others) (region : Region)
             let (_, is_asking, stage) = made.reached in
             let x0 : asking.registers.x 0 ≡ address = rw (← is_asking) (stage.x 0 omega) in
             let x1 : asking.registers.x 1 ≡ size = rw (← is_asking) (stage.x 1 omega) in
-            (asks_kernel link others made.found refl (rw (x0, x1) (grind_qf only pages)),
+            (asks_kernel link others made.found (in_frame made framed) refl
+                (rw (x0, x1) (grind_qf only pages)),
               λ result after resumes same. inl (
                 goes_on mid.kept made framed holds refl resumes same λ home after_it _ home_at _.
                   let (_, back, restores) =
@@ -469,7 +493,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
         (n : ℕ) (later : Knowledge build) (child : Cpu Registers)
         → (child.registers.pc ≡ at) × (child.registers.x 0 ≡ message)
         → WordsWellFormed child.registers
-        → (child.registers.sp % 16 ≡ 0) × (is_on_own_stack child.registers ≡ true)
+        → OnOwn link child.registers
         → ((it : Provenance) → IsPublicIn build known it → IsPublicIn build later it)
         → ((a : ℕ) → is_told (told_words message) a ≡ true → child.bytes a ≡ told message a)
         → Begins build (suc n) (region_in build (new address)) later invocation child
@@ -532,7 +556,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
         let (after, asking, (x0, x1, x2, x19), others_kept, sp, bytes) =
           asks_thread {link = link} address at cell {pc = now.registers.pc} has.mapped
             mid.holds.image there (omega only (ends, ends_low_arm64 placed)) refl
-            (grind_qf only (link.small, link.valid)) in
+            (grind_qf only (is_small link, link.valid)) in
         let framed : Framed start.registers after =
           framed_with mid.framed sp (λ i lo hi. others_kept i (omega only lo) (omega only lo))
             λ a _ _. rw bytes refl in
@@ -562,7 +586,8 @@ mod _ (link : Loaded) (others : Others) (region : Region)
             let whole_at : at % 4 ≡ 0 = omega only (ends, placed.aligned,
               size_of_join_mod4 (spawn_creates sizes distance) (spawn_answers sizes)
                 (size_of_creates_mod4 sizes distance) (size_of_answers_mod4 sizes)) in
-            (asks_kernel link others made.found refl (rw (r0, r1, r2) (grind_qf only whole_at)),
+            (asks_kernel link others made.found (in_frame made framed) refl
+                (rw (r0, r1, r2) (grind_qf only whole_at)),
               (λ number after_it resumes same_bytes.
                 let (_, _, started) =
                   answers link others {before = asked_now.registers} {after = after_it.registers}
@@ -645,7 +670,6 @@ mod _ (link : Loaded) (others : Others) (region : Region)
         → build.host.kernel.Resumes asking.registers (pos address) after.registers
         → ((a : ℕ) → stack_below build region highest a ≡ true → after.bytes a ≡ asking.bytes a)
         → Starting address after
-    unfolding store_at
     mapped {address} {message} {at} {asking = asking} {after} pages is child kept made ends framed
           holds resumes same =
         let sizes = link.hints.sizes in
@@ -665,9 +689,10 @@ mod _ (link : Loaded) (others : Others) (region : Region)
             let (_, more) = split_arm64 finds _ (size_of_finds_mod4 sizes) more in
             let flags = (add_with_carry 64 (home.registers.x 0) 1 false).1 in
             let tested : Core = record (core_of home) { flags = flags } in
-            let found : Core =
-              put 3 message
-                (put 16 (locals_bytes sizes + message_size) (put 3 (address + size) tested)) in
+            let found : Core = put 5 (message + 16) (
+              put 4 (message + 8) (
+                put 3 message
+                  (put 16 (locals_bytes sizes + message_size) (put 3 (address + size) tested)))) in
             walks link others region highest fits_in low {after = found} mid.words placed
               (ends_with (tests_plus 0 1 omega omega) (
                 skips (spawn_returns 0) _ (rw x0 (grind_qf only pages)) (size_of_returns_mod4 0) (
@@ -688,20 +713,27 @@ mod _ (link : Loaded) (others : Others) (region : Region)
                         });
                   mapped = rw (← is_last) (stage.x 0 omega ∙ x0);
                   cell = rw (← is_last) (stage.x 3 omega);
+                  cells = (rw (← is_last) (stage.x 4 omega), rw (← is_last) (stage.x 5 omega));
+                  is_aligned = omega only (is, pages, whole_locals link others address size pages);
                 } in
                 let at_last : last.registers.pc ≡ _ = rw (← is_last) stage.at in
-                stores 19 0 {Next = Within (Stores 1 message (Finishes address message))} omega
+                stores 19 3 0 {Next = Within (Stores 1 message (Finishes address message))} omega
+                  omega (λ w is_word. rw (← some-injective _ w is_word) (omega, refl))
+                  (has.cell ∙ omega)
                   (λ bytes a from to. rw has.mid.holds.origin (told_first message bytes a from to))
                   (omega only (is, pages)) has
                   (rw at_last more, omega only (at_last, is_back, ends, size_of-join))
                   λ now2 has2 ahead2. stays link others region highest fits_in low {now = now2} (
-                    stores 20 1 {Next = Finishes address message} omega
+                    stores 20 4 1 {Next = Finishes address message} omega omega
+                      (λ w is_word. rw (← some-injective _ w is_word) (omega, refl)) has2.cells.0
                       (λ bytes a from to.
                         rw has2.mid.holds.extra (told_second message bytes a from to))
                       (omega only (is, pages)) has2 ahead2
                       λ now3 has3 ahead3.
                         stays link others region highest fits_in low {now = now3} (
-                          stores 21 2 {Next = Creates address message} omega
+                          stores 21 5 2 {Next = Creates address message} omega omega
+                            (λ w is_word. rw (← some-injective _ w is_word) (omega, refl))
+                            has3.cells.1
                             (λ bytes a from to.
                               rw has3.mid.holds.length (told_third message bytes a from to))
                             (omega only (is, pages)) has3 ahead3
@@ -735,17 +767,17 @@ mod _ (link : Loaded) (others : Others) (region : Region)
         → AtArm64 build.host.image (child_code link.hints.sizes here) at
         → ChildBegins address message at
     child_does tables {address} {message} pages is at_here placed n later child (at, x0) words
-          (_, outside) still_public has =
+          on_own still_public has =
         let r = start.registers in
         let (first_is, is_function) =
-          a_pointer link others region is_region arm sees {known = known} (called.1.words.0 0 omega)
+          a_pointer link others region is_region arm {known = known} (called.1.words.0 0 omega)
             called.1.has_arguments.0 in
         let (second_is, is_public) =
-          a_pointer link others region is_region arm sees {known = known} (called.1.words.0 1 omega)
+          a_pointer link others region is_region arm {known = known} (called.1.words.0 1 omega)
             called.1.has_arguments.1.0 in
         let few : size < 2 ^ 64 = omega only pages in
-        begins link others address size pages arm sees message is tables callee origin argument
-          (at ∙ at_here) x0 words outside
+        begins link others address size pages arm message is tables callee origin argument
+          (at ∙ at_here) x0 words on_own
           (loads_told 0 (r.x 0) (called.1.words.0 0 omega) has omega
                 (λ a from to. told_first message (λ _. 0) a from to)
               ∙ first_is,
@@ -799,7 +831,7 @@ mod _ (link : Loaded) (others : Others) (region : Region)
             after_at refl
             λ asking_now made.
               let (_, is_asking, stage) = made.reached in
-              (asks_kernel link others made.found refl (
+              (asks_kernel link others made.found (in_frame made framed) refl (
                   rw (← is_asking, stage.x 0 omega, stage.x 1 omega, stage.x 2 omega,
                       stage.x 3 omega, stage.x 4 omega, stage.x 5 omega, wants.0, wants.1, wants.2,
                       wants.3, wants.4, wants.5)

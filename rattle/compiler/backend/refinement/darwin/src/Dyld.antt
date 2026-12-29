@@ -1,18 +1,15 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Darwin `dyld` 16 KiB-slid image loading, `__DATA_CONST` sealing, non-interposed
--- `/usr/lib/libSystem.B.dylib` trampoline island, stack guard page, and main thread entry state.
+-- How `dyld` loads the image at a slide, binds its pointers to libSystem and seals its pages.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
-from RattleArm64.Step use Registers
-from RattleArm64.Words use empty_flags, write_le, write_le_outside
+from RattleArm64.Words use write_le, write_le_outside
 from RattleDarwin.Rows use DarwinRow, darwin_rows
 from RattleDarwinProcess.MachO use
-    GotSlot, MachOFile, Segment64, align_up_16k, byte_bound, darwin_page_size, has_prot,
-    is_non_interposed_got, matches_executable_bytes, read_file_byte, same_str, vm_prot_exec,
-    vm_prot_read, vm_prot_write
+    GotSlot, MachOFile, Segment64, byte_bound, darwin_page_size, is_non_interposed_got,
+    matches_executable_bytes, read_file_byte, same_str
 from RattleLanguage.Bytes use Range, in_range, overlap, range
 from RattleLanguage.Options use all, find, is_some
 from native.Bool use eqb, leb, ltb
@@ -45,24 +42,15 @@ prot_rw = record { readable = true; writable = true; executable = false }
 abbrev pub is_wx_prot : PageProt → Bool
 is_wx_prot p = p.writable && p.executable
 
-abbrev pub prot_of_bits : ℕ → PageProt
-prot_of_bits bits = record {
-  readable = has_prot bits vm_prot_read;
-  writable = has_prot bits vm_prot_write;
-  executable = has_prot bits vm_prot_exec;
-}
-
 -- ## Non-interposed `libSystem.B.dylib` trampoline island
 
 pub data PthreadQuery : Type 0 where
   thread_self stack_addr stack_extent : PthreadQuery
 
 pub data LibSysSym : Type 0 where
-  sym_main_return_exit : LibSysSym
   sym_pthread_exit : LibSysSym
   sym_mmap : LibSysSym
   sym_munmap : LibSysSym
-  sym_mprotect : LibSysSym
   sym_pthread_create : LibSysSym
   sym_pthread_detach : LibSysSym
   sym_pthread : PthreadQuery → LibSysSym
@@ -74,19 +62,15 @@ pub data LibSysSym : Type 0 where
   sym_os_sync_wait_timeout : LibSysSym
   sym_os_sync_wake_any : LibSysSym
   sym_os_sync_wake_all : LibSysSym
-  sym_tlv_bootstrap : LibSysSym
   sym_error : LibSysSym
   sym_exit : LibSysSym
-  sym_abort : LibSysSym
   sym_signal : LibSysSym
   sym_posix_row : (idx : ℕ) → LibSysSym
 
 abbrev pub libsys_name : LibSysSym → String
-libsys_name sym_main_return_exit = "__rattle_main_exit"
 libsys_name sym_pthread_exit = "_pthread_exit"
 libsys_name sym_mmap = "_mmap"
 libsys_name sym_munmap = "_munmap"
-libsys_name sym_mprotect = "_mprotect"
 libsys_name sym_pthread_create = "_pthread_create"
 libsys_name sym_pthread_detach = "_pthread_detach"
 libsys_name (sym_pthread thread_self) = "_pthread_self"
@@ -100,10 +84,8 @@ libsys_name sym_os_sync_wait_deadline = "_os_sync_wait_on_address_with_deadline"
 libsys_name sym_os_sync_wait_timeout = "_os_sync_wait_on_address_with_timeout"
 libsys_name sym_os_sync_wake_any = "_os_sync_wake_by_address_any"
 libsys_name sym_os_sync_wake_all = "_os_sync_wake_by_address_all"
-libsys_name sym_tlv_bootstrap = "__tlv_bootstrap"
 libsys_name sym_error = "___error"
 libsys_name sym_exit = "__exit"
-libsys_name sym_abort = "_abort"
 libsys_name sym_signal = "_signal"
 libsys_name (sym_posix_row idx) = elim (get_elem? darwin_rows idx) [ some r ↦ r.symbol | none ↦ "" ]
 
@@ -116,13 +98,11 @@ find_posix_row _ [] _ = none
 find_posix_row idx (r ∷ rest) name =
     cond (same_str name r.symbol) (some (sym_posix_row idx)) (find_posix_row (suc idx) rest name)
 
--- The trampoline to which main returns is internal, and no dylib export.
 abbrev pub fixed_imports : List LibSysSym
-fixed_imports = [ sym_mmap, sym_munmap, sym_mprotect, sym_pthread_create, sym_pthread_detach,
-    sym_pthread_exit, sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake,
-    sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all,
-    sym_tlv_bootstrap, sym_error, sym_exit, sym_abort, sym_os_sync_wait_timeout,
-    sym_pthread stack_addr, sym_pthread stack_extent, sym_signal ]
+fixed_imports = [ sym_mmap, sym_munmap, sym_pthread_create, sym_pthread_detach, sym_pthread_exit,
+    sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake, sym_os_sync_wait,
+    sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all, sym_error, sym_exit,
+    sym_os_sync_wait_timeout, sym_pthread stack_addr, sym_pthread stack_extent, sym_signal ]
 
 abbrev pub lookup_libsys_name : String → Option LibSysSym
 lookup_libsys_name name = elim (find (λ s. same_str name (libsys_name s)) fixed_imports) [
@@ -211,20 +191,6 @@ outside_got table slide dc slots ram addr bound outside =
     outside_bindings table slide (is_non_interposed_got dc) slots ram addr bound
       λ _ fits. grind_qf only (fits, outside)
 
-pub record LoadedMachO : Type 0 where
-  pub file : MachOFile
-  pub slide : ℕ
-  pub table : TrampolineTable
-  pub ram : ℕ → ℕ
-  pub perms : ℕ → PageProt
-  pub entry_pc : ℕ
-  pub tls_template : ℕ → ℕ
-  pub tls_size : ℕ
-  pub stack_guard : Range
-  pub stack : Range
-  pub main_tls_base : ℕ
-  pub main_errno_addr : ℕ
-
 abbrev pub seal_permissions : MachOFile → TrampolineTable → (slide : ℕ) → ℕ → PageProt
 seal_permissions f table slide addr = cond (in_range (slid_range slide f.text) addr) prot_rx (
     cond (in_range (slid_range slide f.data_const) addr) prot_ro (
@@ -260,79 +226,7 @@ bound_byte f table slide a checked =
         bound rest (write_le 8 (target_address table slot) (slide + slot.vmaddr) ram)
           (grind_qf only small)
 
-abbrev pub load_macho :
-    MachOFile → TrampolineTable → (slide stack_top stack_size tls_base errno_addr : ℕ) → LoadedMachO
-load_macho f table slide stack_top stack_size tls_base errno_addr =
-    let ram = bind_got_slots table slide f.got (load_segments f slide) in
-    let stack_sz = align_up_16k stack_size in
-    let stack_base = stack_top - stack_sz in
-    let guard_r = range (stack_base - darwin_page_size) darwin_page_size in
-    let stack_r = range stack_base stack_sz in
-    let tls_tmpl : ℕ → ℕ =
-      λ off. cond (ltb off f.tls_data_size) (read_file_byte f.bytes (f.tls_data_off + off)) 0 in
-    let perms : ℕ → PageProt = λ addr. cond (in_range stack_r addr) prot_rw (
-      cond (in_range guard_r addr) prot_none (
-        cond (in_range (range errno_addr 4) addr) prot_rw (seal_permissions f table slide addr))) in
-    record {
-      file = f;
-      slide = slide;
-      table = table;
-      ram = ram;
-      perms = perms;
-      entry_pc = slide + f.text.vmaddr + f.entryoff;
-      tls_template = tls_tmpl;
-      tls_size = f.tls_data_size + f.tls_bss_size;
-      stack_guard = guard_r;
-      stack = stack_r;
-      main_tls_base = tls_base;
-      main_errno_addr = errno_addr;
-    }
-
--- Initial registers for `_main(argc, argv, envp)`: `SP % 16 ≡ 0`, `X30` jumps to `_exit(W0)`.
-abbrev pub main_registers : LoadedMachO → (argc argv envp sp_init : ℕ) → Registers
-main_registers loaded argc argv envp sp_init = record {
-  pc = loaded.entry_pc;
-  x = λ i. cond (eqb i 0) argc (
-      cond (eqb i 1) argv
-        (cond (eqb i 2) envp (cond (eqb i 30) (loaded.table.addr_of sym_main_return_exit) 0)));
-  sp = sp_init;
-  nzcv = empty_flags;
-  v = λ _. 0;
-  fpcr = 0;
-  fpsr = 0;
-  tpidrro = loaded.main_tls_base;
-  exclusive = none;
-}
-
--- ## Invariants guaranteed by `dyld` loading
-
--- Loaded image strictly preserves W^X on every virtual address.
-pub dyld_load_preserves_wx : (loaded : LoadedMachO) (addr : ℕ)
-    → is_wx_prot (seal_permissions loaded.file loaded.table loaded.slide addr) ≡ false
-dyld_load_preserves_wx loaded addr = grind_qf
-
--- `__DATA_CONST` is sealed read-only (`R--`) before `_main` starts executing.
-pub dyld_seals_data_const : (f : MachOFile) (table : TrampolineTable) (slide addr : ℕ)
-    → overlap (slid_range slide f.text) (slid_range slide f.data_const) ≡ false
-    → in_range (slid_range slide f.data_const) addr ≡ true
-    → seal_permissions f table slide addr ≡ prot_ro
-dyld_seals_data_const f table slide addr disj inside =
-    let not_text : in_range (slid_range slide f.text) addr ≡ false = grind_qf only (disj, inside) in
-    grind_qf only (not_text, inside)
-
--- The stack guard page has `PROT_NONE` (no read, write, or execute).
-pub dyld_guard_is_none :
-    (f : MachOFile) (table : TrampolineTable)
-    (slide stack_top stack_size tls_base errno_addr addr : ℕ)
-    → let loaded = load_macho f table slide stack_top stack_size tls_base errno_addr in
-      overlap loaded.stack loaded.stack_guard ≡ false
-      → in_range loaded.stack_guard addr ≡ true
-      → loaded.perms addr ≡ prot_none
-dyld_guard_is_none f table slide stack_top stack_size tls_base errno_addr addr disj inside =
-    grind_qf only (disj, inside)
-
--- Returning from `_main` jumps directly to the `libSystem` `_exit(W0)` return trampoline.
-pub main_returns_to_exit_trampoline : (loaded : LoadedMachO) (argc argv envp sp_init : ℕ)
-    → loaded.table.resolve ((main_registers loaded argc argv envp sp_init).x 30)
-      ≡ some sym_main_return_exit
-main_returns_to_exit_trampoline loaded _ _ _ _ = loaded.table.round_trip sym_main_return_exit refl
+-- No byte of the image is both writable and executable.
+pub dyld_load_preserves_wx : (f : MachOFile) (table : TrampolineTable) (slide addr : ℕ)
+    → is_wx_prot (seal_permissions f table slide addr) ≡ false
+dyld_load_preserves_wx _ _ _ _ = grind_qf

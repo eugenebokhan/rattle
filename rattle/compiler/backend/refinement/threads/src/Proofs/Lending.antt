@@ -70,7 +70,8 @@ pub still_returns : (lent : Option LentStack) (old new : ℕ → ℕ)
     → HasReturn lent old
     → HasReturn lent new
 still_returns none _ _ _ _ = tt
-still_returns (some it) old new same (has_room, holds) =
+still_returns (some it) old new same before = λ address is.
+    let (has_room, holds) = before address is in
     let at = end_of it.bytes - 8 in
     let byte : (address : ℕ) → at ≤ address × address < at + 8 → new address ≡ old address =
       λ address inside. same address (grind_qf only (inside, has_room)) in

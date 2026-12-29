@@ -31,7 +31,8 @@ from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use Alone, Others, alone_carries, linked_build, own_stack
 from RattleMiniArm64Proof.Entry use Settled, first_others
 from RattleMiniArm64Proof.InitialMemory use launched
-from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, file, host, main_address, places_fit
+from RattleMiniArm64Proof.Linker use
+    Loaded, base, core, cpu, file, host, is_small, main_address, places_fit
 from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, size_of_emit_mod4, split_arm64
 from RattleMiniArm64Proof.Requests use comes_home, core_of, follows, walks, walks_to_call
 from RattleMiniArm64Proof.RuntimeStubs use asks_kernel
@@ -70,7 +71,7 @@ main_region link =
 abbrev pub main_build : (link : Loaded) → RuntimeConfig → Build (cpu link)
 main_build link config = linked_build link (main_others link (launched link config))
 
-mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ true) where
+mod _ (link : Loaded) (config : RuntimeConfig) where
   abbrev source : Source
   source = launched link config
 
@@ -103,10 +104,11 @@ mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ tru
   exits : {start last : Cpu Registers} {result : Value} {known : Knowledge build}
       → last.registers.x 22 ≡ base link
       → WordsWellFormed last.registers
+      → last.registers.sp % 16 ≡ 0
       → AtArm64 build.host.image (return_from_main link.hints.sizes) last.registers.pc
       → ((code : ℕ) → result ≡ int u8 (pos code) → last.registers.x 0 % 256 ≡ code)
       → Finishes build 0 region result last
-  exits {last = last} image_at words placed is_code code same =
+  exits {last = last} image_at words aligned placed is_code code same =
       let sizes = link.hints.sizes in
       let named = size_of_named_mod4 sizes "__exit" refl in
       let low_byte = last.registers.x 0 % 256 in
@@ -122,7 +124,7 @@ mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ tru
         λ asking made.
           let (_, is_asking, stage) = made.reached in
           let x0 : asking.registers.x 0 ≡ low_byte = rw (← is_asking) (stage.x 0 omega) in
-          (asks_kernel link others made.found refl
+          (asks_kernel link others made.found (rw (← is_asking, stage.sp) aligned) refl
               (rw (x0, is_code code same) (grind_qf only (is_code code same))),
             tt)
 
@@ -158,8 +160,8 @@ mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ tru
                     → (cpu link).Returns (setting_of build region) (encoding_in build later) routine
                         [] start result last
                     → Finishes build 0 region result last)}
-            asking after sees high saves (λ _ _. refl)
-            (grind_qf only (room, settled.sp, link.valid)) (grind_qf only (settled.sp, link.valid))
+            asking after high saves (λ _ _. refl) (grind_qf only (room, settled.sp, link.valid))
+            (grind_qf only (settled.sp, link.valid))
             (λ home came _.
               let image_at = came.x 22 omega omega ∙ settled.image_at in
               let here : home.registers.pc ≡ asking.registers.x 30 =
@@ -208,13 +210,14 @@ mod _ (link : Loaded) (config : RuntimeConfig) (sees : link.sees_returns ≡ tru
                             rw back
                               (omega only ends_at.aligned, omega only (ends_low_arm64 ends_at));
                         is_aligned = grind_qf only (sp, link.valid);
-                        has_thread_pointer = grind_qf only (x28, bounds, link.small);
+                        has_thread_pointer = grind_qf only (x28, bounds, is_small link);
                         has_limit = grind_qf only (limit, room);
                         is_above_limit = grind_qf only (limit, sp);
                       }),
                     λ later result last returned.
                       exits {start = start} {last = last} {result = result} {known = later}
                         (returned.keeps_gpr 22 omega omega ∙ x22) returned.words
+                        (grind_qf only (returned.is_back, sp, link.valid))
                         (subst⁻¹ (AtArm64 build.host.image _) (returned.is_back.0 ∙ back) ends_at)
                         λ code same.
                           let is_result = rw same at returned.has_result in

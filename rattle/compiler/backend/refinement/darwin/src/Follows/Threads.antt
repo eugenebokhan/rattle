@@ -1,0 +1,433 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls by which threads start and end, and learn of themselves.
+
+from Prim.Native.Nat use suc, ℕ, ◌<◌, ◌^◌
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
+from RattleArm64.Words use trunc, write_le, write_le_outside
+from RattleBehavior.Behavior use Ledger
+from RattleDarwinProcess.Dyld use
+    LibSysSym, PthreadQuery, prot_rw, stack_addr, stack_extent, sym_pthread, sym_pthread_create,
+    sym_pthread_detach, sym_signal, thread_self
+from RattleDarwinProcess.Follows.Calls use Enters, Worked, is_served, serves_own, still_amid, works
+from RattleDarwinProcess.Follows.Frame use
+    IsSame, MayTouch, amid, at_other, at_other_twice, at_own, by_thread, is_used, known_is_used,
+    moves_on, the_handle, unused
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Pages use claims_too
+from RattleDarwinProcess.Follows.Relation use
+    Agrees, IsHome, Layout, Paired, PairedIn, Reached, SharedProcess, Tied, area_of, both_run,
+    handle_cell, is_known, is_present, neither, owns
+from RattleDarwinProcess.LibSystem use posix_row_of
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinTask, IsTold, Starts, absent, own_handle, ready
+from RattleDarwinProcess.Services use OwnAnswer, is_on_own_stack, own_service, passes_own
+from RattleFunction.Processor use pages_16k
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from RattleLanguage.Options use only_if
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Store, assigned
+from RattleThreads.Kernel use Service, pauses, sets_up, starts_thread
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use answered, charged, entered, in_kernel, with_bytes, working
+from RattleThreads.Runs use kernel_step, steps_append
+from native.Bool use all_below_of_forall, eqb, ltb
+from std.Bool use cond, false, true, ◌&&◌
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+nothing_left :
+    {link : Links} {area : Range} {ram : ℕ → ℕ} {buffer : List Store} {id : ThreadId} {left : ℕ}
+    {task : DarwinTask} {shared : Shared.Task (arm64 link.abi)}
+    → Paired link area ram buffer id left task shared
+    → task ≡ absent
+    → left ≡ 0
+nothing_left {link} {area} {ram} {buffer} {id} {left} {task} {shared} paired is =
+    go (subst (λ (it : DarwinTask). Paired link area ram buffer id left it shared) is paired)
+  where
+    go : {left : ℕ} {shared : Shared.Task (arm64 link.abi)}
+        → Paired link area ram buffer id left absent shared
+        → left ≡ 0
+    go (neither _) = refl
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+    (own : p.tasks id ≡ ready before) (its : s.tasks id ≡ Shared.ready before)
+    (home : IsHome link (area_of link p id) id before) where
+  alive : s.ended ≡ none
+  alive = tied.agrees.both_go_on.1
+
+  present : is_present (p.tasks id) ≡ true
+  present = rw own refl
+
+  pauses_too : {symbol : LibSysSym} {value : ℕ} (result : ℤ)
+      → Enters link.launch p id before symbol
+      → posix_row_of symbol ≡ none
+      → own_service link.setup symbol before ≡ some pauses
+      → OwnAnswer link.setup symbol before result value
+      → Worked link left s id before value p
+  pauses_too result calls no_row asks answer =
+      works tied reached its home calls.found no_row calls.is_aligned asks refl
+        (kernel_step alive (at_own s.tasks id (in_kernel before pauses entered))
+          (Shared.has_paused result))
+        (at_own (assigned s.tasks id (in_kernel before pauses entered)) id
+          (in_kernel before pauses (answered result)))
+        (still_amid tied reached present
+          (at_other_twice s.tasks id (in_kernel before pauses entered)
+            (in_kernel before pauses (answered result)))
+          tied.agrees.same_ledger tied.agrees.is_set_up)
+        present calls.is_drained home answer
+
+  served : {symbol : LibSysSym}
+      → Enters link.launch p id before symbol
+      → posix_row_of symbol ≡ none
+      → (service : Service) × (own_service link.setup symbol before ≡ some service)
+  served calls no_row =
+      let (service, is) = is_served tied reached its home calls.found in
+      (service, sym (serves_own tied reached its home calls.found no_row calls.is_aligned) ∙ is)
+
+  pub detaches_too : {value : ℕ}
+      → Enters link.launch p id before sym_pthread_detach
+      → Worked link left s id before value p
+  detaches_too calls =
+      let (service, is) = served calls refl in pauses_too (pos 0) calls refl (grind_qf only is) tt
+
+  pub ignores_too : {value : ℕ}
+      → Enters link.launch p id before sym_signal
+      → Worked link left s id before value (record p { ignores_pipe = true })
+  ignores_too calls =
+      let (service, is) = served calls refl in
+      let asks : own_service link.setup sym_signal before ≡ some (sets_up (range 0 0)) =
+        grind_qf only is in
+      let first = in_kernel before (sets_up (range 0 0)) entered in
+      let second = in_kernel before (sets_up (range 0 0)) working in
+      works tied reached its home calls.found refl calls.is_aligned asks refl
+        (steps_append (kernel_step alive (at_own s.tasks id first) Shared.set_up) (
+          kernel_step alive (at_own (assigned s.tasks id first) id second)
+            (Shared.has_set_up (tied.agrees.same_buffers id ∙ calls.is_drained))))
+        (at_own (assigned (assigned s.tasks id first) id second) id
+          (in_kernel before (sets_up (range 0 0)) (answered (pos 0))))
+        (still_amid tied reached present
+          (λ other differ. let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl)
+          tied.agrees.same_ledger λ _. refl)
+        present calls.is_drained home tt
+
+  is_main : {query : PthreadQuery}
+      → Enters link.launch p id before (sym_pthread query)
+      → own_service link.setup (sym_pthread query) before
+        ≡ only_if
+            (eqb before.tpidrro link.setup.main_pointer && passes_own link.setup before)
+            pauses
+      → before.tpidrro ≡ link.launch.thread_pointer
+  is_main calls asks =
+      let (service, is) = served calls refl in grind_qf only (rw asks at is, link.main_pointer.0)
+
+  pub is_told : {value : ℕ} (query : PthreadQuery)
+      → Enters link.launch p id before (sym_pthread query)
+      → IsTold link.launch query before value
+      → Worked link left s id before value p
+  is_told stack_addr calls told =
+      let (service, is) = served calls refl in
+      pauses_too (pos 0) calls refl (grind_qf only is)
+        (told (is_main calls refl) ∙ sym (ap end_of link.known_stack))
+  is_told stack_extent calls told =
+      let (service, is) = served calls refl in
+      pauses_too (pos 0) calls refl (grind_qf only is)
+        (told (is_main calls refl) ∙ sym (ap (λ (stack : Range). stack.size) link.known_stack))
+  is_told thread_self calls told =
+      by_test (is_on_own_stack link.setup.main_pointer before)
+        (λ here.
+          pauses_too (pos 0) calls refl (rw here refl)
+            (λ elsewhere. absurd (cc only (here, elsewhere)),
+              told ∙ sym (link.handle_of before.tpidrro)))
+        λ elsewhere. claims_too tied reached own its home calls elsewhere told
+
+  pub refuses_a_thread : {value : ℕ}
+      → Enters link.launch p id before sym_pthread_create
+      → ¬ (trunc 32 value ≡ 0)
+      → Worked link left s id before value (record p {
+        ledger = record (charged pages_16k p.ledger starts_thread) {
+          refused_threads = suc p.ledger.refused_threads;
+        };
+      })
+  refuses_a_thread {value} calls has_failed =
+      let (service, is) = served calls refl in
+      let asks : own_service link.setup sym_pthread_create before ≡ some starts_thread =
+        grind_qf only is in
+      works tied reached its home calls.found refl calls.is_aligned asks refl
+        (kernel_step alive (at_own s.tasks id first) (Shared.refuses_thread 0))
+        (at_own (assigned s.tasks id first) id second)
+        (still_amid tied reached present (at_other_twice s.tasks id first second)
+          (ap
+            (λ (ledger : Ledger). record (charged pages_16k ledger starts_thread) {
+              refused_threads = suc ledger.refused_threads;
+            })
+            tied.agrees.same_ledger)
+          tied.agrees.is_set_up)
+        present calls.is_drained home (grind_qf only has_failed)
+    where
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before starts_thread entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before starts_thread (answered (negsuc 0))
+
+  pub starts_too : {value : ℕ} (child : Registers) (area : Range) (contents : ℕ → ℕ)
+      → Enters link.launch p id before sym_pthread_create
+      → Starts link.launch p before child area
+      → trunc 32 value ≡ 0
+      → Worked link left s id before value (record p {
+        tasks = assigned p.tasks p.task_count (ready child);
+        task_count = suc p.task_count;
+        areas = assigned p.areas p.task_count area;
+        perms = λ address. cond (in_range area address) prot_rw (p.perms address);
+        memory.ram =
+            write_le 8
+              (own_handle link.launch child)
+              (before.x 0)
+              (with_bytes area contents p.memory.ram);
+        ledger = charged pages_16k p.ledger starts_thread;
+      })
+  starts_too {value} child area contents calls new has_started =
+      works tied reached its home calls.found refl calls.is_aligned asks refl
+        (kernel_step alive (at_own s.tasks id first) (
+          Shared.grants_thread child 0 (tied.agrees.same_buffers id ∙ calls.is_drained) (
+            link.forks (record {
+              starts = new.runs;
+              words =
+                  (all_below_of_forall 31 (λ i. ltb (child.x i) (2 ^ 64))
+                      λ i low. grind_qf only (new.words.0 i low),
+                    new.words.1);
+              has_stack = (new.has_stack.0,
+                  grind_qf only (new.has_stack.1, new.is_another, link.main_pointer.0));
+            }))))
+        (at_own (assigned (assigned s.tasks id first) s.task_count (Shared.ready child)) id second)
+        (moves_on {left = left} {p = p} {next = next} {s = s} {now = now} {id = id} (amid tied id)
+          reached touches others agrees)
+        (rw (at_other p.tasks p.task_count id (ready child) not_new) present) calls.is_drained
+        (rw (at_other p.areas p.task_count id area not_new) home) has_started
+    where
+      first : Shared.Task (arm64 link.abi)
+      first = in_kernel before starts_thread entered
+
+      second : Shared.Task (arm64 link.abi)
+      second = in_kernel before starts_thread (answered (pos 1))
+
+      asks : own_service link.setup sym_pthread_create before ≡ some starts_thread
+      asks = let (service, is) = served calls refl in grind_qf only is
+
+      at_handle : before.x 0 ≡ link.setup.new_handle
+      at_handle = grind_qf only asks
+
+      not_new : ¬ (id ≡ p.task_count)
+      not_new same =
+          let absent_there = (tied.agrees.unborn id (omega only same)).0 in
+          grind_qf only (rw absent_there at present)
+
+      next : DarwinProcess
+      next = record p {
+        tasks = assigned p.tasks p.task_count (ready child);
+        task_count = suc p.task_count;
+        areas = assigned p.areas p.task_count area;
+        perms = λ address. cond (in_range area address) prot_rw (p.perms address);
+        memory.ram =
+            write_le 8 (own_handle link.launch child) (before.x 0)
+              (with_bytes area contents p.memory.ram);
+        ledger = charged pages_16k p.ledger starts_thread;
+      }
+
+      now : SharedProcess link
+      now = record s {
+        tasks =
+            assigned (assigned (assigned s.tasks id first) s.task_count (Shared.ready child)) id
+              second;
+        task_count = suc s.task_count;
+        ledger = charged pages_16k s.ledger starts_thread;
+      }
+
+      ram_is : (address : ℕ)
+          → in_range (handle_cell link) address ≡ false
+          → in_range area address ≡ false
+          → next.memory.ram address ≡ p.memory.ram address
+      ram_is address no_handle outside =
+          write_le_outside 8 (own_handle link.launch child) (before.x 0) address
+            (with_bytes area contents p.memory.ram) (grind_qf only (at_handle, no_handle))
+          ∙ rw outside refl
+
+      touches : (address : ℕ)
+          → (next.memory.ram address ≡ p.memory.ram address) ⊎ MayTouch link p s id address
+      touches address =
+          by_test (in_range (handle_cell link) address) (λ here. inr (the_handle here))
+            λ no_handle.
+              by_test (in_range area address) (λ inside. inr (unused (new.is_new address inside)))
+                λ outside. inl (ram_is address no_handle outside)
+
+      -- What was in use is no part of the new thread's.
+      apart : (address : ℕ) → p.perms address ≡ prot_rw → in_range area address ≡ false
+      apart address is_rw =
+          by_test (in_range area address)
+            (λ inside. absurd (is_used is_rw (new.is_new address inside))) λ outside. outside
+
+      unknown_there :
+          (address : ℕ) → in_range area address ≡ true → is_known link s.mapped address ≡ false
+      unknown_there address inside =
+          by_test (is_known link s.mapped address)
+            (λ known. absurd (known_is_used tied.agrees address known (new.is_new address inside)))
+            λ unknown. unknown
+
+      known_stays : (address : ℕ)
+          → is_known link s.mapped address ≡ true
+          → next.memory.ram address ≡ p.memory.ram address
+      known_stays address known =
+          ram_is address
+            (by_test (in_range (handle_cell link) address)
+              (λ here. absurd (cc only (known, (tied.agrees.layout.handle address here).1)))
+              λ off. off)
+            (by_test (in_range area address)
+              (λ inside. absurd (cc only (known, unknown_there address inside))) λ outside. outside)
+
+      shared_others : (other : ThreadId)
+          → ¬ (other ≡ id)
+          → ¬ (other ≡ p.task_count)
+          → now.tasks other ≡ s.tasks other
+      shared_others other differ old =
+          let one : eqb other id ≡ false = grind_qf only differ in
+          let two : eqb other s.task_count ≡ false = grind_qf only (old, tied.agrees.same_count) in
+          rw (one, two) refl
+
+      newborn : PairedIn link next now (left p.task_count) p.task_count
+      newborn =
+          rw (none_left, at_own p.tasks p.task_count (ready child),
+              at_own p.areas p.task_count area, is_later, its_task)
+            (both_run (record {
+              words = new.words.0;
+              is_low =
+                  let start = home.words 2 omega in
+                  (grind_qf only (start, new.runs.0), omega only (new.holds_stack.1, new.is_low));
+              is_main = grind_qf only (new.is_another, is_later);
+              holds_stack = λ _. new.holds_stack;
+              holds_errno = new.holds_errno;
+              low_errno = omega only (new.holds_errno, new.is_low);
+            }))
+        where
+          none_left : left p.task_count ≡ 0
+          none_left =
+              nothing_left (tied.threads p.task_count) (tied.agrees.unborn p.task_count omega).0
+
+          is_later : eqb p.task_count 0 ≡ false
+          is_later = grind_qf only tied.agrees.has_main
+
+          its_task : now.tasks p.task_count ≡ Shared.ready child
+          its_task =
+              let one : eqb p.task_count id ≡ false = grind_qf only not_new in
+              let two : eqb p.task_count s.task_count ≡ true =
+                grind_qf only tied.agrees.same_count in
+              rw (one, two) refl
+
+      others : (other : ThreadId)
+          → ¬ (other ≡ id)
+          → IsSame {link = link} p next s now other ⊎ PairedIn link next now (left other) other
+      others other differ =
+          by_thread p.task_count other (λ same. inr (rw same newborn))
+            λ old. inl (record {
+              task = at_other p.tasks p.task_count other (ready child) old;
+              area = at_other p.areas p.task_count other area old;
+              shared = shared_others other differ old;
+              buffer = refl;
+            })
+
+      owned : (other : ThreadId) (address : ℕ)
+          → owns link next other address ≡ true
+          → ((other ≡ p.task_count) × (in_range area address ≡ true))
+            ⊎ (¬ (other ≡ p.task_count) × (owns link p other address ≡ true))
+      owned other address its_own =
+          by_thread p.task_count other
+            (λ same.
+              let is_later : eqb other 0 ≡ false = grind_qf only (same, tied.agrees.has_main) in
+              let is_new : eqb other p.task_count ≡ true = grind_qf only same in
+              inl (same, grind_qf only (rw (is_later, is_new) at its_own)))
+            λ old.
+              let is_old : eqb other p.task_count ≡ false = grind_qf only old in
+              inr (old, rw is_old at its_own)
+
+      layout : Layout link p.perms s.mapped (owns link p) s.has_stack
+      layout = tied.agrees.layout
+
+      agrees : Agrees link next now
+      agrees = record {
+        layout = record {
+          loaded = λ address inside.
+              let outside : in_range area address ≡ false =
+                by_test (in_range area address)
+                  (λ here. absurd (grind_qf only (inside, unknown_there address here)))
+                  λ outside. outside in
+              rw outside (layout.loaded address inside);
+          in_use = λ address inside.
+              let (is_rw, no_image) = layout.in_use address inside in
+              (rw (apart address is_rw) is_rw, no_image);
+          handle = λ address here.
+              let (is_rw, unknown) = layout.handle address here in
+              (rw (apart address is_rw) is_rw, unknown);
+          owned = λ other address its_own. elim (owned other address its_own) [
+            | inl (_, inside) ↦ (rw inside refl, unknown_there address inside,
+                by_test (in_range (handle_cell link) address)
+                  (λ here.
+                    absurd (is_used (layout.handle address here).0 (new.is_new address inside)))
+                  λ off. off)
+            | inr (_, old) ↦
+                let (is_rw, unknown, off) = layout.owned other address old in
+                (rw (apart address is_rw) is_rw, unknown, off)
+          ];
+          apart = λ one other address own its. elim (owned one address own) [
+            | inl (one_new, inside) ↦ elim (owned other address its) [
+              | inl (other_new, _) ↦ one_new ∙ sym other_new
+              | inr (_, old) ↦
+                  absurd (is_used (layout.owned other address old).0 (new.is_new address inside))
+            ]
+            | inr (_, old) ↦ elim (owned other address its) [
+              | inl (_, inside) ↦
+                  absurd (is_used (layout.owned one address old).0 (new.is_new address inside))
+              | inr (_, also_old) ↦ layout.apart one other address old also_old
+            ]
+          ];
+          unclaimed = λ address free inside.
+              let (is_rw, unknown, off, unowned) = layout.unclaimed address free inside in
+              let outside = apart address is_rw in
+              (rw outside is_rw, unknown, off,
+                λ other.
+                  by_test (owns link next other address)
+                    (λ its_own. elim (owned other address its_own) [
+                      | inl (_, here) ↦ absurd (cc only (here, outside))
+                      | inr (_, old) ↦ absurd (cc only (old, unowned other))
+                    ])
+                    λ not_its. not_its);
+        };
+        same_ram = λ address known. known_stays address known ∙ tied.agrees.same_ram address known;
+        constant = λ address inside sealed.
+            known_stays address (grind_qf only inside) ∙ tied.agrees.constant address inside sealed;
+        fresh_stack = λ address free inside.
+            let (is_rw, _, off, _) = layout.unclaimed address free inside in
+            subst (λ n. n < 256) (sym (ram_is address off (apart address is_rw)))
+              (tied.agrees.fresh_stack address free inside);
+        same_buffers = tied.agrees.same_buffers;
+        same_count = ap suc tied.agrees.same_count;
+        has_main = omega;
+        unborn = λ other late.
+            let (task, shared, buffer) = tied.agrees.unborn other (omega only late) in
+            let old : ¬ (other ≡ p.task_count) = λ same. omega only (late, same) in
+            let differ : ¬ (other ≡ id) = λ same. grind_qf only (rw (sym same, task) at present) in
+            (at_other p.tasks p.task_count other (ready child) old ∙ task,
+              shared_others other differ old ∙ shared, buffer);
+        same_trace = tied.agrees.same_trace;
+        same_ledger = ap (λ ledger. charged pages_16k ledger starts_thread) tied.agrees.same_ledger;
+        is_set_up = tied.agrees.is_set_up;
+        keeps_all = tied.agrees.keeps_all;
+        both_go_on = tied.agrees.both_go_on;
+        no_kill = tied.agrees.no_kill;
+      }

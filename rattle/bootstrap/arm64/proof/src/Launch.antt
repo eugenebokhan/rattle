@@ -9,9 +9,10 @@ from RattleArm64.Step use Registers
 from RattleArm64.Syntax use mov_wide, movz
 from RattleBehavior.Behavior use Source
 from RattleBehavior.Budget use RuntimeConfig
-from RattleDarwinProcess.Dyld use slid_range, sym_signal
-from RattleDarwinProcess.Process use
-    DarwinProcess, empty_ledger, image_of_process, init_process, initial_byte
+from RattleDarwinProcess.Dyld use PageProt, slid_range, sym_signal
+from RattleDarwinProcess.Launch use
+    first_image, first_permissions, first_ram, first_registers, initial_byte, main_stack
+from RattleDarwinProcess.Process use empty_ledger
 from RattleFunction.Cache use no_updates
 from RattleFunction.Processor use Cpu
 use RattleInstances.Behavior as Declared
@@ -25,10 +26,11 @@ from RattleMiniArm64.Directory use Sizes
 from RattleMiniArm64.MachO use stack_size
 from RattleMiniArm64.Runtime use call_got_x22, enter_main, ignore_pipe, stack_probe
 from RattleMiniArm64Proof.Entry use
-    Preparing, Settled, first_host, first_others, gets_stack, preparing_carries, program_stays,
-    settled_asking, to_call, walk_on
+    Preparing, Settled, first_host, first_others, gets_stack, is_aligned, preparing_carries,
+    program_stays, settled_asking, to_call, walk_on
 from RattleMiniArm64Proof.Footprint use segments_off_stack
 from RattleMiniArm64Proof.InitialMemory use Blocks, encode, launched
+from RattleMiniArm64Proof.LaunchBytes use has_bytes
 from RattleMiniArm64Proof.Linker use Loaded, core, cpu, file, same_code
 from RattleMiniArm64Proof.MainMemory use is_loaded_now, statics_in
 from RattleMiniArm64Proof.MainThread use begins, main_build, main_region
@@ -37,7 +39,7 @@ from RattleMiniArm64Proof.Relocations use Relocates, prologue
 from RattleMiniArm64Proof.Requests use core_of
 from RattleMiniArm64Proof.RuntimeStubs use answers, asks_kernel, ordinary
 from RattleMiniArm64Proof.Services use Carries, whole_stack
-from RattleMiniArm64Proof.Startup use StackRoom, initial as initial_registers
+from RattleMiniArm64Proof.Startup use StackRoom
 from RattleMiniArm64Proof.StaticBytes use Agreement
 from RattleMiniArm64Proof.Statics use place
 from RattleMiniArm64Proof.Straight use
@@ -86,17 +88,20 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
   instance carried : Carries link (range 0 0) (Preparing link source Then (some (whole_stack link)))
   carried = preparing_carries link source Then (some (whole_stack link))
 
-  abbrev process : DarwinProcess
-  process = init_process (file link) link.launch
+  abbrev loaded : ℕ → ℕ
+  loaded = first_ram (file link) link.launch
+
+  abbrev perms : ℕ → PageProt
+  perms = first_permissions (file link) link.launch
 
   abbrev registers : Registers
-  registers = initial_registers (file link) link.launch
+  registers = first_registers (file link) link.launch
 
   abbrev pub first : Process (cpu link)
   first = record {
     tasks = λ id. elim id [ zero ↦ ready registers | suc _ ↦ absent ];
     task_count = 1;
-    memory = record { ram = process.mem.ram; buffers = λ _. [] };
+    memory = record { ram = loaded; buffers = λ _. [] };
     mapped = λ _. false;
     leaving = λ _. false;
     stable = λ _ _. false;
@@ -108,8 +113,14 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
     ended = none;
   }
 
-  mod _ (sees : link.sees_returns ≡ true) (blocks : Blocks link (encode link))
-      (agreement : Agreement link blocks)
+  pub text_is_fixed : (a : ℕ)
+      → in_range (slid_range link.launch.slide (file link).text) a ≡ true
+      → (host_at_first.is_loaded a ≡ true) × (host_at_first.is_loaded_writable a ≡ false)
+  text_is_fixed a inside =
+      let off_stack = (segments_off_stack (file link) link.launch link.dest link.valid).0 in
+      (grind_qf only inside, grind_qf only (inside, off_stack, link.valid))
+
+  mod _ (blocks : Blocks link (encode link)) (agreement : Agreement link blocks)
       (start : initial_memory (Declared.as_loaded declared.config declared.program) (place link)
         ≡ done (statics_in link blocks)) where
     -- The entry code's last request is to ignore SIGPIPE.
@@ -134,7 +145,7 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
         let same : past (ignore_pipe sizes) pc ≡ back = omega size_of-join in
         let main_at = moved_arm64 same main_at in
         to_call link source Then given {after = put 1 1 (put 0 13 (core_of now))} {idx = 14}
-          {symbol = sym_signal} (program_stays link source agreement.well_formed.has_image settled)
+          {symbol = sym_signal} (program_stays link source agreement.has_image settled)
           settled.words asks_at
           (ends_with (small 0 13 omega omega) (
             ends_with (small 1 1 omega omega) (
@@ -149,34 +160,29 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
             let x1 : asking.registers.x 1 ≡ 1 = asks.x 1 omega omega omega in
             let limit = asks.x 27 omega omega omega ∙ limit_at in
             has_prepared (range 0 0) (λ _ never. absurd (grind_qf only never))
-              (asks_kernel link others {r = asking.registers} asks.found refl (rw (x0, x1) refl))
+              (asks_kernel link others {r = asking.registers} asks.found
+                (is_aligned link source asking_settled) refl (rw (x0, x1) refl))
               λ after resumed.
                 let (high, saves, _) =
                   answers link others {before = asking.registers} {after = after} asks.found refl
                     resumed in
                 inl (refl, (tt, refl, place link, statics_in link blocks, start, (tt, no_updates,
                   is_loaded_now link config blocks agreement asking_settled,
-                  begins link config sees room asking_settled limit
+                  begins link config room asking_settled limit
                     (subst⁻¹ (AtArm64 host_at_first.image _) asks.back_at asks.placed) high saves)))
-
-    text_is_fixed : (a : ℕ)
-        → in_range (slid_range link.launch.slide (file link).text) a ≡ true
-        → (host_at_first.is_loaded a ≡ true) × (host_at_first.is_loaded_writable a ≡ false)
-    text_is_fixed a inside =
-        let off_stack = (segments_off_stack (file link) link.launch link.dest link.valid).0 in
-        (grind_qf only inside, grind_qf only (inside, off_stack, link.valid))
 
     pub starts : Relocates link → IsStart host_at_first layouts first
     starts relocated =
         let (now, at, sp, image_at, area, words, _, code, walk) = prologue link relocated in
-        let kept = agreement.well_formed.has_bytes in
+        let kept = has_bytes link in
         let run =
           stack_probe link.hints.sizes stack_size
           ++ (ignore_pipe link.hints.sizes ++ enter_main link.hints.sizes (core link).main) in
         let placed : AtArm64 host_at_first.image run now.pc = record {
           placed =
               subst⁻¹ (λ (it : ℕ → Option ℕ). At it run now.pc) (same_code link)
-                (subst⁻¹ (At (code_bytes (image_of_process process)) run) at code.placed);
+                (subst⁻¹ (At (code_bytes (first_image (file link) link.launch)) run) at
+                  code.placed);
           aligned = rw at code.aligned;
         } in
         record {
@@ -203,7 +209,7 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
           statics = statics_in link blocks;
           is_initial = start;
           prepares = walk_on link source Then none walk (
-              gets_stack link source sees agreement.well_formed.has_image
+              gets_stack link source agreement.has_image
                 (record {
                   words = words;
                   sp = sp;

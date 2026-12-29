@@ -1,0 +1,82 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Single instructions of a process, through its code, pages and store buffers.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleArm64.Words use read_le
+from RattleDarwinProcess.Dyld use prot_ro
+from RattleDarwinProcess.Launch use first_registers, with_inputs
+from RattleDarwinProcess.Launchable use sample_table
+from RattleDarwinProcess.Process use DarwinProcess, init_process, ready
+from RattleDarwinProcessTests.Files use test_exec_macho, test_image
+from RattleDarwinProcessTests.Launches use test_launch
+from RattleDarwinProcessTests.Running use Reached, advance, continue_from, instruction
+from RattleLanguage.Options use bind
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use [], flat_map, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev cell : ℕ
+cell = test_exec_macho.data_seg.vmaddr
+
+-- It is about to run `word`, with the cell's address in X0, 7 in X1 and 19 in X2.
+abbrev running : (word : ℕ) → DarwinProcess
+running word =
+    let file = record test_exec_macho { bytes = test_image word [ 0, 0, 0, 0 ] } in
+    record (init_process file test_launch) {
+      tasks = λ _. ready (record (first_registers file test_launch) {
+        x = λ i. cond (eqb i 0) cell (cond (eqb i 1) 7 19);
+      });
+    }
+
+-- X1 and X2 after it, how many stores wait, and the words at the cell and above it.
+abbrev Seen : Type 0
+Seen = ℕ × ℕ × ℕ × ℕ × ℕ
+
+abbrev seen : {start : DarwinProcess} → Option (Reached test_launch start) → Option Seen
+seen path = bind path λ it. elim (it.0.tasks 0) [
+  | ready r ↦
+      let memory = it.0.memory in
+      some (r.x 1, r.x 2, length (memory.buffers 0), read_le 8 memory.ram cell,
+        read_le 8 memory.ram (cell + 8))
+  | _ ↦ none
+]
+
+abbrev after : (word : ℕ) → Option Seen
+after word = seen (instruction test_launch (running word))
+
+-- `str x1, [x0, #8]` first waits in the buffer.
+pub store_waits_then_lands :
+    (after 0xf9000401 ≡ some (7, 19, 1, 0, 0))
+    × (seen (
+          continue_from test_launch
+            (instruction test_launch (running 0xf9000401))
+            (advance test_launch))
+        ≡ some (7, 19, 0, 0, 7))
+unfolding sample_table with_inputs flat_map
+store_waits_then_lands = (refl, refl)
+
+-- `stp x1, x2, [x0]` makes one store of each register.
+pub pair_makes_two_stores : after 0xa9000801 ≡ some (7, 19, 2, 0, 0)
+unfolding sample_table with_inputs flat_map
+pair_makes_two_stores = refl
+
+-- `ldaddal x1, x2, [x0]` and `casal x1, x2, [x0]`, which finds 0 and not 7, are done at once.
+pub updates_do_not_wait :
+    (after 0xf8e10002 ≡ some (7, 0, 0, 7, 0)) × (after 0xc8e1fc02 ≡ some (0, 19, 0, 0, 0))
+unfolding sample_table with_inputs flat_map
+updates_do_not_wait = (refl, refl)
+
+-- One byte that can't be written is enough to stop an update, and code can't be written at all.
+pub needs_every_byte :
+    let start = running 0xf8e10002 in
+    let guarded = record start {
+      perms = λ address. cond (eqb address (cell + 7)) prot_ro (start.perms address);
+    } in
+    (seen (instruction test_launch guarded) ≡ none) × (after 0xf90003c1 ≡ none)
+unfolding sample_table with_inputs flat_map
+needs_every_byte = (refl, refl)

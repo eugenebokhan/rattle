@@ -57,7 +57,8 @@ mod _ {A : Type 0} (test : A → Bool) where
   any_joined [] _ = refl
   any_joined (_ ∷ rest) back = grind_qf only (any_joined rest back)
 
-  all_joined : (front back : List A) → all test (front ++ back) ≡ all test front && all test back
+  pub all_joined :
+      (front back : List A) → all test (front ++ back) ≡ all test front && all test back
   all_joined [] _ = refl
   all_joined (_ ∷ rest) back = grind_qf only (all_joined rest back)
 
@@ -73,7 +74,7 @@ patched_cases patch address = go (patch address) refl
     go (some n) found = inl (n, found, λ _. rw found)
     go none missing = inr (missing, λ _. rw missing)
 
-abbrev stores_byte : (address : ℕ) → Store → Bool
+abbrev pub stores_byte : (address : ℕ) → Store → Bool
 stores_byte address it = ltb (patched it.patch (λ _. 0) address) 256
 
 abbrev stores_at : (address : ℕ) → Store → Bool
@@ -96,7 +97,7 @@ seen_is_byte real small id address =
       (small.in_buffers id address)
 
 mod _ (real : Buffered) (id : ThreadId) where
-  rebuffered_bytes : (ram : ℕ → ℕ) (buffer : List Store)
+  pub rebuffered_bytes : (ram : ℕ → ℕ) (buffer : List Store)
       → HasBytes real
       → ((address : ℕ) → ram address < 256 × (all (stores_byte address) buffer ≡ true))
       → HasBytes (record { ram = ram; buffers = assigned real.buffers id buffer })

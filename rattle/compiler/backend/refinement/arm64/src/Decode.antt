@@ -10,19 +10,19 @@ from RattleArm64.Syntax use
     CondSelectKind, FpBinOp, Instr, LogicalOp, MemKind, PairMode, VecIntBinOp, a4, a8,
     add_sub_carry, add_sub_ext, add_sub_imm, add_sub_shift, adr, atomic_cas, atomic_rmw,
     atomic_size_code, bfm, bit_op1, bitfield, blr, br, branch_cond, branch_imm, branch_reg, brk,
-    clrex, clz, compare_branch, cond_compare, cond_select, csel, csinc, csinv, csneg,
-    decode_atomic_size, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmaxnm, fminnm, fmov, fmsub, fmul,
-    fneg, fnmadd, fnmsub, fp_bin, fp_cmp, fp_cvt, fp_from_int, fp_mov_gpr, fp_mul_add, fp_rint,
-    fp_to_int, fp_un, fsqrt, fsub, hint, isb, ish, ishld, ishst, ldadd, ldclr, ldeor, ldset, ldsmax,
-    ldsmin, ldumax, ldumin, load_acquire, load_exclusive, load_s32, load_s64, load_store,
-    load_store_pair, load_store_simd, load_u, logical_imm, logical_shift, mov_wide, movk, movn,
-    movz, mrs_tpidrro, mul_add_sub, mul_high, nop, op_and, op_ands, op_eor, op_orr, pair_offset,
-    pair_post, pair_pre, post_index, pre_index, rbit, reg_off, ret, rev16, rev32, rev64, sbfm,
-    shift_var, store_exclusive, store_m, store_release, swp, test_branch, trap, ubfm, udf,
-    unscaled_off, unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_bit,
-    vec_dup_gpr, vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr, vec_int_bin, vec_int_neg,
-    vec_mov_gpr, vec_mvn, vec_rev, vec_shift, vec_tbl, veor, vfadd, vfcmeq, vfcmge, vfcmgt, vfdiv,
-    vfmul, vfsub, vmul, vorn, vorr, vshl, vsshr, vsub, vushr, vuzp1, vuzp2, vzip1, vzip2, yield
+    clz, compare_branch, cond_compare, cond_select, csel, csinc, csinv, csneg, decode_atomic_size,
+    div, dmb, extr, fabs, fadd, fdiv, fmadd, fmaxnm, fminnm, fmov, fmsub, fmul, fneg, fnmadd,
+    fnmsub, fp_bin, fp_cmp, fp_cvt, fp_from_int, fp_mov_gpr, fp_mul_add, fp_rint, fp_to_int, fp_un,
+    fsqrt, fsub, hint, isb, ish, ishld, ishst, ldadd, ldclr, ldeor, ldset, ldsmax, ldsmin, ldumax,
+    ldumin, load_acquire, load_s32, load_s64, load_store, load_store_pair, load_store_simd, load_u,
+    logical_imm, logical_shift, mov_wide, movk, movn, movz, mrs_tpidrro, mul_add_sub, mul_high, nop,
+    op_and, op_ands, op_eor, op_orr, pair_offset, pair_post, pair_pre, post_index, pre_index, rbit,
+    reg_off, ret, rev16, rev32, rev64, sbfm, shift_var, store_m, store_release, swp, test_branch,
+    trap, ubfm, udf, unscaled_off, unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi,
+    vcmhs, vec_bit, vec_dup_gpr, vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr, vec_int_bin,
+    vec_int_neg, vec_mov_gpr, vec_mvn, vec_rev, vec_shift, vec_tbl, veor, vfadd, vfcmeq, vfcmge,
+    vfcmgt, vfdiv, vfmul, vfsub, vmul, vorn, vorr, vshl, vsshr, vsub, vushr, vuzp1, vuzp2, vzip1,
+    vzip2, yield
 from RattleArm64.Words use
     ShiftKind, asr, cond_decode, cond_encode, extend_decode, extend_encode, lsl, lsr, ror,
     sign_extend, trunc
@@ -364,19 +364,6 @@ encode (load_acquire size rn rt) =
     only_if (ltb rn 32 && ltb rt 32) (atomic_size_code size * 2 ^ 30 + 0x08dffc00 + rn * 32 + rt)
 encode (store_release size rn rt) =
     only_if (ltb rn 32 && ltb rt 32) (atomic_size_code size * 2 ^ 30 + 0x089ffc00 + rn * 32 + rt)
-encode (load_exclusive size acquire rn rt) =
-    only_if (ltb rn 32 && ltb rt 32)
-      (atomic_size_code size * 2 ^ 30 + 0x085f7c00 + b2n acquire * 2 ^ 15 + rn * 32 + rt)
-encode (store_exclusive size release rs rn rt) =
-    only_if
-      (not (eqb rs rt) && (eqb rn 31 || not (eqb rs rn)) && ltb rs 32 && ltb rn 32 && ltb rt 32)
-      (atomic_size_code size * 2 ^ 30
-        + 0x08007c00
-        + rs * 2 ^ 16
-        + b2n release * 2 ^ 15
-        + rn * 32
-        + rt)
-encode (clrex crm) = only_if (ltb crm 16) (0xd503305f + crm * 256)
 encode (atomic_cas size acquire release rs rn rt) = only_if (ltb rs 32 && ltb rn 32 && ltb rt 32) (
     atomic_size_code size * 2 ^ 30
     + 0x08a07c00
@@ -654,15 +641,12 @@ decode_branch_sys w = cond (is_svc_word w) none (
               (cond (eqb (field w 12 20) 0xd5033 && eqb (field w 0 8) 0xbf)
                 (elim (barrier_decode (field w 8 4)) [ some k ↦ some (dmb k) | none ↦ none ])
                 (cond (eqb w 0xd5033fdf) (some isb) (
-                  cond (eqb (field w 12 20) 0xd5033 && eqb (field w 0 8) 0x5f)
-                    (some (clrex (field w 8 4)))
-                    (cond (eqb w 0xd503201f) (some (hint nop)) (
-                      cond (eqb w 0xd503203f) (some (hint yield)) (
-                        cond (eqb (field w 5 27) (0xd53bd060 / 32))
-                          (some (mrs_tpidrro (field w 0 5)))
-                          (cond (eqb (field w 21 11) 0x6a1 && eqb (field w 0 5) 0)
-                            (some (trap brk (field w 5 16)))
-                            (only_if (ltb w 0x10000) (trap udf w))))))))))))))
+                  cond (eqb w 0xd503201f) (some (hint nop)) (
+                    cond (eqb w 0xd503203f) (some (hint yield)) (
+                      cond (eqb (field w 5 27) (0xd53bd060 / 32)) (some (mrs_tpidrro (field w 0 5)))
+                        (cond (eqb (field w 21 11) 0x6a1 && eqb (field w 0 5) 0)
+                          (some (trap brk (field w 5 16)))
+                          (only_if (ltb w 0x10000) (trap udf w)))))))))))))
 
 abbrev decode_data_proc_reg : ℕ → Option Instr
 decode_data_proc_reg w =
@@ -732,12 +716,8 @@ decode_load_store w =
         let o0 = bit_set w 15 in
         cond (bit_set w 23 && not (bit_set w 21) && eqb rs 31 && o0 && eqb (field w 10 5) 31)
           (some (cond (bit_set w 22) (load_acquire size rn rt) (store_release size rn rt)))
-          (cond (not (bit_set w 23) && not (bit_set w 21) && eqb (field w 10 5) 31)
-            (cond (bit_set w 22) (only_if (eqb rs 31) (load_exclusive size o0 rn rt)) (
-              only_if (not (eqb rs rt) && (eqb rn 31 || not (eqb rs rn)))
-                (store_exclusive size o0 rs rn rt)))
-            (only_if (bit_set w 23 && bit_set w 21 && eqb (field w 10 5) 31)
-              (atomic_cas size (bit_set w 22) o0 rs rn rt))))
+          (only_if (bit_set w 23 && bit_set w 21 && eqb (field w 10 5) 31)
+            (atomic_cas size (bit_set w 22) o0 rs rn rt)))
       (cond (eqb (field w 24 6) 0x38 && bit_set w 21 && eqb (field w 10 2) 0)
         (elim (rmw_decode (field w 15 1) (field w 12 3)) [
           | none ↦ none

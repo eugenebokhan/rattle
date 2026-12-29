@@ -1,0 +1,318 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the kernel and dyld leave in memory and registers when they enter a program.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Step use Registers
+from RattleArm64.Words use empty_flags, read_le, unpack_le
+from RattleDarwinProcess.Dyld use
+    PageProt, TrampolineTable, bind_got_slots, bound_byte, imports_resolve, is_valid_slide,
+    load_segments, outside_bindings, outside_got, prot_none, prot_ro, prot_rw, prot_rx,
+    seal_permissions, slid_range
+from RattleDarwinProcess.MachO use
+    Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
+    is_valid_executable, read_file_byte
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range, in_range, overlap, range
+from RattleLanguage.Options use all
+from RattleLinuxInputs.Inputs use
+    Inputs, are_bytes, are_possible, input_bytes, pointer_vector, terminated
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌∙◌, ◌≡◌
+
+-- Darwin's choices when it starts a process. Libpthread keeps what it knows of a thread at the address
+-- in TPIDRRO, and the program only learns of two addresses that depend on that.
+pub record DarwinLaunch : Type 0 where
+  pub args : List (List ℕ)
+  pub env : List (List ℕ)
+  pub slide : ℕ
+  pub stack_top : ℕ
+  pub stack_size : ℕ
+  pub thread_pointer : ℕ  -- the main thread's
+  pub handle_of : (thread_pointer : ℕ) → ℕ  -- a thread's id
+  pub errno_of : (thread_pointer : ℕ) → ℕ  -- where it keeps `errno`
+  pub argv_addr : ℕ
+  pub envp_addr : ℕ
+  pub strings_addr : ℕ
+  pub sp_init : ℕ
+  pub return_to : ℕ  -- in dyld, which called the entry code
+  pub table : TrampolineTable
+  pub ignores_pipe : Bool  -- as its parent may have asked
+
+abbrev pub main_stack : DarwinLaunch → Range
+main_stack launch =
+    let size = align_up_16k launch.stack_size in range (launch.stack_top - size) size
+
+abbrev pub stack_guard : DarwinLaunch → Range
+stack_guard launch = range ((main_stack launch).start - darwin_page_size) darwin_page_size
+
+abbrev pub inputs_of_launch : DarwinLaunch → Inputs
+inputs_of_launch launch = record { arguments = launch.args; environment = launch.env }
+
+abbrev vector_size : List (List ℕ) → ℕ
+vector_size strings = 8 * (length strings + 1)
+
+-- Both pointer vectors end in a null word. Apple-specific pointers and the
+-- executable path can occupy the gap before the first argument string. Below
+-- the first vector, dyld has a frame of its own when it calls the entry code.
+abbrev input_layout : DarwinLaunch → Bool
+input_layout launch =
+    ltb launch.sp_init launch.argv_addr
+    && eqb (launch.argv_addr % 8) 0
+    && eqb (launch.argv_addr + vector_size launch.args) launch.envp_addr
+    && leb (launch.envp_addr + vector_size launch.env) launch.strings_addr
+    && leb (launch.strings_addr + length (input_bytes (inputs_of_launch launch))) launch.stack_top
+
+abbrev argv : DarwinLaunch → List ℕ
+argv l = pointer_vector (λ a. l.strings_addr + a) 0 0 l.args
+
+abbrev envp : DarwinLaunch → List ℕ
+envp l = pointer_vector (λ a. l.strings_addr + a) 0 (length (terminated l.args)) l.env
+
+abbrev vector_byte : List ℕ → ℕ → ℕ
+vector_byte pointers off = get_or (unpack_le 8 (get_or pointers (off / 8) 0)) (off % 8) 0
+
+unfoldable pub with_inputs : DarwinLaunch → (ℕ → ℕ) → ℕ → ℕ
+with_inputs launch image addr =
+    let strings = input_bytes (inputs_of_launch launch) in
+    cond (in_range (range launch.argv_addr (vector_size launch.args)) addr)
+      (vector_byte (argv launch) (addr - launch.argv_addr))
+      (cond (in_range (range launch.envp_addr (vector_size launch.env)) addr)
+        (vector_byte (envp launch) (addr - launch.envp_addr))
+        (cond (in_range (range launch.strings_addr (length strings)) addr)
+          (get_or strings (addr - launch.strings_addr) 0) (image addr)))
+
+-- Dyld itself ran on this stack below SP just before, so at least a page is left there.
+abbrev pub is_valid_launch : Destination → MachOFile → DarwinLaunch → Bool
+is_valid_launch dest f launch =
+    let stack = main_stack launch in
+    let errno = range (launch.errno_of launch.thread_pointer) 4 in
+    let outside_image = λ (r : Range).
+      not (overlap r (slid_range launch.slide f.text))
+      && not (overlap r (slid_range launch.slide f.data_const))
+      && not (overlap r (slid_range launch.slide f.data_seg))
+      && not (overlap r launch.table.island) in
+    is_valid_executable dest f
+    && imports_resolve f.got
+    && is_valid_slide f launch.table launch.slide
+    && are_possible (inputs_of_launch launch)
+    && input_layout launch
+    && ltb 0 launch.stack_size
+    && leb f.requested_stack stack.size
+    && leb (2 ^ 32 + darwin_page_size + stack.size) launch.stack_top
+    && leb launch.stack_top (2 ^ 47 - darwin_page_size)
+    && eqb (launch.stack_top % darwin_page_size) 0
+    && eqb (launch.sp_init % 16) 0
+    && leb (stack.start + darwin_page_size) launch.sp_init
+    && leb launch.sp_init launch.stack_top
+    && outside_image stack
+    && outside_image (stack_guard launch)
+    && outside_image errno
+    && not (overlap errno stack)
+    && not (overlap errno (stack_guard launch))
+    && leb (2 ^ 32) errno.start
+    && leb (errno.start + 4) (2 ^ 47 - darwin_page_size)
+    && ltb launch.thread_pointer (2 ^ 64)
+    && ltb launch.return_to (2 ^ 64)
+
+abbrev pub first_ram : MachOFile → DarwinLaunch → ℕ → ℕ
+first_ram f launch =
+    with_inputs launch
+      (bind_got_slots launch.table launch.slide f.got (load_segments f launch.slide))
+
+abbrev pub first_permissions : MachOFile → DarwinLaunch → ℕ → PageProt
+first_permissions f launch address = cond (in_range (main_stack launch) address) prot_rw (
+    cond (in_range (stack_guard launch) address) prot_none (
+      cond (in_range (range (launch.errno_of launch.thread_pointer) 4) address) prot_rw
+        (seal_permissions f launch.table launch.slide address)))
+
+-- Dyld calls the entry code with argc, argv and envp.
+abbrev pub first_registers : MachOFile → DarwinLaunch → Registers
+first_registers f launch = record {
+  pc = launch.slide + f.text.vmaddr + f.entryoff;
+  x = λ i. cond (eqb i 0) (length launch.args) (
+      cond (eqb i 1) launch.argv_addr
+        (cond (eqb i 2) launch.envp_addr (cond (eqb i 30) launch.return_to 0)));
+  sp = launch.sp_init;
+  nzcv = empty_flags;
+  v = λ _. 0;
+  fpcr = 0;
+  fpsr = 0;
+  tpidrro = launch.thread_pointer;
+}
+
+-- The loaded code, and every other byte that the program may read.
+abbrev pub first_image : MachOFile → DarwinLaunch → Image
+first_image f launch = record {
+  code = slid_range launch.slide f.text;
+  bytes = λ address.
+      cond (first_permissions f launch address).readable (some (first_ram f launch address)) none;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+-- Recover one pointer from the eight bytes that a vector contributed.
+vector_word : (ptrs : List ℕ) (index address : ℕ) (ram : ℕ → ℕ)
+    → ((i : ℕ) → i < 8 → ram (address + i) ≡ vector_byte ptrs (index * 8 + i))
+    → read_le 8 ram address ≡ get_or ptrs index 0 % 2 ^ 64
+vector_word ptrs index address ram bytes =
+    let word = get_or ptrs index 0 in
+    let at : (i : ℕ) → i < 8 → ram (address + i) ≡ get_or (unpack_le 8 word) i 0 = λ i low.
+      let q : (index * 8 + i) / 8 ≡ index = omega only low in
+      let r : (index * 8 + i) % 8 ≡ i = omega only low in bytes i low ∙ (rw (q, r)) in
+    grind_qf only (at 0 omega, at 1 omega, at 2 omega, at 3 omega, at 4 omega, at 5 omega,
+      at 6 omega, at 7 omega)
+
+mod _ (dest : Destination) (f : MachOFile) (l : DarwinLaunch)
+    (ok : is_valid_launch dest f l ≡ true) where
+  pub initial_byte : (a : ℕ) → (first_ram f l) a < 256
+  unfolding with_inputs
+  initial_byte a =
+      let inputs = inputs_of_launch l in
+      let bytes = input_bytes inputs in
+      let text = get_byte bytes (are_bytes inputs (grind_qf only ok)) (a - l.strings_addr) in
+      grind_qf only (vector (argv l) (a - l.argv_addr), vector (envp l) (a - l.envp_addr), text,
+        bound_byte f l.table l.slide a (grind_qf only ok))
+    where
+      unpacked : (n value i : ℕ) → get_or (unpack_le n value) i 0 < 256
+      unpacked zero _ _ = omega only
+      unpacked (suc _) _ zero = omega only
+      unpacked (suc n) value (suc i) = unpacked n (value / 256) i
+
+      vector : (ptrs : List ℕ) (offset : ℕ) → vector_byte ptrs offset < 256
+      vector ptrs offset = unpacked 8 (get_or ptrs (offset / 8) 0) (offset % 8)
+
+  pub argv_word : (i : ℕ)
+      → i ≤ length l.args
+      → read_le 8 (first_ram f l) (l.argv_addr + i * 8) ≡ get_or (argv l) i 0 % 2 ^ 64
+  unfolding with_inputs
+  argv_word i inside = vector_word (argv l) i (l.argv_addr + i * 8) (first_ram f l) λ j low.
+      let at = l.argv_addr + i * 8 + j in
+      let within : in_range (range l.argv_addr (vector_size l.args)) at ≡ true =
+        grind_qf only (inside, low) in
+      let offset : at - l.argv_addr ≡ i * 8 + j = omega only in rw (within, offset)
+
+  pub envp_word : (i : ℕ)
+      → i ≤ length l.env
+      → read_le 8 (first_ram f l) (l.envp_addr + i * 8) ≡ get_or (envp l) i 0 % 2 ^ 64
+  unfolding with_inputs
+  envp_word i inside = vector_word (envp l) i (l.envp_addr + i * 8) (first_ram f l) λ j low.
+      let at = l.envp_addr + i * 8 + j in
+      let prev : in_range (range l.argv_addr (vector_size l.args)) at ≡ false = grind_qf only ok in
+      let within : in_range (range l.envp_addr (vector_size l.env)) at ≡ true =
+        grind_qf only (inside, low) in
+      let offset : at - l.envp_addr ≡ i * 8 + j = omega only in rw (prev, within, offset)
+
+  pub string_byte : (i : ℕ)
+      → i < length (input_bytes (inputs_of_launch l))
+      → (first_ram f l) (l.strings_addr + i) ≡ get_or (input_bytes (inputs_of_launch l)) i 0
+  unfolding with_inputs
+  string_byte i inside = grind_qf only (ok, inside)
+
+-- Nothing else lies in the loaded segments, except for bound pointers.
+mod _ (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
+    (valid : is_valid_launch dest f launch ≡ true) where
+  pub sealed_read_only : (a : ℕ)
+      → in_range (slid_range launch.slide f.text) a
+          || in_range (slid_range launch.slide f.data_const) a
+        ≡ true
+      → let perms = first_permissions f launch a in
+        (perms.readable ≡ true) × (perms.writable ≡ false)
+  sealed_read_only a part =
+      let text : in_range (slid_range launch.slide f.text) a ≡ true
+          ⊎ in_range (slid_range launch.slide f.data_const) a ≡ true =
+        grind_qf only part in
+      elim text [
+        | inl here ↦ (grind_qf only (here, valid), grind_qf only (here, valid))
+        | inr here ↦ (grind_qf only (here, valid), grind_qf only (here, valid))
+      ]
+
+  pub loaded_byte : (off : ℕ)
+      → off < f.text.filesize
+      → let addr = launch.slide + f.text.vmaddr + off in
+        (first_ram f launch addr ≡ read_file_byte f.bytes off)
+        × (first_permissions f launch addr ≡ prot_rx)
+        × (in_range (slid_range launch.slide f.text) addr ≡ true)
+        × (read_file_byte f.bytes off < 256)
+  unfolding with_inputs
+  loaded_byte off fits =
+      let addr = launch.slide + f.text.vmaddr + off in
+      let inside : in_range (slid_range launch.slide f.text) addr ≡ true =
+        grind_qf only (valid, fits) in
+      let preserved =
+        outside_got launch.table launch.slide f.data_const f.got (load_segments f launch.slide) addr
+          (grind_qf only valid) (grind_qf only (valid, inside)) in
+      let outside_dc : in_range (slid_range launch.slide f.data_const) addr ≡ false =
+        grind_qf only (valid, inside) in
+      let outside_ds : in_range (slid_range launch.slide f.data_seg) addr ≡ false =
+        grind_qf only (valid, inside) in
+      let mapped : load_segments f launch.slide addr ≡ read_file_byte f.bytes off =
+        grind_qf only (valid, fits, inside, outside_dc, outside_ds) in
+      ((grind_qf only (valid, inside)) ∙ preserved ∙ mapped, grind_qf only (valid, inside), inside,
+        byte_bound f (grind_qf only valid) off)
+
+  pub loaded_constant : (off : ℕ)
+      → off < f.data_const.filesize
+      → all (λ slot. leb (slot.vmaddr + 8) (f.data_const.vmaddr + off)) f.got ≡ true
+      → let addr = launch.slide + f.data_const.vmaddr + off in
+        (first_ram f launch addr ≡ read_file_byte f.bytes (f.data_const.fileoff + off))
+        × (first_permissions f launch addr ≡ prot_ro)
+  unfolding with_inputs
+  loaded_constant off fits after =
+      let addr = launch.slide + f.data_const.vmaddr + off in
+      let inside : in_range (slid_range launch.slide f.data_const) addr ≡ true =
+        grind_qf only (valid, fits) in
+      let above =
+        outside_bindings launch.table launch.slide
+          (λ slot. leb (slot.vmaddr + 8) (f.data_const.vmaddr + off)) f.got
+          (load_segments f launch.slide) addr after λ _ low. grind_qf only low in
+      let outside : in_range (slid_range launch.slide f.data_seg) addr ≡ false =
+        grind_qf only (valid, inside) in
+      ((grind_qf only (valid, inside)) ∙ above ∙ (grind_qf only (inside, outside, fits)),
+        grind_qf only (valid, inside))
+
+  pub data_byte : (addr : ℕ)
+      → in_range (slid_range launch.slide f.data_seg) addr ≡ true
+      → let off = addr - (launch.slide + f.data_seg.vmaddr) in
+        (first_ram f launch addr
+          ≡ cond
+              (ltb off f.data_seg.filesize)
+              (read_file_byte f.bytes (f.data_seg.fileoff + off))
+              0)
+        × (first_permissions f launch addr ≡ prot_rw)
+  unfolding with_inputs
+  data_byte addr inside =
+      let after_fixups =
+        outside_got launch.table launch.slide f.data_const f.got (load_segments f launch.slide) addr
+          (grind_qf only valid) (grind_qf only (valid, inside)) in
+      ((grind_qf only (valid, inside)) ∙ after_fixups ∙ (rw inside), grind_qf only (valid, inside))
+
+  pub loaded_variable : (off : ℕ)
+      → off < f.data_seg.filesize
+      → let addr = launch.slide + f.data_seg.vmaddr + off in
+        (first_ram f launch addr ≡ read_file_byte f.bytes (f.data_seg.fileoff + off))
+        × (first_permissions f launch addr ≡ prot_rw)
+  loaded_variable off fits =
+      let addr = launch.slide + f.data_seg.vmaddr + off in
+      let inside : in_range (slid_range launch.slide f.data_seg) addr ≡ true =
+        grind_qf only (valid, fits) in
+      let (mapped, perms) = data_byte addr inside in (mapped ∙ (grind_qf only fits), perms)
+
+  pub zero_filled : (addr : ℕ)
+      → launch.slide + f.data_seg.vmaddr + f.data_seg.filesize ≤ addr
+      → addr < launch.slide + f.data_seg.vmaddr + f.data_seg.vmsize
+      → (first_ram f launch addr ≡ 0) × (first_permissions f launch addr ≡ prot_rw)
+  zero_filled addr low high =
+      let inside : in_range (slid_range launch.slide f.data_seg) addr ≡ true =
+        grind_qf only (low, high) in
+      let (mapped, perms) = data_byte addr inside in (mapped ∙ (grind_qf only low), perms)

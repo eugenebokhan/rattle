@@ -13,11 +13,11 @@ from RattleMiniArm64.Program use usual_config
 from RattleMiniArm64Proof.Entering use linked_implements
 from RattleMiniArm64Proof.InitialMemory use launched
 from RattleMiniArm64Proof.Launch use declared, first, host_at_first, layouts, source, starts
-from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host, image
+from RattleMiniArm64Proof.Linker use Loaded, base, checked, cpu, host, image, is_small
 from RattleMiniArm64Proof.LocalRoom use locals_need
 from RattleMiniArm64Proof.MainMemory use is_laid_out
 from RattleMiniArm64Proof.MainThread use main_build, main_others
-from RattleMiniArm64Proof.Relocations use LoadedData, relocates, table_loaded
+from RattleMiniArm64Proof.Relocations use data_loaded, relocates, table_loaded
 from RattleMiniArm64Proof.StaticBytes use main_memory
 from RattleMiniArm64Proof.Stubs use linked_stubs
 from RattleMiniArm64Proof.Tables use has_tables
@@ -26,7 +26,6 @@ from RattleThreads.Build use Build, IsRegionSize
 from RattleThreads.Proofs.Theorem use threads_are_correct
 from RattleThreads.Runs use FollowsSource
 from RattleThreads.Theorem use IsLinked
-from std.Bool use true
 from std.Path use refl, ◌≡◌
 
 mod _ (link : Loaded) where
@@ -42,24 +41,22 @@ mod _ (link : Loaded) where
         × (size ≤ thread_size config asked)
         × (size ≡ 0 → bytes_for config.page_size (asked + config.thread_overhead) ≡ 0)
   region_fits asked =
-      let (size, _, at_most, enough) = locals_need link in
-      ((omega, omega), grind_qf only (at_most, enough, link.small),
-        λ is_huge. grind_qf only (at_most, enough, link.small, is_huge))
+      let (size, _, at_most, enough) = locals_need (checked link) in
+      ((omega, omega), grind_qf only (at_most, enough, is_small link),
+        λ is_huge. grind_qf only (at_most, enough, is_small link, is_huge))
 
   pub is_linked :
-      link.sees_returns ≡ true
-      → HasTables
-          (host link).setting.program.declarations
-          (image link)
-          (base link)
-          (places link.hints)
+      HasTables
+        (host link).setting.program.declarations
+        (image link)
+        (base link)
+        (places link.hints)
       → IsLinked build
-  is_linked sees tables = record {
+  is_linked tables = record {
     implements = λ region _.
         linked_implements link tables region.stack
           (region.first_local + build.thread_pointer_offset);
-    stubs =
-        linked_stubs link (main_others link (launched link usual_config)) link.arm refl sees tables;
+    stubs = linked_stubs link (main_others link (launched link usual_config)) link.arm refl tables;
     is_laid_out = is_laid_out link usual_config;
     region_fits = region_fits;
     same_page_size = refl;
@@ -70,18 +67,16 @@ mod _ (link : Loaded) where
 
 -- Every run that the shared contract allows does what MIR may.
 pub follows : (link : Loaded)
-    → link.sees_returns ≡ true
-    → LoadedData link
     → IsSafe (source link usual_config)
     → FollowsSource
         (host_at_first link usual_config)
         (declared link usual_config)
         (first link usual_config)
-follows link sees loaded safe =
+follows link safe =
+    let loaded = data_loaded link in
     let (blocks, start, agreement) = main_memory link loaded usual_config safe in
     threads_are_correct (cpu link) (host_at_first link usual_config) (declared link usual_config)
       (layouts link usual_config) (first link usual_config)
-      (λ _. is_linked link sees (has_tables link loaded))
-      (starts link usual_config sees blocks agreement start
-        (relocates link (table_loaded link loaded)))
+      (λ _. is_linked link (has_tables link loaded))
+      (starts link usual_config blocks agreement start (relocates link (table_loaded link loaded)))
       (was_safe (source link usual_config) safe)

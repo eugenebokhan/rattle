@@ -24,9 +24,11 @@ from RattleFunction.Simulation use State
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleMini.Code use Code, before, is_valid, parts_of, size_of, ◌++◌
+from RattleMini.Control use routine_named
+from RattleMini.Item use routine_item
 from RattleMiniArm64.Code use
     add_imm, emit, jump_if, jump_if_size, mov64_fixed, mov_reg, nothing, store_at, sub_imm
-from RattleMiniArm64.Directory use Sizes, calls_made
+from RattleMiniArm64.Directory use Sizes, calls_made, places
 from RattleMiniArm64.MachO use got_slot_index, got_slot_offset
 from RattleMiniArm64.Runtime use
     load_got_at, load_slot, pop_fp_lr_ret, posix_syscall_code, push_fp_lr, test_success
@@ -45,22 +47,22 @@ from RattleMiniArm64Proof.Step use
     Moves, SameMeta, add_imm_runs, jump_if_runs, mov_reg_runs, same_meta_trans, store_at_runs,
     sub_imm_runs
 from RattleMiniArm64Proof.Waiting use
-    At, Ends, Goals, Tail, callers_are_above, calls_slot, compares, enters, find_mod4, goes, jumped,
-    pops, push4, puts, reframe, sets, wrote
+    At, Ends, Goals, callers_are_above, calls_slot, compares, enters, find_mod4, goes, jumped, pops,
+    push4, puts, reframe, sets, wrote
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-join, size_of-nothing
 from native.Bool use eqb, leb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
-from std.Logic use inl, ◌≢◌
-from std.Option use some
-from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- Apple passes a variadic argument on the stack, so the wrapper lowers SP and stores it there.
 abbrev slot_code : (is_variadic : Bool) (last : ℕ) → Code
 slot_code is_variadic last =
     cond is_variadic (sub_imm 31 31 16 16 ++ store_at Bits64 31 0 last) nothing
 
-abbrev raise_code : (is_variadic : Bool) → Code
+abbrev pub raise_code : (is_variadic : Bool) → Code
 raise_code is_variadic = cond is_variadic (add_imm 31 31 16 16) nothing
 
 -- A report also passes standard error, ahead of its own arguments.
@@ -74,21 +76,39 @@ passed is_report args i =
       (args i)
 
 -- `mov w0, w0; neg x0, x0` of what `__error` points to.
-abbrev errno_code : Sizes → (here : ℕ) → Code
+abbrev pub errno_code : Sizes → (here : ℕ) → Code
 errno_code sizes here =
     load_got_at sizes here "___error"
     ++ emit (branch_reg blr 16)
     ++ emit (load_store a4 load_u (unsigned_off 0) 0 0)
     ++ emit (add_sub_shift true true false lsl 0 0 31 0)
 
-abbrev test_size : ResultKind → ℕ
+abbrev pub test_size : ResultKind → ℕ
 test_size pointer_r = 4
 test_size wide_r = 4
 test_size _ = 8
 
 -- From the return of the call to the end of the code that a failure runs.
 abbrev pub failure_size : DarwinRow → ℕ
-failure_size row = cond row.last_is_variadic 4 0 + test_size row.result + jump_if_size + 60
+failure_size row = test_size row.result + jump_if_size + 60
+
+-- What a row's wrapper does before it calls.
+abbrev head_code : DarwinRow → Code
+head_code row =
+    push_fp_lr
+    ++ slot_code row.last_is_variadic (length row.params - 1)
+    ++ report_code row.is_report
+
+abbrev pub return_from : (here : ℕ) → DarwinRow → ℕ
+return_from here row = here + size_of (head_code row) + 52
+
+-- Where the row's function goes back to: its one call is in its wrapper. No register holds the
+-- address that stands for a missing wrapper.
+abbrev pub call_site : Loaded → DarwinRow → ℕ
+call_site link row = elim (places link.hints (routine_item (routine_named row.name))) [
+  | some here ↦ base link + return_from here row
+  | none ↦ 2 ^ 64
+]
 
 -- Every load of an imported address takes as much.
 loads_in_48 : (sizes : Sizes) (here : ℕ) (name : String) (idx : ℕ)
@@ -144,7 +164,7 @@ HoldsSlot word cpu =
 abbrev pub is_plain : DarwinRow → Bool
 is_plain row = leb (length row.params) 8 && not (row.last_is_variadic && row.is_report)
 
-got_is : (sizes : Sizes) (here : ℕ) (name : String) (idx : ℕ)
+pub got_is : (sizes : Sizes) (here : ℕ) (name : String) (idx : ℕ)
     → got_slot_index name ≡ some idx
     → load_got_at sizes here name ≡ image_base_at 16 17 here ++ load_slot sizes 16 idx
 unfolding load_got_at
@@ -181,14 +201,7 @@ extended_takes ok =
     omega only
       (size_of_emit_valid extend (grind_qf only ok), size_of_emit_valid test (grind_qf only ok))
 
-raise_takes : (is_variadic : Bool)
-    → is_valid (raise_code is_variadic) ≡ true
-    → size_of (raise_code is_variadic) ≡ cond is_variadic 4 0
-unfolding add_imm
-raise_takes true ok = size_of_emit_valid (add_sub_imm 1 0 0 0 16 31 31) ok
-raise_takes false _ = size_of-nothing
-
-test_takes : (kind : ResultKind)
+pub test_takes : (kind : ResultKind)
     → is_valid (test_success kind) ≡ true
     → size_of (test_success kind) ≡ test_size kind
 test_takes pointer_r ok = size_of_emit_valid _ ok
@@ -227,6 +240,109 @@ mod _ (link : Loaded) (stack : Range) where
     tables = same.tables;
     instructions = same.instructions;
   }
+
+  -- For what runs between the call and the wrapper's end, all from the wrapper's own frame up is a
+  -- caller's.
+  abbrev under : State (cpu link) → State (cpu link)
+  under now =
+      let r = now.cpu.registers in
+      record now {
+        cpu = record now.cpu {
+          registers = record r {
+            sp = r.sp + 16;
+            x = λ i.
+                cond (eqb i 29) (load 8 r.sp now.cpu.bytes)
+                  (cond (eqb i 30) (load 8 (r.sp + 8) now.cpu.bytes) (r.x i));
+          };
+        };
+      }
+
+  stands_under : {origin now : State (cpu link)} {is_variadic : Bool} {pc : ℕ}
+      → Framed link stack origin (popped is_variadic now)
+      → now.cpu.registers.pc ≡ pc
+      → At link stack (under now) now now.cpu.registers.x pc
+  stands_under framed at = record {
+    meta = record {
+      thread = refl;
+      memory = refl;
+      frames = refl;
+      touched = refl;
+      steps = refl;
+      tables = refl;
+      instructions = omega;
+    };
+    framed = record {
+      words = (framed.words.0, omega only framed.words.1);
+      sp = refl;
+      gpr = λ i lo hi. grind_qf only (lo, hi);
+      simd = λ _ _ _. refl;
+      tpidrro = refl;
+      saved_fp = refl;
+      saved_lr = refl;
+      memory = refl;
+      tables = refl;
+      bytes = λ _ _. refl;
+    };
+    at = at;
+    holds = λ _ _. refl;
+  }
+
+  same_pair : {origin now later : State (cpu link)} (is_variadic : Bool) (from : ℕ)
+      → Room link stack origin
+      → Framed link stack origin (popped is_variadic now)
+      → Framed link stack (under now) later
+      → (from ≡ 0) ⊎ (from ≡ 8)
+      → load 8 ((popped is_variadic later).cpu.registers.sp + from) later.cpu.bytes
+        ≡ load 8 ((popped is_variadic now).cpu.registers.sp + from) now.cpu.bytes
+  same_pair {now = now} {later} true from has was inner which =
+      let same : later.cpu.registers.sp + 16 + from ≡ now.cpu.registers.sp + 16 + from =
+        omega only inner.sp in
+      rw same (
+        load_cong 8 _ _ now.cpu.bytes later.cpu.bytes λ i low.
+          ap (λ n. n % 256)
+            (inner.bytes _ (grind_qf only (low, which, was.sp, has.is_above, has.is_below))))
+  same_pair {now = now} {later} false from _ _ inner (inl first) =
+      let new : later.cpu.registers.sp + 0 + from ≡ later.cpu.registers.sp = omega only first in
+      let old : now.cpu.registers.sp + 0 + from ≡ now.cpu.registers.sp = omega only first in
+      rw (new, old) inner.saved_fp
+  same_pair {now = now} {later} false from _ _ inner (inr second) =
+      let new : later.cpu.registers.sp + 0 + from ≡ later.cpu.registers.sp + 8 =
+        omega only second in
+      let old : now.cpu.registers.sp + 0 + from ≡ now.cpu.registers.sp + 8 = omega only second in
+      rw (new, old) inner.saved_lr
+
+  nests : {origin now later : State (cpu link)} (is_variadic : Bool)
+      → Room link stack origin
+      → Framed link stack origin (popped is_variadic now)
+      → Framed link stack (under now) later
+      → Framed link stack origin (popped is_variadic later)
+  nests {origin} {now} {later} is_variadic has was inner =
+      let same_sp : later.cpu.registers.sp ≡ now.cpu.registers.sp = omega only inner.sp in
+      let same_start : (sp : ℕ) → sp + 0 ≡ sp = λ _. omega in
+      let fp = same_pair is_variadic 0 has was inner (inl refl) in
+      record {
+        words = (inner.words.0, rw same_sp was.words.1);
+        sp = rw same_sp was.sp;
+        gpr = λ i lo hi. inner.gpr i lo hi ∙ grind_qf only (was.gpr i lo hi, lo, hi);
+        simd = λ i lo hi. inner.simd i lo hi ∙ was.simd i lo hi;
+        tpidrro = inner.tpidrro ∙ was.tpidrro;
+        saved_fp = (rw (same_start _, same_start _) at fp) ∙ was.saved_fp;
+        saved_lr = same_pair is_variadic 8 has was inner (inr refl) ∙ was.saved_lr;
+        memory = inner.memory ∙ was.memory;
+        tables = inner.tables ∙ was.tables;
+        bytes = λ a mine.
+            inner.bytes a (grind_qf only (rw (← was.memory) at mine, was.sp)) ∙ was.bytes a mine;
+      }
+
+  -- What is left to do, from `pc`, once X0 is the answer.
+  abbrev pub Leaves : (After : Goals link stack) (is_variadic : Bool) (pc : ℕ) → Type 0
+  Leaves After is_variadic pc =
+      (caller later : State (cpu link))
+      → Room link stack caller
+      → SameMeta caller later
+      → Framed link stack caller (popped is_variadic later)
+      → later.cpu.registers.pc ≡ pc
+      → After caller (later.cpu.registers.x 0) later
 
   -- What is left to do, from `pc`, after a success.
   abbrev pub Succeeds : (After : Goals link stack) (row : DarwinRow) (pc : ℕ) → Type 0
@@ -375,7 +491,7 @@ mod _ (link : Loaded) (stack : Range) where
         let low = here.framed.words.0 0 omega in
         goes link stack instr
           (record r { pc = pc + 4; nzcv = (add_with_carry 64 (r.x 0) 1 false).1 }) args here placed
-          (rt_add_sub_imm 1 0 1 0 1 0 31) (λ _ never. never)
+          (rt_add_sub_imm 1 0 1 0 1 0 31)
           (grind_qf only
             (here.at, low, ends_low_arm64 placed, size_of_emit_valid instr placed.placed.is_valid))
           refl
@@ -409,7 +525,6 @@ mod _ (link : Loaded) (stack : Range) where
         let value : trunc 64 (sbfm_op 64 x 0 31) ≡ n =
           grind_qf only (small, same, here.framed.words.0 0 omega) in
         puts link stack extend true 0 (sbfm_op 64 x 0 31) here omega extend_at (rt_sbfm64 0 31 0 0)
-          (λ _ never. never)
           (grind_qf only (here.at, ends_low_arm64 extend_at,
             size_of_emit_valid extend extend_at.placed.is_valid))
           λ mid there _. tests_failure there test_at λ later done tells.
@@ -555,26 +670,33 @@ mod _ (link : Loaded) (stack : Range) where
 
   abbrev after_code : (row : DarwinRow) (errno : Code) → Code
   after_code row errno =
-      test_success row.result ++ jump_if ne (size_of errno) ++ errno ++ pop_fp_lr_ret
+      test_success row.result
+      ++ jump_if ne (size_of errno)
+      ++ errno
+      ++ raise_code row.last_is_variadic
+      ++ pop_fp_lr_ret
 
-  record Parts (row : DarwinRow) (errno : Code) (pc : ℕ) : Type 0 where
-    test_at : AtArm64 (setting_with link stack).image (test_success row.result) pc
-    skip_at :
+  pub record Parts (row : DarwinRow) (errno : Code) (pc : ℕ) : Type 0 where
+    pub test_at : AtArm64 (setting_with link stack).image (test_success row.result) pc
+    pub skip_at :
         AtArm64
           (setting_with link stack).image
           (jump_if ne (size_of errno))
           (past (test_success row.result) pc)
-    skip_size : size_of (jump_if ne (size_of errno)) ≡ jump_if_size
-    errno_at :
+    pub skip_size : size_of (jump_if ne (size_of errno)) ≡ jump_if_size
+    pub errno_at :
         AtArm64
           (setting_with link stack).image
           errno
           (past (jump_if ne (size_of errno)) (past (test_success row.result) pc))
+    end : ℕ
+    ends : end ≡ past errno (past (jump_if ne (size_of errno)) (past (test_success row.result) pc))
+    raise_at : AtArm64 (setting_with link stack).image (raise_code row.last_is_variadic) end
     pop_at :
         AtArm64
           (setting_with link stack).image
           pop_fp_lr_ret
-          (past errno (past (jump_if ne (size_of errno)) (past (test_success row.result) pc)))
+          (past (raise_code row.last_is_variadic) end)
 
   parts : (row : DarwinRow) (errno : Code) (pc : ℕ)
       → AtArm64 (setting_with link stack).image (after_code row errno) pc
@@ -584,65 +706,155 @@ mod _ (link : Loaded) (stack : Range) where
       let (skip_at, r2) =
         split_arm64 (jump_if ne (size_of errno)) _ (size_of_jump_if_mod4 ne _) r1 in
       let (dist4, _, skip_size, _, _) = jump_if_at ne (size_of errno) skip_at in
-      let (errno_at, pop_at) = split_arm64 errno pop_fp_lr_ret dist4 r2 in
+      let (errno_at, r3) = split_arm64 errno _ dist4 r2 in
+      let (raise_at, pop_at) =
+        split_arm64 (raise_code row.last_is_variadic) pop_fp_lr_ret
+          (raise_mod4 row.last_is_variadic) r3 in
       record {
         test_at = test_at;
         skip_at = skip_at;
         skip_size = skip_size;
         errno_at = errno_at;
+        end = _;
+        ends = refl;
+        raise_at = raise_at;
         pop_at = pop_at;
       }
 
+  -- A failure resumes here, with `-errno` in X0.
+  leaves : {After : Goals link stack} {row : DarwinRow} {errno : Code} {pc : ℕ}
+      → Ends link stack After
+      → (it : Parts row errno pc) → Leaves After row.last_is_variadic it.end
+  leaves {After} {row = row} on_end it caller later has meta framed at =
+      let word = later.cpu.registers.x 0 in
+      let ends = on_end.carries caller word in
+      raises {Goal = After caller word} ⦃carries = ends⦄ row.last_is_variadic it.end has meta framed
+        it.raise_at at
+        λ n1 s1.
+          restores link stack {Goal = After caller word} ⦃carries = ends⦄ _ has s1.framed it.pop_at
+            s1.at
+            λ _ more finished.
+              on_end.done (same_meta_trans s1.meta more, rw (s1.holds 0 omega) at finished)
+
   succeeds : {After : Goals link stack} (row : DarwinRow) (errno : Code) (pc : ℕ)
       → Ends link stack After
-      → AtArm64 (setting_with link stack).image (raise_code row.last_is_variadic) pc
-      → Parts row errno (past (raise_code row.last_is_variadic) pc)
+      → Parts row errno pc
       → Succeeds After row pc
-  succeeds {After} row errno pc on_end raise_at it n caller later has meta framed at valid same =
+  succeeds {After} row errno pc on_end it n caller later has meta framed at valid same =
       let ends = on_end.carries caller n in
-      raises {Goal = After caller n} ⦃carries = ends⦄ row.last_is_variadic pc has meta framed
-        raise_at at
-        λ n1 s1.
-          checks {Goal = After caller n} ⦃carries = ends⦄ row.result n
-            (record { meta = s1.meta; framed = s1.framed; at = s1.at; holds = λ _ _. refl }) valid
-            (rw (s1.holds 0 omega) same) it.test_at
-            λ n2 args s2 is taken.
-              jump_if_runs {Holds = After caller n} ⦃moves = moves link stack ⦃carries = ends⦄⦄ ne
-                (size_of errno) _ n2 (λ never. absurd (cc only never))
-                (λ never. absurd (cc only never)) it.skip_at s2.at
-                (λ _ n3 m3 b3 r3.
-                  let s3 = jumped link stack _ s2 m3 b3 r3 in
-                  restores link stack {Goal = After caller n} ⦃carries = ends⦄ _ has s3.framed
-                    it.pop_at (s3.at ∙ omega only it.skip_size)
-                    λ _ m4 finished.
-                      on_end.done
-                        (same_meta_trans s3.meta m4, rw (s3.holds 0 omega ∙ is) at finished))
-                λ never. absurd (grind_qf only (taken, never))
+      checks {Goal = After caller n} ⦃carries = ends⦄ row.result n (stands_under framed at) valid
+        same it.test_at
+        λ n2 args s2 is taken.
+          jump_if_runs {Holds = After caller n} ⦃moves = moves link stack ⦃carries = ends⦄⦄ ne
+            (size_of errno) _ n2 (λ never. absurd (cc only never)) (λ never. absurd (cc only never))
+            it.skip_at s2.at
+            (λ _ n3 m3 b3 r3.
+              let s3 = jumped link stack _ s2 m3 b3 r3 in
+              let under_meta = s3.meta in
+              subst (λ word. After caller word n3) (s3.holds 0 omega ∙ is)
+                (leaves on_end it caller n3 has
+                  (same_meta_trans meta (record {
+                    thread = under_meta.thread;
+                    memory = under_meta.memory;
+                    frames = under_meta.frames;
+                    touched = under_meta.touched;
+                    steps = under_meta.steps;
+                    tables = under_meta.tables;
+                    instructions = under_meta.instructions;
+                  }))
+                  (nests row.last_is_variadic has framed s3.framed)
+                  (s3.at ∙ omega only (it.skip_size, it.ends))))
+            λ never. absurd (grind_qf only (taken, never))
 
-  failure_is_low : (row : DarwinRow) (errno : Code) (pc : ℕ)
+  end_is : {row : DarwinRow} {errno : Code} {pc : ℕ}
       → size_of errno ≡ 60
-      → AtArm64 (setting_with link stack).image (raise_code row.last_is_variadic) pc
-      → Parts row errno (past (raise_code row.last_is_variadic) pc)
-      → pc + failure_size row < 2 ^ 47
-  failure_is_low row errno pc errno60 raise_at it =
-      let one = raise_takes row.last_is_variadic raise_at.placed.is_valid in
-      let two = test_takes row.result it.test_at.placed.is_valid in
-      omega only (ends_low_arm64 it.pop_at, one, two, it.skip_size, errno60)
+      → (it : Parts row errno pc)
+      → (it.end ≡ pc + failure_size row) × (pc + failure_size row < 2 ^ 47)
+  end_is {row = row} errno60 it =
+      let test = test_takes row.result it.test_at.placed.is_valid in
+      let same = it.ends ∙ omega only (test, it.skip_size, errno60) in
+      (same, omega only (same, ends_low_arm64 it.pop_at))
 
-  -- A failure resumes at the end of the wrapper, with `-errno` in X0.
-  fails : {After : Goals link stack} (row : DarwinRow) (errno : Code) (pc : ℕ)
-      → Ends link stack After
-      → size_of errno ≡ 60
-      → AtArm64 (setting_with link stack).image (raise_code row.last_is_variadic) pc
-      → Parts row errno (past (raise_code row.last_is_variadic) pc)
-      → Tail link stack After (λ x. x) (pc + failure_size row)
-  fails {After} row errno pc on_end errno60 raise_at it caller later has meta framed at =
-      let word = later.cpu.registers.x 0 in
-      let one = raise_takes row.last_is_variadic raise_at.placed.is_valid in
-      let two = test_takes row.result it.test_at.placed.is_valid in
-      restores link stack {Goal = After caller word} ⦃carries = on_end.carries caller word⦄ _ has
-        framed it.pop_at (at ∙ omega only (one, two, it.skip_size, errno60))
-        λ _ more finished. on_end.done (same_meta_trans meta more, finished)
+  abbrev pub errno_in : (here : ℕ) → DarwinRow → Code
+  errno_in here row =
+      errno_code link.hints.sizes (return_from here row + test_size row.result + jump_if_size)
+
+  abbrev from_head : (here : ℕ) → DarwinRow → ℕ
+  from_head here row = here + size_of (head_code row)
+
+  -- The pieces of a row's wrapper: up to its call, and after it.
+  pub record Wrapped (here : ℕ) (row : DarwinRow) : Type 0 where
+    head_at : AtArm64 (setting_with link stack).image (head_code row) (base link + here)
+    load_at :
+        AtArm64
+          (setting_with link stack).image
+          (load_got_at link.hints.sizes (from_head here row) row.symbol)
+          (base link + from_head here row)
+    call_at : AtArm64 (setting_with link stack).image (emit (branch_reg blr 16)) (
+        past
+          (load_got_at link.hints.sizes (from_head here row) row.symbol)
+          (base link + from_head here row))
+    load_size : size_of (load_got_at link.hints.sizes (from_head here row) row.symbol) ≡ 48
+    call_size : size_of (emit (branch_reg blr 16)) ≡ 4
+    pub after : Parts row (errno_in here row) (base link + return_from here row)
+    pub ends :
+        (after.end ≡ base link + return_from here row + failure_size row)
+        × (base link + return_from here row + failure_size row < 2 ^ 47)
+
+  pub wrapped : (here idx : ℕ) (row : DarwinRow)
+      → got_slot_index row.symbol ≡ some idx
+      → AtArm64
+          (setting_with link stack).image
+          (posix_syscall_code link.hints.sizes here row)
+          (base link + here)
+      → Wrapped here row
+  unfolding posix_syscall_code
+  wrapped here idx row slot placed =
+      let sizes = link.hints.sizes in
+      let v = row.last_is_variadic in
+      let last = length row.params - 1 in
+      let head = head_code row in
+      let from = here + size_of head in
+      let load = load_got_at sizes from row.symbol in
+      let call = emit (branch_reg blr 16) in
+      let test = test_success row.result in
+      let errno_of = λ (at : ℕ). errno_code sizes at in
+      let rest =
+        after_code row (errno_of (from + size_of (load ++ call) + size_of test + jump_if_size)) in
+      let h4 =
+        size_of_join_mod4 push_fp_lr _ (push4 link stack)
+          (size_of_join_mod4 _ _ (slot_mod4 v last) (report_mod4 row.is_report)) in
+      let (head_at, p1) = split_arm64 head ((load ++ call) ++ rest) h4 placed in
+      let load4 : size_of load % 4 ≡ 0 =
+        rw (got_is sizes from row.symbol idx slot) (find_mod4 link stack from idx) in
+      let (call_sym_at, rest_at) =
+        split_arm64 (load ++ call) rest (size_of_join_mod4 load call load4 (size_of_emit_mod4 _))
+          (moved_arm64 {other = base link + from} omega p1) in
+      let (load_at, call_at) = split_arm64 load call load4 call_sym_at in
+      let load48 = loads_in_48 sizes from row.symbol idx slot load_at.placed.is_valid in
+      let call_takes = size_of_emit_valid (branch_reg blr 16) call_at.placed.is_valid in
+      let both : size_of (load ++ call) ≡ 52 =
+        size_of-join load call ∙ omega only (load48, call_takes) in
+      let test_at = (split_arm64 test _ (test_mod4 row.result) rest_at).0 in
+      let there : from + size_of (load ++ call) + size_of test + jump_if_size
+          ≡ return_from here row + test_size row.result + jump_if_size =
+        omega only (both, test_takes row.result test_at.placed.is_valid) in
+      let it = parts row _ _ (
+        moved_arm64 {other = base link + return_from here row} (omega only both) (
+          subst
+            (λ (at : ℕ).
+              AtArm64 (setting_with link stack).image (after_code row (errno_of at))
+                (past (load ++ call) (base link + from)))
+            there rest_at)) in
+      record {
+        head_at = head_at;
+        load_at = load_at;
+        call_at = call_at;
+        load_size = load48;
+        call_size = call_takes;
+        after = it;
+        ends = end_is (errno_takes_60 sizes _ it.errno_at.placed.is_valid) it;
+      }
 
   -- At the entry of the function that a row's wrapper calls.
   pub record Named (After : Goals link stack) (k : ℕ) (row : DarwinRow)
@@ -656,9 +868,10 @@ mod _ (link : Loaded) (stack : Range) where
     pub slot :
         row.last_is_variadic ≡ true
         → HoldsSlot (origin.cpu.registers.x (length row.params - 1)) now.cpu
+    pub from_wrapper : now.cpu.registers.x 30 ≡ call_site link row
     pub returns_low : now.cpu.registers.x 30 + failure_size row < 2 ^ 47
     pub succeeds : Succeeds After row (now.cpu.registers.x 30)
-    pub fails : Tail link stack After (λ x. x) (now.cpu.registers.x 30 + failure_size row)
+    pub fails : Leaves After row.last_is_variadic (now.cpu.registers.x 30 + failure_size row)
 
   mod _ {Goal : State (cpu link) → Type 0} ⦃carries : Carries link stack Goal⦄ where
     pub calls_row :
@@ -667,6 +880,7 @@ mod _ (link : Loaded) (stack : Range) where
         → (own : OwnSlot (calls_made link.hints) k row) → k < length darwin_rows
         → is_plain row ≡ true
         → Room link stack origin
+        → places link.hints (routine_item (routine_named row.name)) ≡ some here
         → AtArm64
             (setting_with link stack).image
             (posix_syscall_code link.hints.sizes here row)
@@ -674,42 +888,17 @@ mod _ (link : Loaded) (stack : Range) where
         → origin.cpu.registers.pc ≡ base link + here
         → ((later : State (cpu link)) → Named After k row origin later → Goal later)
         → Goal origin
-    unfolding posix_syscall_code
-    calls_row {After} origin k here row on_end own small plain has placed at next =
+    calls_row {After} origin k here row on_end own small plain has found placed at next =
         let sizes = link.hints.sizes in
         let v = row.last_is_variadic in
         let last = length row.params - 1 in
-        let head = push_fp_lr ++ slot_code v last ++ report_code row.is_report in
-        let from = here + size_of head in
-        let load = load_got_at sizes from row.symbol in
-        let call = emit (branch_reg blr 16) in
-        let raise = raise_code v in
-        let test = test_success row.result in
-        let errno =
-          errno_code sizes (from + size_of (load ++ call ++ raise) + size_of test + jump_if_size) in
-        let skip = jump_if ne (size_of errno) in
-        let rest = test ++ skip ++ errno ++ pop_fp_lr_ret in
-        let h4 =
-          size_of_join_mod4 push_fp_lr _ (push4 link stack)
-            (size_of_join_mod4 _ _ (slot_mod4 v last) (report_mod4 row.is_report)) in
-        let (head_at, p1) = split_arm64 head ((load ++ call ++ raise) ++ rest) h4 placed in
-        let (push_at, q1) = split_arm64 push_fp_lr _ (push4 link stack) head_at in
+        let from = from_head here row in
+        let it = wrapped here own.idx row own.at placed in
+        let (push_at, q1) = split_arm64 push_fp_lr _ (push4 link stack) it.head_at in
         let (slot_at, report_at) = split_arm64 (slot_code v last) _ (slot_mod4 v last) q1 in
         let find = image_base_at 16 17 from ++ load_slot sizes 16 own.idx in
-        let load_is : load ≡ find = got_is sizes from row.symbol own.idx own.at in
-        let load4 : size_of load % 4 ≡ 0 = rw load_is (find_mod4 link stack from own.idx) in
-        let call4 =
-          size_of_join_mod4 load _ load4
-            (size_of_join_mod4 call raise (size_of_emit_mod4 _) (raise_mod4 v)) in
-        let (call_sym_at, rest_at) =
-          split_arm64 (load ++ call ++ raise) rest call4
-            (moved_arm64 {other = base link + from} omega p1) in
-        let (load_at_, c1) = split_arm64 load _ load4 call_sym_at in
-        let (call_at, raise_at) = split_arm64 call raise (size_of_emit_mod4 _) c1 in
-        let after_at =
-          moved_arm64 (past-join load (call ++ raise) _ ∙ past-join call raise _) rest_at in
-        let it = parts row errno _ after_at in
-        let errno60 = errno_takes_60 sizes _ it.errno_at.placed.is_valid in
+        let load_is : load_got_at sizes from row.symbol ≡ find =
+          got_is sizes from row.symbol own.idx own.at in
         enters link stack _ origin has push_at at λ n1 s1.
           fills_slot v last _ (grind_qf only plain) has s1 slot_at λ n2 s2.
             reports v row.is_report last _ (grind_qf only plain) s2 report_at λ n3 s3.
@@ -722,15 +911,16 @@ mod _ (link : Loaded) (stack : Range) where
                   found = own.found;
                   is_valid = grind_qf only small;
                 })
-                (s3.framed.words.0, omega only s3.framed.words.1) (rw load_is at load_at_)
-                (rw load_is at call_at)
+                (s3.framed.words.0, omega only s3.framed.words.1) (rw load_is at it.load_at)
+                (rw load_is at it.call_at)
                 (s3.at
                   ∙ omega only (size_of-join push_fp_lr _,
                       size_of-join (slot_code v last) (report_code row.is_report)))
                 λ n4 s4.
                   let same = s4.meta in
                   let kept = s4.kept in
-                  let back = s4.back ∙ rw (← load_is) refl in
+                  let back : n4.cpu.registers.x 30 ≡ base link + return_from here row =
+                    s4.back ∙ rw (← load_is) (omega only (it.load_size, it.call_size)) in
                   next n4 (record {
                     is_valid = grind_qf only small;
                     at = s4.at;
@@ -756,7 +946,8 @@ mod _ (link : Loaded) (stack : Range) where
                           });
                     holds = λ i lt. s4.x i lt ∙ s3.holds i lt;
                     slot = λ is. rw (kept.sp, kept.bytes) (s3.slot is);
-                    returns_low = rw back (failure_is_low row errno _ errno60 raise_at it);
-                    succeeds = rw back (succeeds row errno _ on_end raise_at it);
-                    fails = rw back (fails row errno _ on_end errno60 raise_at it);
+                    from_wrapper = rw found back;
+                    returns_low = rw back it.ends.1;
+                    succeeds = rw back (succeeds row (errno_in here row) _ on_end it.after);
+                    fails = rw back (rw it.ends.0 at (leaves on_end it.after));
                   })

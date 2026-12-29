@@ -1,0 +1,23 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A Darwin process does only what the shared machine of `RattleThreads` may.
+
+pub mod Links
+pub mod Relation
+pub mod Frame
+pub mod Returning
+pub mod Instructions
+pub mod Calls
+pub mod Threads
+pub mod Pages
+pub mod Waits
+pub mod Rows
+pub mod Writing
+pub mod Failures
+pub mod Transfers
+pub mod Replies
+pub mod Endings
+pub mod Steps
+pub mod Progress
+pub mod Runs

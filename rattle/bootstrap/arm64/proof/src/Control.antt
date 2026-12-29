@@ -825,8 +825,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                   ≡ some after_cpu =
                 grind_qf only (target, fits) in
               step_det {Holds = Reaches _ _ _} (branch_reg br r_acc) (branch_reg br r_acc) _ mid
-                after_cpu p_branch (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f)
-                ok mid_pc
+                after_cpu p_branch (λ w enc. rw (← some-injective _ w enc) (omega, refl)) ok mid_pc
                 (done (after_instruction machine this.host.setting mid after_cpu)
                   (meta.thread ∙ thread) (links routine symbol offset is_item located))
 

@@ -11,7 +11,6 @@ from Rattle.linux.specs.Internal.Executable use IsExecutableOf, IsHost, MayShow,
 from Rattle.linux.specs.Internal.Settings use launched
 from Rattle.linux.specs.Lemmas.Follows.Dispatch use kernel_follows
 from Rattle.linux.specs.Lemmas.Follows.Fairness use middle_run
-from Rattle.linux.specs.Lemmas.Follows.Frame use steps_append
 from Rattle.linux.specs.Lemmas.Follows.InSubset use
     stage_avoids, stage_keeps_to_subset, stage_sees_itself
 from Rattle.linux.specs.Lemmas.Follows.Mapping.Loaded use
@@ -42,7 +41,7 @@ from RattleLanguage.Bytes use range
 from RattleMemory.Memory use ThreadId
 use RattleThreads.Machine as Middle
 from RattleThreads.Machine use Task
-from RattleThreads.Runs use FollowsSource, LooksLike, ProcessSteps, stays
+from RattleThreads.Runs use FollowsSource, LooksLike, ProcessSteps, stays, steps_append
 from RattleX86Process.Proofs.Steps use starts_loose, stays_answerable
 from RattleX86Process.Replies use AllAnswerable, IsLoose
 use X86.Base.Lts

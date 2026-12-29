@@ -1,0 +1,572 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A thread that does not sleep for good has a step, once its stores are in memory.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Decode use decode
+from RattleArm64.Memory use performed
+from RattleArm64.Rights use effect_of
+from RattleArm64.Step use
+    Effect, Registers, Write, acquires, all_read, all_write, exchanged, exchanges, fetch_word,
+    loads, may_load, may_store, permits, releases, stores, value_in
+from RattleArm64.Syntax use Instr, TrapKind, trap
+from RattleArm64.Words use trunc
+from RattleDarwin.Rows use DarwinRow, ResultKind, exit_r, pointer_r, small_r, wide_r, zero_r
+from RattleDarwinProcess.Dyld use
+    LibSysSym, PageProt, PthreadQuery, stack_addr, stack_extent, sym_error, sym_exit, sym_mmap,
+    sym_munmap, sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wait_timeout,
+    sym_os_sync_wake_all, sym_os_sync_wake_any, sym_posix_row, sym_pthread, sym_pthread_create,
+    sym_pthread_detach, sym_pthread_exit, sym_signal, sym_ulock_wait, sym_ulock_wait2,
+    sym_ulock_wake, thread_self
+from RattleDarwinProcess.Follows.Calls use Enters, Worked, asks_for, has_aligned
+from RattleDarwinProcess.Follows.Failures use Failing, both_are_ready, goes
+from RattleDarwinProcess.Follows.Frame use amid, at_own
+from RattleDarwinProcess.Follows.Instructions use same_code, serves_code
+from RattleDarwinProcess.Follows.Links use Links, asks_errno, errno_cell, runs_on
+from RattleDarwinProcess.Follows.Pages use refuses_to_map, refuses_to_unmap
+from RattleDarwinProcess.Follows.Relation use
+    IsHome, Reached, SharedProcess, Tied, area_of, is_known, is_sound, owns
+from RattleDarwinProcess.Follows.Replies use both_are_waiting, has_filled, is_copying, is_filled
+from RattleDarwinProcess.Follows.Returning use finds_room, on_own_memory, reaches, writable_page
+from RattleDarwinProcess.Follows.Rows use keeps_name
+from RattleDarwinProcess.Follows.Threads use detaches_too, ignores_too, is_told, refuses_a_thread
+from RattleDarwinProcess.Follows.Transfers use asks_one, wrapper_calls
+from RattleDarwinProcess.Follows.Waits use refuses_to_wait, stops_too, wakes_too
+from RattleDarwinProcess.Follows.Writing use has_room, may_fill
+from RattleDarwinProcess.LibSystem use
+    WaitCall, accepts_thread, call_room, eintr, einval, enomem, holds_words, int_failed,
+    is_anonymous_map, may_wait, posix_row_of, preserves_aapcs64, result_value, returned_bits,
+    wait_call, wait_errors, wake_call, wakes_every
+from RattleDarwinProcess.Process use
+    Calls, DarwinProcess, DarwinStep, DarwinTask, HasRoom, Works, absent, awaiting, blocked,
+    detaches, ends_process, ends_thread, ignores_pipe, is_asleep_at, is_task_stuck, keeps_pages,
+    own_handle, pages_permit, ready, refuses_pages, refuses_thread, refuses_wait, replies, requests,
+    returns, rights_of_perms, runs, stops_waiting, tells_errno, tells_thread, traps, wakes_threads
+from RattleDarwinProcess.Services use
+    is_on_own_stack, own_service, passes_own, trap_service, wait_service
+from RattleDenotation.Platform use Exchange
+from RattleFunction.Processor use Rights, atomic, plain, reads, updates, writes
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc, pos
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use any, bind, only_if
+from RattleLanguage.Proofs.Options use bind_found
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Buffered, lets_read, lets_write
+from RattleThreads.Kernel use Service, Transfer, pauses, request_for, transfers, wakes
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use advancing, begins, by_user, entered, in_kernel
+from RattleThreads.Runs use one_more, stays
+from native.Bool use all_below_of_forall, eqb, ltb, of_all_below
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ## What the pages permit
+
+mod _ (perms : ℕ → PageProt) where
+  abbrev Reads : Rights → Type 0
+  Reads rights = (address : ℕ) → lets_read rights address ≡ true → (perms address).readable ≡ true
+
+  abbrev Writes : Rights → Type 0
+  Writes rights = (address : ℕ) → lets_write rights address ≡ true → (perms address).writable ≡ true
+
+  reads_all : (rights : Rights) (start size : ℕ)
+      → Reads rights
+      → all_read rights start size ≡ true
+      → all_read (rights_of_perms perms) start size ≡ true
+  reads_all (atomic _) _ _ _ never = absurd (cc only never)
+  reads_all (plain can_read _) start size may allowed =
+      all_below_of_forall size (λ i. (perms (start + i)).readable)
+        λ i low. may (start + i) (of_all_below size (λ i. can_read (start + i)) allowed i low)
+
+  writes_all : (rights : Rights) (start size : ℕ)
+      → Writes rights
+      → all_write rights start size ≡ true
+      → all_write (rights_of_perms perms) start size ≡ true
+  writes_all (atomic _) _ _ _ never = absurd (cc only never)
+  writes_all (plain _ can_write) start size may allowed =
+      all_below_of_forall size (λ i. (perms (start + i)).writable)
+        λ i low. may (start + i) (of_all_below size (λ i. can_write (start + i)) allowed i low)
+
+  loads_all : (rights : Rights) (parts : List Range)
+      → Reads rights
+      → may_load rights parts ≡ true
+      → may_load (rights_of_perms perms) parts ≡ true
+  loads_all _ [] _ _ = refl
+  loads_all rights (part ∷ parts) may allowed =
+      rw (loads_all rights parts may (grind_qf only allowed),
+          reads_all rights part.start part.size may (grind_qf only allowed))
+        refl
+
+  stores_all : (rights : Rights) (parts : List Write)
+      → Writes rights
+      → may_store rights parts ≡ true
+      → may_store (rights_of_perms perms) parts ≡ true
+  stores_all _ [] _ _ = refl
+  stores_all rights (it ∷ later) may allowed =
+      rw (stores_all rights later may (grind_qf only allowed),
+          writes_all rights it.address it.size may (grind_qf only allowed))
+        refl
+
+  pub pages_let : (rights : Rights) (it : Effect)
+      → Reads rights
+      → Writes rights
+      → permits rights it ≡ true
+      → pages_permit perms it ≡ true
+  pages_let rights (loads parts _) can_read _ allowed = loads_all rights parts can_read allowed
+  pages_let rights (stores parts _) _ can_write allowed = stores_all rights parts can_write allowed
+  pages_let (atomic (reads own)) (acquires part _) can_read _ allowed =
+      all_below_of_forall part.size (λ i. (perms (part.start + i)).readable)
+        λ i low. can_read (part.start + i) (grind_qf only (allowed, low))
+  pages_let (atomic (writes _)) (acquires _ _) _ _ never = absurd (cc only never)
+  pages_let (atomic (updates _)) (acquires _ _) _ _ never = absurd (cc only never)
+  pages_let (plain r w) (acquires part _) can_read _ allowed =
+      reads_all (plain r w) part.start part.size can_read allowed
+  pages_let (atomic (writes own)) (releases it _) _ can_write allowed =
+      all_below_of_forall it.size (λ i. (perms (it.address + i)).writable)
+        λ i low. can_write (it.address + i) (grind_qf only (allowed, low))
+  pages_let (atomic (reads _)) (releases _ _) _ _ never = absurd (cc only never)
+  pages_let (atomic (updates _)) (releases _ _) _ _ never = absurd (cc only never)
+  pages_let (plain r w) (releases it _) _ can_write allowed =
+      writes_all (plain r w) it.address it.size can_write allowed
+  pages_let (atomic (updates own)) (exchanges part _ _) can_read can_write allowed =
+      let reads : all_read (rights_of_perms perms) part.start part.size ≡ true =
+        all_below_of_forall part.size (λ i. (perms (part.start + i)).readable)
+          λ i low. can_read (part.start + i) (grind_qf only (allowed, low)) in
+      let writes : all_write (rights_of_perms perms) part.start part.size ≡ true =
+        all_below_of_forall part.size (λ i. (perms (part.start + i)).writable)
+          λ i low. can_write (part.start + i) (grind_qf only (allowed, low)) in
+      rw (reads, writes) refl
+  pages_let (atomic (reads _)) (exchanges _ _ _) _ _ never = absurd (cc only never)
+  pages_let (atomic (writes _)) (exchanges _ _ _) _ _ never = absurd (cc only never)
+  pages_let (plain _ _) (exchanges _ _ _) _ _ never = absurd (cc only never)
+
+can_perform : (id : ThreadId) (it : Effect) (memory : Buffered)
+    → memory.buffers id ≡ []
+    → (done : Registers × Buffered) × (performed id it memory ≡ some done)
+can_perform _ (loads _ _) _ _ = (_, refl)
+can_perform _ (acquires _ _) _ _ = (_, refl)
+can_perform _ (stores _ _) _ _ = (_, refl)
+can_perform _ (releases _ _) _ _ = (_, refl)
+can_perform id (exchanges part new gives) memory empty =
+    let old = value_in memory.ram part in
+    ((gives old, record memory { ram = exchanged part (new old) memory.ram }), rw empty refl)
+
+-- ## Returns
+
+-- The registers of a call's caller once it has got `value`.
+abbrev came_back : Registers → (value : ℕ) → Registers
+came_back before value = record before {
+  pc = trunc 64 (before.x 30);
+  x = λ i. cond (eqb i 0) value (before.x i);
+}
+
+preserves : (before : Registers) (value : ℕ)
+    → ((i : ℕ) → i < 31 → before.x i < 2 ^ 64)
+    → value < 2 ^ 64
+    → preserves_aapcs64 before (came_back before value) ≡ true
+preserves before value words low =
+    let holds : holds_words (came_back before value) ≡ true =
+      all_below_of_forall 31 (λ i. ltb ((came_back before value).x i) (2 ^ 64))
+        λ i small.
+          by_test (eqb i 0) (λ first. rw first (grind_qf only low))
+            λ later. rw later let word = words i small in grind_qf only word in
+    rw holds grind_qf
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} where
+  abbrev CanStep : Type 0
+  CanStep = (next : DarwinProcess) × DarwinStep link.launch p (advancing id) next
+
+  room_after : {before : Registers} {value : ℕ} {next : DarwinProcess}
+      → Worked link left s id before value next
+      → value < 2 ^ 64
+      → HasRoom next.perms before
+  room_after {before} {value} worked low =
+      finds_room worked.busy (reaches reached worked.steps) worked.asked worked.present worked.empty
+        worked.home
+        (worked.answers (came_back before value) (preserves before value worked.home.words low)
+          refl)
+        (refl, refl)
+        (λ i small.
+            by_test (eqb i 0) (λ first. rw first low) λ later. rw later (worked.home.words i small),
+          grind_qf)
+
+  returns_so : {task : DarwinTask} {before : Registers} {value : ℕ} {next : DarwinProcess}
+      → p.tasks id ≡ task
+      → Works link.launch p id task before value next
+      → Worked link left s id before value next
+      → value < 2 ^ 64
+      → CanStep
+  returns_so {task} {before} {value} {next} own works worked low = (_,
+      returns {after = came_back before value} id task (λ _. 0) tied.agrees.both_go_on.0 own works
+        (preserves before value worked.home.words low) (room_after worked low) λ _. omega)
+
+  readable_page :
+      (address : ℕ) → is_known link s.mapped address ≡ true → (p.perms address).readable ≡ true
+  readable_page address known =
+      by_test (link.host.is_loaded address)
+        (λ loaded.
+          let may_read = link.loaded address loaded in
+          grind_qf only (may_read, tied.agrees.layout.loaded address loaded))
+        λ not_loaded.
+          let mapped : s.mapped address ≡ true = grind_qf only (known, not_loaded) in
+          grind_qf only (tied.agrees.layout.in_use address mapped).0
+
+  mod _ {r : Registers} (own : p.tasks id ≡ ready r) (its : s.tasks id ≡ Shared.ready r)
+      (home : IsHome link (area_of link p id) id r) (empty : p.memory.buffers id ≡ []) where
+    -- An instruction of the program's.
+    runs_one :
+        link.launch.table.resolve r.pc ≡ none → link.host.kernel.service_at r ≡ none → CanStep
+    runs_one outside serves =
+        let alive = tied.agrees.both_go_on.1 in
+        let begun = one_more id alive stays (by_user its (begins serves)) in
+        let sound = is_sound link (reaches reached begun) alive id in
+        let (rights, bytes, alone, _, _, _, _) = sound.instruction r [] (at_own s.tasks id _) in
+        let stable = at_own s.stable id s.mapped in
+        elim alone.may_run [
+          | inr (_, may) ↦
+              let far = (link.may_go_back may).0 in absurd (omega only (far, home.is_low.0))
+          | inl run ↦
+              let not_far = (link.code r.pc run.word run.fetched).1 in
+              let (it, is, allowed) =
+                effect_of rights run.instr (record { registers = r; bytes = bytes }) run.runs in
+              let permitted =
+                pages_let p.perms rights it
+                  (λ address may. readable_page address (rw stable at (alone.can_read address may)))
+                  (λ address may.
+                    writable_page tied.agrees address (rw stable at (alone.can_write address may)))
+                  allowed in
+              let ((after, memory), done) = can_perform id it p.memory empty in
+              (_,
+                runs id r after run.instr it memory tied.agrees.both_go_on.0 own
+                  (rw (not_far, same_code tied.agrees run.fetched) run.decoded) is permitted done)
+        ]
+
+    -- A system call goes to the kernel, whose `Links` say where each wrapper calls it from.
+    asks_kernel : {symbol : LibSysSym} {row : DarwinRow}
+        → Enters link.launch p id r symbol
+        → posix_row_of symbol ≡ some row
+        → CanStep
+    asks_kernel {symbol} {row} calls has_row =
+        let alive = tied.agrees.both_go_on.1 in
+        let (it, asked, finds) = asks_one tied reached own its home calls has_row in
+        let sound = is_sound link (reaches reached asked) alive id in
+        let there = at_own s.tasks id (in_kernel r (transfers it) entered) in
+        let kept = (keeps_name row r p.memory.ram finds).1 in
+        let room : HasRoom p.perms r = λ address inside.
+          writable_page tied.agrees address
+            (sound.fills address (rw (there, kept) (rw inside grind_qf))).is_mapped in
+        (_,
+          requests id r symbol row it tied.agrees.both_go_on.0 own
+            (record {
+              found = calls.found;
+              is_aligned = calls.is_aligned;
+              has_room = room;
+              is_drained = calls.is_drained;
+            })
+            has_row (wrapper_calls tied reached own its home calls has_row).2 finds
+            (λ address sent.
+              readable_page address (sound.pins address (rw there (grind_qf only sent))).is_mapped)
+            λ address filled.
+              writable_page tied.agrees address
+                (sound.fills address (rw there (grind_qf only filled))).is_mapped)
+
+    -- A call that may leave the pages as they are has room for its answer from the start.
+    by_call : {symbol : LibSysSym} {value : ℕ} {next : DarwinProcess}
+        → Enters link.launch p id r symbol
+        → next.perms ≡ p.perms
+        → Worked link left s id r value next
+        → value < 2 ^ 64
+        → (Calls link.launch p id r symbol → Works link.launch p id (ready r) r value next)
+        → CanStep
+    by_call calls same worked low works =
+        returns_so own
+          (works (record {
+            found = calls.found;
+            is_aligned = calls.is_aligned;
+            has_room = subst (λ perms. HasRoom perms r) same (room_after worked low);
+            is_drained = calls.is_drained;
+          }))
+          worked low
+
+    -- The kernel may always refuse, and a wake may find nobody.
+    waits_one : {symbol : LibSysSym} {it : WaitCall}
+        → Enters link.launch p id r symbol
+        → wait_call symbol r ≡ some it
+        → CanStep
+    waits_one {symbol} {it} calls waits =
+        by_test (may_wait it) (λ may. go eintr (rw may refl)) λ no_wait. go einval (rw no_wait refl)
+      where
+        go : (error : ℕ) → any (eqb error) (wait_errors false it) ≡ true → CanStep
+        go error is_error =
+            by_call {value = int_failed} calls refl
+              (refuses_to_wait tied reached home own its error calls waits) omega
+              λ calls. refuses_wait symbol it error calls waits is_error refl
+
+    wakes_one : {symbol : LibSysSym} {address : ℕ}
+        → Enters link.launch p id r symbol
+        → wake_call symbol r ≡ some address
+        → CanStep
+    wakes_one {symbol} {address} calls is_wake =
+        let everyone = λ (other : ThreadId). is_asleep_at address (p.tasks other) in
+        by_call {value = 0} calls refl
+          (wakes_too tied reached home own its everyone calls is_wake (λ _ is. is) (inr λ _. refl))
+          omega
+          λ calls.
+            wakes_threads symbol address everyone calls is_wake (λ _ is. is) (inr λ _. refl) refl
+
+    -- What the program asks for is what the kernel serves, and that Darwin's functions take.
+    waits_or_wakes : {symbol : LibSysSym} {service : Service}
+        → Enters link.launch p id r symbol
+        → (elim (wait_call symbol r) [
+          | some it ↦ some (wait_service it)
+          | none ↦
+              bind
+                (wake_call symbol r)
+                λ address. some (wakes address (cond (wakes_every symbol r) none (some 1)))
+        ])
+          ≡ some service
+        → CanStep
+    waits_or_wakes {symbol} calls is =
+        by_option (wait_call symbol r)
+          (λ no_wait.
+            let (_, is_wake, _) = bind_found (wake_call symbol r) _ (rw no_wait at is) in
+            wakes_one calls is_wake)
+          λ _ waits. waits_one calls waits
+
+    calls_one : (symbol : LibSysSym) → Enters link.launch p id r symbol → CanStep
+    calls_one = by_symbol
+      where
+        serves : {symbol : LibSysSym}
+            → Enters link.launch p id r symbol
+            → posix_row_of symbol ≡ none
+            → (service : Service) × (own_service link.setup symbol r ≡ some service)
+        serves calls no_row = asks_for tied reached its home calls.found no_row calls.is_aligned
+
+        low_handle : own_handle link.launch r < 2 ^ 64
+        low_handle = omega
+
+        is_main_thread : {query : PthreadQuery} {service : Service}
+            → only_if (eqb r.tpidrro link.setup.main_pointer && passes_own link.setup r) pauses
+              ≡ some service
+            → accepts_thread query (r.x 0) (own_handle link.launch r) ≡ true
+        is_main_thread {query = thread_self} _ = refl
+        is_main_thread {query = stack_addr} is =
+            let same = link.handle_of r.tpidrro in grind_qf only (is, same)
+        is_main_thread {query = stack_extent} is =
+            let same = link.handle_of r.tpidrro in grind_qf only (is, same)
+
+        by_symbol : (it : LibSysSym) → Enters link.launch p id r it → CanStep
+        by_symbol sym_error calls = absurd (cc only ((serves calls refl).1))
+        by_symbol (sym_posix_row idx) calls =
+            by_option (posix_row_of (sym_posix_row idx))
+              (λ no_row. absurd (cc only ((serves calls no_row).1)))
+              λ row is_row. asks_kernel calls is_row
+        by_symbol sym_mmap calls =
+            let anonymous : is_anonymous_map r ≡ true = grind_qf only ((serves calls refl).1) in
+            by_call calls refl (refuses_to_map tied reached own its home enomem calls anonymous)
+              omega λ calls. refuses_pages enomem calls anonymous
+        by_symbol sym_munmap calls =
+            by_call calls refl
+              (refuses_to_unmap tied reached own its home {value = int_failed} enomem calls) omega
+              λ calls. keeps_pages enomem calls refl
+        by_symbol (sym_pthread thread_self) calls =
+            by_call calls refl (is_told tied reached own its home thread_self calls refl) low_handle
+              λ calls. tells_thread thread_self calls refl refl
+        by_symbol (sym_pthread stack_addr) calls =
+            by_call calls refl (is_told tied reached own its home stack_addr calls λ _. refl)
+              link.is_low.1
+              λ calls'.
+                tells_thread stack_addr calls'
+                  (is_main_thread {query = stack_addr} (serves calls refl).1) λ _. refl
+        by_symbol (sym_pthread stack_extent) calls =
+            by_call calls refl (is_told tied reached own its home stack_extent calls λ _. refl)
+              (let low = link.is_low.1 in omega only low)
+              λ calls'.
+                tells_thread stack_extent calls'
+                  (is_main_thread {query = stack_extent} (serves calls refl).1) λ _. refl
+        by_symbol sym_signal calls =
+            let asks = (serves calls refl).1 in
+            by_call calls refl (ignores_too tied reached own its home {value = 0} calls) omega
+              λ calls. ignores_pipe calls (grind_qf only asks) (grind_qf only asks)
+        by_symbol sym_pthread_create calls =
+            let asks = (serves calls refl).1 in
+            by_call calls refl
+              (refuses_a_thread tied reached own its home {value = 35} calls λ never. cc only never)
+              omega λ calls. refuses_thread calls (grind_qf only asks) λ never. cc only never
+        by_symbol sym_pthread_detach calls =
+            let asks = (serves calls refl).1 in
+            let same = link.handle_of r.tpidrro in
+            by_call calls refl (detaches_too tied reached own its home {value = 0} calls) omega
+              λ calls. detaches calls (grind_qf only (asks, same))
+        by_symbol sym_pthread_exit calls =
+            let asks = (serves calls refl).1 in
+            let on_own : is_on_own_stack link.setup.main_pointer r ≡ true = grind_qf only asks in
+            (_,
+              ends_thread id r false tied.agrees.both_go_on.0 own
+                (record {
+                  found = calls.found;
+                  is_aligned = calls.is_aligned;
+                  has_room = λ address inside.
+                      let mine = on_own_memory p (rw own refl) home on_own address inside in
+                      grind_qf only (tied.agrees.layout.owned id address mine).0;
+                  is_drained = calls.is_drained;
+                })
+                λ first. grind_qf only (home.is_main, first, on_own, link.main_pointer.0))
+        by_symbol sym_exit calls = (_, ends_process id r tied.agrees.both_go_on.0 own calls.found)
+        by_symbol sym_ulock_wait calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_ulock_wait2 calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_ulock_wake calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_os_sync_wait calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_os_sync_wait_deadline calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_os_sync_wait_timeout calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_os_sync_wake_any calls = waits_or_wakes calls (serves calls refl).1
+        by_symbol sym_os_sync_wake_all calls = waits_or_wakes calls (serves calls refl).1
+
+is_trap : (instr : Instr) {service : Service}
+    → trap_service instr ≡ some service
+    → (kind : TrapKind) × (code : ℕ) × (instr ≡ trap kind code)
+is_trap (trap kind code) _ = (kind, code, refl)
+is_trap _ never = absurd (cc only never)
+
+refusal_fits : (kind : ResultKind)
+    → (trunc (returned_bits kind) (result_value kind (negsuc 0)) ≡ result_value kind (negsuc 0))
+      × (result_value kind (negsuc 0) < 2 ^ 64)
+refusal_fits exit_r = (refl, omega)
+refusal_fits zero_r = (refl, omega)
+refusal_fits small_r = (refl, omega)
+refusal_fits wide_r = (refl, omega)
+refusal_fits pointer_r = (refl, omega)
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} where
+  runs_alone : {r : Registers}
+      → p.tasks id ≡ ready r
+      → s.tasks id ≡ Shared.ready r
+      → IsHome link (area_of link p id) id r
+      → p.memory.buffers id ≡ []
+      → CanStep tied reached {id = id}
+  runs_alone {r} own its home empty =
+      by_option (link.launch.table.resolve r.pc)
+        (λ outside.
+          let serves = serves_code {link = link} {r = r} home.is_low.0 outside in
+          by_option (link.host.kernel.service_at r)
+            (runs_one tied reached own its home empty outside)
+            λ service is.
+              let (instr, found, traps_so) =
+                bind_found (bind (fetch_word link.host.image r.pc) decode) _ (sym serves ∙ is) in
+              let (word, fetched, decoded) = bind_found (fetch_word link.host.image r.pc) _ found in
+              let (kind, code, same) = is_trap instr traps_so in
+              let not_far = (link.code r.pc word fetched).1 in
+              (_,
+                traps id r kind code tied.agrees.both_go_on.0 own
+                  (rw (not_far, same_code tied.agrees fetched) (decoded ∙ ap some same))))
+        λ symbol found. calls_one tied reached own its home empty symbol (record {
+          found = found;
+          is_aligned = has_aligned tied reached its home found;
+          is_drained = empty;
+        })
+
+  -- The wrapper of a failed call.
+  goes_on_failing : {r : Registers}
+      → p.tasks id ≡ ready r
+      → Failing link p s id r (left id)
+      → CanStep tied reached {id = id}
+  goes_on_failing {r} own failing =
+      let failed = failing.failed in
+      let before = failing.before in
+      elim (goes tied reached own failing) [
+        | asks_errno at_errno same _ ↦
+            let room : HasRoom p.perms r =
+              subst
+                (λ (sp : ℕ).
+                  (address : ℕ)
+                  → in_range (range (sp - call_room) call_room) address ≡ true
+                  → (p.perms address).writable ≡ true)
+                (sym same.0)
+                (has_room (amid tied id) reached failed.its failed.empty failed.present failed.home
+                  failed.asked) in
+            (_,
+              returns {after = came_back r (link.launch.errno_of r.tpidrro)} id (ready r) (λ _. 0)
+                tied.agrees.both_go_on.0 own
+                (tells_errno (record {
+                  found = at_errno;
+                  is_aligned = rw same.0 failed.asked.is_aligned;
+                  has_room = room;
+                  is_drained = failed.empty;
+                }))
+                (preserves r (link.launch.errno_of r.tpidrro) failing.home.words
+                  failing.home.low_errno)
+                room λ _. omega)
+        | runs_on word instr parts gives fetched decoded is allowed _ ↦
+            let not_far = (link.code r.pc word fetched).1 in
+            let permitted =
+              pages_let p.perms
+                (plain
+                  (λ a. link.host.is_loaded a || in_range (errno_cell link.launch before.tpidrro) a)
+                  λ _. false)
+                (loads parts gives)
+                (λ address may.
+                  by_test (link.host.is_loaded address)
+                    (λ loaded. readable_page tied reached {id = id} address (rw loaded refl))
+                    λ apart.
+                      let mine : owns link p id address ≡ true =
+                        grind_qf only (failed.present, failed.home.holds_errno, apart, may) in
+                      grind_qf only (tied.agrees.layout.owned id address mine).0)
+                (λ _ never. absurd (cc only never)) allowed in
+            let ((after, memory), done) =
+              can_perform id (loads parts gives) p.memory failed.empty in
+            (_,
+              runs id r after instr (loads parts gives) memory tied.agrees.both_go_on.0 own
+                (rw (not_far, same_code tied.agrees fetched) decoded) is permitted done)
+      ]
+
+  -- The kernel may refuse any call that it was asked for.
+  gets_refused : {before : Registers} {row : DarwinRow} {it : Transfer} {sent : List (List ℕ)}
+      → p.tasks id ≡ awaiting row it sent before
+      → CanStep tied reached {id = id}
+  gets_refused {before} {row} {it} {sent} own =
+      let event : Exchange = record {
+        request = request_for it sent;
+        received = [];
+        result = negsuc 0;
+      } in
+      let waiting = both_are_waiting tied own in
+      let there = reaches reached (has_filled tied reached own event refl refl refl) in
+      let busy = is_filled tied reached own event refl refl refl in
+      let its = is_copying tied reached own event refl refl refl in
+      let value = result_value row.result (negsuc 0) in
+      let (same_value, low) = refusal_fits row.result in
+      let may_fill_there = may_fill busy there its waiting.empty in
+      (_,
+        returns {after = came_back before value} id (awaiting row it sent before) (λ _. 0)
+          tied.agrees.both_go_on.0 own
+          (replies event refl refl refl
+            (λ address inside.
+              writable_page busy.agrees address
+                (may_fill_there address (grind_qf only inside)).is_mapped)
+            same_value)
+          (preserves before value waiting.home.words low)
+          (has_room busy there its waiting.empty (rw own refl) waiting.home waiting.asked)
+          λ _. omega)
+
+  pub can_go :
+      p.memory.buffers id ≡ [] → is_task_stuck (p.tasks id) ≡ false → CanStep tied reached {id = id}
+  can_go empty awake = by_task (p.tasks id) refl
+    where
+      by_task : (task : DarwinTask) → p.tasks id ≡ task → CanStep tied reached {id = id}
+      by_task absent own = absurd (cc only (rw own at awake))
+      by_task (ready r) own = elim (both_are_ready tied own) [
+        | inl (its, home) ↦ runs_alone own its home empty
+        | inr failing ↦ goes_on_failing own failing
+      ]
+      by_task (blocked it is_woken before) own =
+          returns_so tied reached {value = 0} own (stops_waiting omega)
+            (stops_too tied (pos 0) reached own) omega
+      by_task (awaiting row it sent before) own = gets_refused own

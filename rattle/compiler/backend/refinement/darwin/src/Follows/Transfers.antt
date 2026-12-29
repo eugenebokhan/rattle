@@ -1,0 +1,166 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The calls that a wrapper makes: what they send, and what they receive when they succeed.
+
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleArm64.Step use Registers
+from RattleDarwin.Rows use DarwinRow
+from RattleDarwinProcess.Dyld use LibSysSym
+from RattleDarwinProcess.Follows.Calls use Enters, is_served
+from RattleDarwinProcess.Follows.Frame use amid, at_other, at_own, goes_quietly, is_back
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Followed, IsHome, Reached, SharedProcess, Tied, area_of, both_wait, goes_on, is_sound
+from RattleDarwinProcess.Follows.Returning use reaches
+from RattleDarwinProcess.LibSystem use posix_row_of, transfer_at
+from RattleDarwinProcess.Process use DarwinProcess, awaiting, ready
+from RattleDarwinProcess.Services use on_the_way
+from RattleDenotation.Platform use Event, requested
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Options use only_if
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned, seen_by
+from RattleThreads.Kernel use Transfer, finds_transfer, in_ranges, request_for, sent_from, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use
+    advancing, asking, by_user, entered, enters, holding, in_kernel, other_step, with_task
+from RattleThreads.Proofs.Protocol use same_sent
+from RattleThreads.Runs use IsSound, ProcessSteps, kernel_step, stays, steps_append, then_steps
+from native.Bool use eqb, leb
+from std.Bool use false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use get_or, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+    (tied : Tied link left p s) (reached : Reached link s) {id : ThreadId} {before : Registers}
+    (own : p.tasks id ≡ ready before) (its : s.tasks id ≡ Shared.ready before)
+    (home : IsHome link (area_of link p id) id before) {symbol : LibSysSym}
+    (calls : Enters link.launch p id before symbol) {row : DarwinRow}
+    (has_row : posix_row_of symbol ≡ some row) where
+  alive : s.ended ≡ none
+  alive = tied.agrees.both_go_on.1
+
+  drained : s.memory.buffers id ≡ []
+  drained = tied.agrees.same_buffers id ∙ calls.is_drained
+
+  pub wrapper_calls :
+      (link.host.kernel.service_at before ≡ some (finds_transfer (transfer_at row before)))
+      × (before.x 30 ≡ link.setup.call_site row)
+      × (row.exits ≡ false)
+  wrapper_calls =
+      let (service, served) = is_served tied reached its home calls.found in
+      let below : leb on_the_way before.pc ≡ false = grind_qf only home.is_low.0 in
+      let asks : link.host.kernel.service_at before
+          ≡ only_if (not row.exits && eqb (before.x 30) (link.setup.call_site row))
+              (finds_transfer (transfer_at row before)) =
+        link.serves before ∙ rw (below, calls.found, has_row, calls.is_aligned) refl in
+      by_test (not row.exits && eqb (before.x 30) (link.setup.call_site row))
+        (λ there. (asks ∙ rw there refl, grind_qf only there, grind_qf only there))
+        λ elsewhere. absurd (cc only (rw elsewhere at asks, served))
+
+  abbrev pub in_call : Transfer → SharedProcess link
+  in_call it = with_task s id (in_kernel before (transfers it) entered)
+
+  sees_same : (it : Transfer)
+      → IsSound link.host (in_call it) id
+      → (address : ℕ) → in_ranges it.sent address ≡ true
+      → p.memory.ram address ≡ seen_by s.memory id address
+  sees_same it sound address sent =
+      let may =
+        sound.pins address
+          (rw (at_own s.tasks id (in_kernel before (transfers it) entered)) (grind_qf only sent)) in
+      tied.agrees.same_ram address may.is_mapped ∙ rw drained refl
+
+  -- The kernel finds the same transfer in both memories.
+  pub asks_one :
+      (it : Transfer) × ProcessSteps link.host s [ advancing id ] (in_call it)
+      × (transfer_at row before p.memory.ram ≡ some it)
+  asks_one = (found, entered_so,
+      sound.is_found before found (transfer_at row before)
+        (at_own s.tasks id (in_kernel before (transfers found) entered)) wrapper_calls.0
+        p.memory.ram (sees_same found sound))
+    where
+      found : Transfer
+      found =
+          get_or (transfer_at row before (seen_by s.memory id))
+            (record { name = ""; arguments = []; sent = []; unshown = 0; filled = []; lent = none })
+
+      entered_so : ProcessSteps link.host s [ advancing id ] (in_call found)
+      entered_so = then_steps id alive (by_user its (enters wrapper_calls.0)) stays
+
+      sound : IsSound link.host (in_call found) id
+      sound = is_sound link (reaches reached entered_so) alive id
+
+  mod _ {it : Transfer} (finds : transfer_at row before p.memory.ram ≡ some it) where
+    has_asked : ProcessSteps link.host s [ advancing id ] (in_call it)
+    has_asked =
+        let (found, entered_so, same) = asks_one in
+        subst (λ (it : Transfer). ProcessSteps link.host s [ advancing id ] (in_call it))
+          (some-injective _ _ (sym same ∙ finds)) entered_so
+
+    abbrev sent : List (List ℕ)
+    sent = sent_from p.memory.ram it
+
+    same_bytes : sent_from (seen_by s.memory id) it ≡ sent
+    same_bytes =
+        let sound = is_sound link (reaches reached has_asked) alive id in
+        same_sent (seen_by s.memory id) p.memory.ram it.sent
+          λ address among. sym (sees_same it sound address among)
+
+    pub asks_too : Followed link left s (advancing id) (record p {
+      tasks = assigned p.tasks id (awaiting row it (sent_from p.memory.ram it) before);
+      trace = p.trace ++ [ requested id (request_for it (sent_from p.memory.ram it)) ];
+    })
+    asks_too =
+        let first = in_kernel before (transfers it) entered in
+        let second = in_kernel before (transfers it) (holding sent) in
+        let third = in_kernel before (transfers it) (asking sent) in
+        let task = awaiting row it sent before in
+        let gathered : ProcessSteps link.host (in_call it) _ (with_task (in_call it) id second) =
+          subst
+            (λ (sent : List (List ℕ)).
+              ProcessSteps link.host (in_call it) [ other_step ]
+                (with_task (in_call it) id (in_kernel before (transfers it) (holding sent))))
+            same_bytes (kernel_step alive (at_own s.tasks id first) Shared.gathers) in
+        record {
+          labels = _;
+          now = _;
+          steps = steps_append has_asked (
+              steps_append gathered
+                (kernel_step alive (at_own (assigned s.tasks id first) id second) Shared.sends));
+          still_left = assigned left id link.longest;
+          related = goes_on (
+              is_back
+                (goes_quietly (amid tied id) reached (rw own refl, rw (at_own p.tasks id task) refl)
+                  (λ other differ. (at_other p.tasks id other task differ,
+                    let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl, refl))
+                  (λ _. inl refl) tied.agrees.same_ram tied.agrees.same_buffers
+                  (ap (λ (trace : List Event). trace ++ [ requested id (request_for it sent) ])
+                      tied.agrees.same_trace,
+                    tied.agrees.same_ledger)
+                  tied.agrees.is_set_up)
+                (rw (at_own p.tasks id task,
+                    at_own (assigned (assigned s.tasks id first) id second) id third)
+                  (both_wait home
+                    (record {
+                      symbol = symbol;
+                      found = calls.found;
+                      has_row = has_row;
+                      no_exit = wrapper_calls.2;
+                      is_aligned = calls.is_aligned;
+                      from_wrapper = wrapper_calls.1;
+                      bytes = p.memory.ram;
+                      asks = finds;
+                      apart =
+                          ((is_sound link (reaches reached has_asked) alive id).lends before it
+                            (at_own s.tasks id first)).1;
+                    })
+                    calls.is_drained)));
+          advances = λ other.
+              by_test (eqb other id) (λ same. inl (grind_qf only same))
+                λ differ. inr (grind_qf only differ, λ its. absurd (grind_qf only (differ, its)));
+          lands = λ _ never. absurd (cc only never);
+        }

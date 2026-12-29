@@ -14,14 +14,14 @@ from RattleDarwinProcess.Dyld use
     LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait,
     sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread,
     sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_signal, thread_self
-from RattleDarwinProcess.LibSystem use efault, eintr, einval, enomem, preserves_aapcs64, wait_errors
-from RattleDarwinProcess.Services use
-    OwnAnswer, Setup, call_room, gone_back, own_service, spoils, transfer_at, trap_service
+from RattleDarwinProcess.LibSystem use
+    call_room, efault, eintr, einval, enomem, preserves_aapcs64, transfer_at, wait_errors
+from RattleDarwinProcess.Services use OwnAnswer, Setup, gone_back, own_service, spoils, trap_service
 from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind
 from RattleThreads.Kernel use
-    Service, Transfer, claims_stack, ends_process, ends_thread, maps, pauses, sets_up,
+    LentStack, Service, Transfer, claims_stack, ends_process, ends_thread, maps, pauses, sets_up,
     starts_thread, waits, wakes
 from RattleThreads.Operands use path_size
 from native.Bool use eqb
@@ -42,8 +42,11 @@ passing words = record {
   fpcr = 0;
   fpsr = 0;
   tpidrro = 0;
-  exclusive = none;
 }
+
+-- Every call may use the stack right below SP.
+abbrev lent : Option LentStack
+lent = some (record { bytes = range (0x8000 - call_room) call_room; returns_to = none })
 
 abbrev transfer : String → (words : List ℕ) (bytes : ℕ → ℕ) → Option Transfer
 transfer name words bytes = bind (darwin_row name) λ row. transfer_at row (passing words) bytes
@@ -57,7 +60,7 @@ pub open_reads_its_mode :
       sent = [ range 0x8000 8, range 0x9000 3 ];
       unshown = 1;
       filled = [];
-      lent = none;
+      lent = lent;
     })
 unfolding path_size
 open_reads_its_mode = refl
@@ -70,7 +73,7 @@ pub read_fills :
       sent = [];
       unshown = 0;
       filled = [ range 0x9000 3 ];
-      lent = none;
+      lent = lent;
     })
 read_fills = refl
 
@@ -83,7 +86,7 @@ pub kevent_counts_structures :
       sent = [];
       unshown = 0;
       filled = [ range 0x9000 64 ];
-      lent = none;
+      lent = lent;
     })
 kevent_counts_structures = refl
 
@@ -96,7 +99,7 @@ pub accept_reads_its_room :
       sent = [ range 0x8800 4 ];
       unshown = 0;
       filled = [ range 0x9000 128, range 0x8800 4 ];
-      lent = none;
+      lent = lent;
     })
 accept_reads_its_room = refl
 
@@ -109,7 +112,9 @@ setup = record {
   main_stack = range 0x104000 0x7f0000;
   known_stack = range 0x104000 0x800000;
   handle_of = λ thread_pointer. thread_pointer + 77;
+  main_pointer = 0;
   new_handle = 0x60000;
+  call_site = λ _. 0x4000;
   failure_size = λ _. 0;
 }
 
@@ -188,13 +193,13 @@ refuses_bad_words = (refl, refl, refl)
 
 -- On its way back, a call may have changed what lies below SP, as far down as its room goes.
 pub uses_the_stack_below_sp :
-    map (spoils (passing [])) [ 0x8000, 0x7fff, 0x8000 - call_room, 0x8000 - call_room - 1 ]
+    map (spoils 0 (passing [])) [ 0x8000, 0x7fff, 0x8000 - call_room, 0x8000 - call_room - 1 ]
     ≡ [ false, true, true, false ]
 uses_the_stack_below_sp = refl
 
 -- A new thread's first calls run on libpthread's stack for it, which no Rattle pointer reaches.
 pub own_stack_is_private :
-    map (spoils (record (passing []) { tpidrro = 0x9000 })) [ 0x8000, 0x7fff, 0x7000 ]
+    map (spoils 0 (record (passing []) { tpidrro = 0x9000 })) [ 0x8000, 0x7fff, 0x7000 ]
     ≡ [ false, false, false ]
 own_stack_is_private = refl
 

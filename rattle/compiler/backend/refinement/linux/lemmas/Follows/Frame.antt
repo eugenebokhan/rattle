@@ -104,15 +104,6 @@ filled_is_awake (in_kernel _ (waits _ _ _) (asleep _)) _ never = absurd (false�
 filled_is_awake (in_kernel _ (waits _ _ _) _) _ _ = refl
 filled_is_awake _ _ _ = refl
 
-pub steps_append :
-    {processor : Processor} {host : Middle.Host processor} {a b c : Middle.Process processor}
-    {first second : List Middle.Label}
-    → ProcessSteps host a first b
-    → ProcessSteps host b second c
-    → ProcessSteps host a (first ++ second) c
-steps_append stays rest = rest
-steps_append (then_steps id alive one more) rest = then_steps id alive one (steps_append more rest)
-
 pub numbers_length : (bytes : List Byte) → length (numbers bytes) ≡ length bytes
 numbers_length [] = refl
 numbers_length (_ ∷ rest) = grind_qf (numbers_length rest)

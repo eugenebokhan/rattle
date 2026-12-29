@@ -21,19 +21,22 @@ from Rattle.object.types use
     Start, contents-Contents as Kinds, symbol-Runtime as Runtime, symbol-Symbol as Symbol
 from Rattle.runtime.specs.Inputs use bounds_symbol
 from RattleArm64.Processor use arm64, code_bytes
+from RattleArm64.Step use fetch_word
 from RattleArm64.Syntax use brk, trap, udf
+from RattleArm64.Words use read_le
 from RattleBehavior.Locals use layout_of_local
 from RattleDarwin.Rows use DarwinRow, darwin_rows
-from RattleDarwinProcess.Dyld use prot_rw, slid_range
+from RattleDarwinProcess.Dyld use prot_rw, prot_rx, slid_range
+from RattleDarwinProcess.Launch use
+    DarwinLaunch, first_image, first_permissions, first_ram, initial_byte, is_valid_launch,
+    main_stack, sealed_read_only, zero_filled
 from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size
-from RattleDarwinProcess.Process use
-    DarwinLaunch, image_of_process, init_process, is_valid_launch, zero_filled
-from RattleFunction.Function use CallSite
+from RattleDarwinProcess.Process use code_word
 from RattleFunction.Processor use Image, Processor, function
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Layout use Layout
-from RattleLanguage.Options use bind, only_if
+from RattleLanguage.Options use bind, is_some, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 from RattleLanguage.Syntax use StaticId, int, u8
 from RattleLanguage.Target use apple_arm64
@@ -62,19 +65,20 @@ from RattleMini.Symbols use symbol_at
 use RattleMiniArm64.Code as A64
 from RattleMiniArm64.Control use compiled, function_code
 from RattleMiniArm64.Directory use
-    calls_made, end_of_image, in_pages_16k, offset_of, start_of, text_end
+    calls_made, end_of_image, file_end, in_pages_16k, offset_of, start_of, text_end
 from RattleMiniArm64.Linker use
     Job, bytes_for, bytes_from_pieces, bytes_from_words, is_whole, items, jobs, jobs_in, linkedit,
     macho, padding, piece, piece_count, piece_for, pointers
 from RattleMiniArm64.MachO use
-    bound_imports, got_entries, got_page_bytes, header_page, linkedit_layout, macho_file_from
+    bound_imports, got_entries, got_page_bytes, header_page, linkedit_layout, macho_file_from,
+    payload
 use RattleMiniArm64.Program
 from RattleMiniArm64.Program use
     as_contents, code_for, define, is_complete, may_keep, runtime_or_nothing
 from RattleMiniArm64.Runtime use
     as_def, calls_among, map_pages_code, remap_pages_code, row_code, row_definition,
     runtime_definitions, spawn_code, start_code, unmap_pages_code, wait_code, wake_code
-from RattleMiniArm64Proof.Footprint use data_end
+from RattleMiniArm64Proof.Footprint use data_end, is_loaded, is_loaded_writable
 from RattleMiniArm64Proof.Host use Host, Linkage, RuntimeLinked, mini_abi
 from RattleMiniArm64Proof.InputBounds use strings
 from RattleMiniArm64Proof.Placed use AtArm64, loaded_code
@@ -92,10 +96,11 @@ from RattleMiniProof.Link.Pieces use
 from RattleMiniProof.Link.Sections use padded
 from RattleMiniProof.Link.Slots use IsRun, contents_at
 from RattleMiniProof.Machine.Placed use has_size
-from RattleTrees.Tree use pure
-from native.Bool use eqb
-from native.List use get_elem?, get_or, length, length-append, length-replicate, replicate
-from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from native.Bool use all_below, all_below_of_forall, eqb, of_all_below
+from native.List use
+    drop, get_elem?, get_or, get_or-drop, get_or-take, length, length-append, length-replicate,
+    replicate
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some, some-injective
@@ -607,8 +612,7 @@ mod _ (hints : Hints) (dest : Destination) (published : List ℕ) where
       macho_file_from dest hints.sizes (calls_made hints) (offset_of hints (Symbol.Runtime Start))
         published
 
--- A signed image may have a new header and link-edit segment. The instructions
--- from the successful build must still occupy the same range.
+-- A signed image may have a new header and link-edit segment, and nothing else is new.
 pub record Loaded : Type 0 where
   pub source : Source
   pub ids : List ℕ
@@ -617,15 +621,12 @@ pub record Loaded : Type 0 where
   pub pieces : List (List ℕ)
   pub published : List ℕ
   pub launch : DarwinLaunch
-  pub sees_returns : Bool
   pub built : Built source ids hints dest pieces
   pub valid : is_valid_launch dest (executable hints dest published) launch ≡ true
   pub arm : source.declarations.target ≡ apple_arm64
-  pub small : end_of_image hints.sizes ≤ 2 ^ 31
-  pub text : (a : ℕ)
-      → darwin_page_size ≤ a
-      → a < darwin_page_size + hints.sizes.text
-      → get_or published a 0 ≡ get_or (bytes_from_pieces pieces) a 0
+  pub preserved :
+      payload (file_end hints.sizes) (bytes_from_pieces pieces)
+      ≡ payload (file_end hints.sizes) published
 
 -- Only descriptors and tables in Data are exposed as immutable relocated bytes.
 abbrev pub is_table_entry : Item → Bool
@@ -644,8 +645,31 @@ mod _ (link : Loaded) where
       Sections link.source link.ids link.hints link.dest (bytes_from_pieces link.pieces)
   checked = sections link.source link.ids link.hints link.dest link.pieces link.built
 
+  pub is_small : end_of_image link.hints.sizes ≤ 2 ^ 31
+  unfolding is_whole
+  is_small = grind_qf only checked.whole
+
+  pub same_byte : (a : ℕ)
+      → darwin_page_size ≤ a
+      → a < file_end link.hints.sizes
+      → get_or link.published a 0 ≡ get_or (bytes_from_pieces link.pieces) a 0
+  same_byte a low high =
+      sym (at_offset link.published)
+      ∙ ap (λ bytes. get_or bytes (a - darwin_page_size) 0) (sym link.preserved)
+      ∙ at_offset (bytes_from_pieces link.pieces)
+    where
+      at_offset : (bytes : List ℕ)
+          → get_or (payload (file_end link.hints.sizes) bytes) (a - darwin_page_size) 0
+            ≡ get_or bytes a 0
+      at_offset bytes =
+          let i = a - darwin_page_size in
+          get_or-take (file_end link.hints.sizes - darwin_page_size) (drop darwin_page_size bytes) i
+            0 (omega only (low, high))
+          ∙ get_or-drop darwin_page_size bytes i 0
+          ∙ ap (λ n. get_or bytes n 0) (omega only low)
+
   abbrev initial : Image
-  initial = image_of_process (init_process file link.launch)
+  initial = first_image file link.launch
 
   -- The loader supplies the input strings and vectors directly on the stack.
   -- The six bounds have an ordinary slot in the image.
@@ -872,25 +896,85 @@ mod _ (link : Loaded) where
   same_code =
       fun_ext λ a. by_test (in_range initial.code a) (λ inside. rw inside) λ outside. rw outside
 
+  -- An instruction is loaded as the file has it, and is no function of libSystem's.
+  pub record IsLoaded (pc word : ℕ) : Type 0 where
+    pub loads :
+        code_word (first_permissions file link.launch) (first_ram file link.launch) pc ≡ some word
+    pub is_ours : in_range link.launch.table.island pc ≡ false
+    pub is_low : pc < 2 ^ 47
+    pub is_text :
+        (i : ℕ) → i < 4 → in_range (slid_range link.launch.slide file.text) (pc + i) ≡ true
+
+  pub linked_word : (pc word : ℕ) → fetch_word image pc ≡ some word → IsLoaded pc word
+  linked_word pc word fetched =
+      let ram = first_ram file link.launch in
+      let inside : (i : ℕ)
+          → i < 4
+          → in_range (slid_range link.launch.slide file.text) (pc + i) ≡ true =
+        λ i low.
+          let all : all_below 4
+                (λ i. in_range image.code (pc + i) && is_some (image.bytes (pc + i)))
+              ≡ true =
+            grind_qf only fetched in
+          grind_qf only (
+            of_all_below 4 (λ i. in_range image.code (pc + i) && is_some (image.bytes (pc + i))) all
+              i low) in
+      let perms : (i : ℕ) → i < 4 → first_permissions file link.launch (pc + i) ≡ prot_rx =
+        λ i low. grind_qf only (inside i low, link.valid) in
+      let byte : (i : ℕ) → i < 4 → image.bytes (pc + i) ≡ some (ram (pc + i)) = λ i low.
+        let readable =
+          (sealed_read_only link.dest file link.launch link.valid (pc + i)
+            (grind_qf only (inside i low))).0 in
+        let same : image.bytes (pc + i) ≡ initial.bytes (pc + i) = rw (inside i low) refl in
+        same ∙ ap (λ readable. cond readable (some (ram (pc + i))) none) readable in
+      let small = initial_byte link.dest file link.launch link.valid in
+      let start : pc + 0 ≡ pc = omega in
+      let first : image.bytes pc ≡ some (ram pc) = rw start at (byte 0 omega) in
+      let aligned : pc % 4 ≡ 0 = grind_qf only fetched in
+      let word_is : word ≡ read_le 4 ram pc = grind_qf only (fetched, first, byte 1 omega,
+        byte 2 omega, byte 3 omega, small pc, small (pc + 1), small (pc + 2), small (pc + 3)) in
+      record {
+        loads =
+            rw (aligned,
+                all_below_of_forall 4
+                  (λ i. (first_permissions file link.launch (pc + i)).executable)
+                  λ i low. rw (perms i low) refl)
+              (ap some (sym word_is));
+        is_ours = grind_qf only (rw start at (inside 0 omega), link.valid);
+        is_low = grind_qf only (rw start at (inside 0 omega), link.valid);
+        is_text = inside;
+      }
+
+  -- `_pthread_create` leaves the new thread's id here. The code never reads it.
+  abbrev pub handle_cell : Range
+  handle_cell = range (base + start_of link.hints.sizes Tables) 8
+
+  -- What the code may access from its start.
+  abbrev pub may_load : (address : ℕ) → Bool
+  may_load address = is_loaded file link.launch address && not (in_range handle_cell address)
+
+  abbrev pub may_store : (address : ℕ) → Bool
+  may_store address =
+      is_loaded_writable file link.launch address && not (in_range handle_cell address)
+
   pub places_fit : (item : Item) (offset : ℕ)
       → places link.hints item ≡ some offset
       → offset < 2 ^ 31 × base + offset + 8 < 2 ^ 47
   places_fit item offset found =
       let within = (fits link.source link.ids link.hints link.dest checked item offset found).2 in
-      let low = data_end file link.launch link.dest link.valid in
-      omega only (within, link.small, low)
+      let low = data_end file link.launch link.dest link.valid in omega only (within, is_small, low)
 
   -- Stage 0 initializes X28 to zero for the main thread.
   abbrev pub host : Host base
   host = record {
     places = places link.hints;
-    sees_returns = link.sees_returns;
+    main_pointer = link.launch.thread_pointer;
     setting = record {
       image = image;
       program = Program.program_of link.source link.ids;
       -- Only the part below the entry SP is available for call frames.
       stack =
-          let bottom = (init_process file link.launch).loaded.stack.start in
+          let bottom = (main_stack link.launch).start in
           range bottom (link.launch.sp_init - bottom);
       thread_pointer = 0;
     };
@@ -901,15 +985,6 @@ mod _ (link : Loaded) where
 
   abbrev pub cpu : Processor
   cpu = arm64 (mini_abi host)
-
-  abbrev pub main_site : CallSite
-  main_site = record {
-    callee = Program.main_callee link.source;
-    result_type = scalar (int u8);
-    way = 1;
-    arguments = [];
-    callers = [ pure ];
-  }
 
   pub runtime_linked : RuntimeLinked host
   runtime_linked _ _ _ named found = rw (named, found)
@@ -1000,22 +1075,11 @@ mod _ (link : Loaded) where
   pub zero_byte : (offset : ℕ)
       → start_of link.hints.sizes Bss ≤ offset
       → offset < end_of_image link.hints.sizes
-      → let process = init_process file link.launch in
-        (process.mem.ram (base + offset) ≡ 0) × (process.perms (base + offset) ≡ prot_rw)
+      → (first_ram file link.launch (base + offset) ≡ 0)
+        × (first_permissions file link.launch (base + offset) ≡ prot_rw)
   zero_byte offset low high =
       zero_filled link.dest file link.launch link.valid (base + offset) (omega only low)
         (omega only high)
-
-  pub local_zero : (id : StaticId) (offset : ℕ) (layout : Layout)
-      → places link.hints (local_item id) ≡ some offset
-      → layout_of_local link.source.declarations id ≡ some layout
-      → (i : ℕ) → i < layout.size
-      → let process = init_process file link.launch in
-        (process.mem.ram (base + offset + i) ≡ 0) × (process.perms (base + offset + i) ≡ prot_rw)
-  local_zero id offset layout found typed i inside =
-      let slot = local_slot id offset layout found typed in
-      let address : base + offset + i ≡ base + (offset + i) = omega in
-      rw address (zero_byte (offset + i) (omega only slot.1) (omega only (slot.2, inside)))
 
   -- Every thread runs the same code, with its own stack and thread pointer.
   abbrev pub on_stack : (stack : Range) (thread_pointer : ℕ) → Host base
@@ -1046,7 +1110,7 @@ mod _ (link : Loaded) where
       loaded_code link.dest file link.launch link.valid image same_code body offset ok aligned
         (omega only hi)
         λ i inside.
-          link.text (offset + i) (omega only lo) (omega only (hi, inside))
+          same_byte (offset + i) (omega only lo) (omega only (hi, inside))
           ∙ has.byte i (omega only (inside, has_size body ok))
 
   pub system_call_placed : (row : DarwinRow) (offset : ℕ)

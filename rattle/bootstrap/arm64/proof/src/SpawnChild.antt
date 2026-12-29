@@ -21,7 +21,7 @@ from RattleMiniArm64.Runtime use
 from RattleMiniArm64.Statements.Calls use image_base_at
 from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.Alone use Others, linked_build, own_stack
-from RattleMiniArm64Proof.Linker use Loaded, base, cpu
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, is_small
 from RattleMiniArm64Proof.Placed use size_of_emit_mod4
 from RattleMiniArm64Proof.Services use Carries
 from RattleMiniArm64Proof.Straight use
@@ -152,7 +152,7 @@ mod _ (link : Loaded) (others : Others) (address size : ℕ)
         let sizes = link.hints.sizes in
         let marker = marker_offset sizes LocalsStart in
         let within : address + size < 2 ^ 47 = omega only pages in
-        let small : base link + marker < 2 ^ 64 = grind_qf only (link.valid, link.small) in
+        let small : base link + marker < 2 ^ 64 = grind_qf only (link.valid, is_small link) in
         (_,
           joins
             (gets 9 19 0 (message + 0 * 8) omega omega (omega only at_message)

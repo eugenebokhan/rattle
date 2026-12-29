@@ -109,7 +109,9 @@ long_at bytes a = word_at bytes a + 2 ^ 32 * word_at bytes (a + 4)
 
 abbrev pub HasReturn : Option LentStack → (bytes : ℕ → ℕ) → Type 0
 HasReturn (some it) bytes =
-    8 ≤ it.bytes.size × (long_at bytes (end_of it.bytes - 8) ≡ it.returns_to)
+    (address : ℕ)
+    → it.returns_to ≡ some address
+    → 8 ≤ it.bytes.size × (long_at bytes (end_of it.bytes - 8) ≡ address)
 HasReturn none _ = Unit
 
 abbrev pub with_bytes : Range → (new old : ℕ → ℕ) (address : ℕ) → ℕ

@@ -9,19 +9,19 @@ use RattleArm64.Simd as Sm
 from RattleArm64.Syntax use
     AddrMode, AtomicRmwOp, Instr, LogicalOp, PairMode, add_sub_carry, add_sub_ext, add_sub_imm,
     add_sub_shift, adr, atomic_cas, atomic_rmw, atomic_size_bits, atomic_size_bytes, bfm, bit_op1,
-    bitfield, blr, branch_cond, branch_imm, branch_reg, clrex, clz, compare_branch, cond_compare,
+    bitfield, blr, branch_cond, branch_imm, branch_reg, clz, compare_branch, cond_compare,
     cond_select, csel, csinc, csinv, csneg, div, dmb, extr, fabs, fadd, fdiv, fmadd, fmaxnm, fminnm,
     fmov, fmsub, fmul, fneg, fnmadd, fnmsub, fp_bin, fp_cmp, fp_cvt, fp_from_int, fp_mov_gpr,
     fp_mul_add, fp_rint, fp_to_int, fp_un, fsqrt, fsub, hint, isb, ldadd, ldclr, ldeor, ldset,
-    ldsmax, ldsmin, ldumax, ldumin, load_acquire, load_exclusive, load_s32, load_s64, load_store,
-    load_store_pair, load_store_simd, load_u, logical_imm, logical_shift, mov_wide, movk, movn,
-    movz, mrs_tpidrro, mul_add_sub, mul_high, op_and, op_ands, op_eor, op_orr, pair_offset,
-    pair_post, pair_pre, post_index, pre_index, rbit, reg_off, rev16, rev32, rev64, sbfm, shift_var,
-    store_exclusive, store_m, store_release, swp, test_branch, trap, ubfm, unscaled_off,
-    unsigned_off, vadd, vand, vbic, vbsl, vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_bit, vec_dup_gpr,
-    vec_ext, vec_fp_bin, vec_fp_sqrt, vec_ins_gpr, vec_int_bin, vec_int_neg, vec_mov_gpr, vec_mvn,
-    vec_rev, vec_shift, vec_tbl, veor, vfadd, vfcmeq, vfcmge, vfcmgt, vfdiv, vfmul, vfsub, vmul,
-    vorn, vorr, vshl, vsshr, vsub, vushr, vuzp1, vuzp2, vzip1, vzip2
+    ldsmax, ldsmin, ldumax, ldumin, load_acquire, load_s32, load_s64, load_store, load_store_pair,
+    load_store_simd, load_u, logical_imm, logical_shift, mov_wide, movk, movn, movz, mrs_tpidrro,
+    mul_add_sub, mul_high, op_and, op_ands, op_eor, op_orr, pair_offset, pair_post, pair_pre,
+    post_index, pre_index, rbit, reg_off, rev16, rev32, rev64, sbfm, shift_var, store_m,
+    store_release, swp, test_branch, trap, ubfm, unscaled_off, unsigned_off, vadd, vand, vbic, vbsl,
+    vcmeq, vcmge, vcmgt, vcmhi, vcmhs, vec_bit, vec_dup_gpr, vec_ext, vec_fp_bin, vec_fp_sqrt,
+    vec_ins_gpr, vec_int_bin, vec_int_neg, vec_mov_gpr, vec_mvn, vec_rev, vec_shift, vec_tbl, veor,
+    vfadd, vfcmeq, vfcmge, vfcmgt, vfdiv, vfmul, vfsub, vmul, vorn, vorr, vshl, vsshr, vsub, vushr,
+    vuzp1, vuzp2, vzip1, vzip2
 from RattleArm64.Words use
     Flags, add_with_carry, bfm_op, bit_not, clz_op, cond_holds, decode_bit_masks, extend_reg,
     extr_op, madd_op, msub_op, rbit_op, read_le, rev16_op, rev32_op, rev64_op, sbfm_op, sdiv_op,
@@ -29,19 +29,16 @@ from RattleArm64.Words use
     udiv_op, umulh_op, write_le
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain, reads, updates, writes
 from RattleIntegers.Integer use ltb_ℤ
-from RattleLanguage.Bytes use in_range
-from RattleLanguage.Options use is_some
+from RattleLanguage.Bytes use Range, in_range, range
+from RattleLanguage.Options use is_some, only_if
 from native.Bool use all_below, eqb, ltb
+from native.List use get_or
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], map, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
 -- ## Architectural state
-
-pub record ExclusiveMonitor : Type 0 where
-  pub address : ℕ
-  pub size : ℕ
 
 pub record Registers : Type 0 where
   pub pc : ℕ
@@ -52,7 +49,6 @@ pub record Registers : Type 0 where
   pub fpcr : ℕ
   pub fpsr : ℕ
   pub tpidrro : ℕ  -- Darwin EL0 read-only thread pointer
-  pub exclusive : Option ExclusiveMonitor
 
 abbrev pub bits_of : Bool → ℕ
 bits_of sf = cond sf 64 32
@@ -92,10 +88,6 @@ abbrev pub store_value : Bool → (bytes : ℕ) → Registers → (rt : ℕ) →
 store_value simd bytes regs rt =
     cond simd (trunc (8 * bytes) (regs.v rt)) (read_gpr_w (eqb bytes 8) regs rt)
 
-abbrev pub exclusive_result : Registers → (rs status : ℕ) → Registers
-exclusive_result regs rs status =
-    advance (write_xzr false rs status (record regs { exclusive = none }))
-
 abbrev pub fetch_word : Image → (address : ℕ) → Option ℕ
 fetch_word image address =
     cond
@@ -117,21 +109,30 @@ fetch_word image address =
       ])
       none
 
--- ## Rights checks
+-- ## Memory
 
-abbrev pub all_read : Rights → (address size : ℕ) → Bool
-all_read (plain readable _) address size = all_below size λ i. readable (address + i)
-all_read (atomic (reads part)) address size = eqb address part.start && eqb size part.size
-all_read _ _ _ = false
+pub record Write : Type 0 where
+  pub address : ℕ
+  pub size : ℕ
+  pub value : ℕ
 
-abbrev pub all_write : Rights → (address size : ℕ) → Bool
-all_write (plain _ writable) address size = all_below size λ i. writable (address + i)
-all_write (atomic (writes part)) address size = eqb address part.start && eqb size part.size
-all_write _ _ _ = false
+abbrev pub write_range : Write → Range
+write_range it = range it.address it.size
 
-abbrev pub all_update : Rights → (address size : ℕ) → Bool
-all_update (atomic (updates part)) address size = eqb address part.start && eqb size part.size
-all_update _ _ _ = false
+abbrev pub written : Write → (bytes : ℕ → ℕ) (address : ℕ) → ℕ
+written it = write_le it.size it.value it.address
+
+-- What an instruction does to memory, and its registers after that.
+pub data Effect : Type 0 where
+  loads : List Range → (gives : (values : List ℕ) → Registers) → Effect
+  stores : List Write → Registers → Effect
+  acquires : Range → (gives : (value : ℕ) → Registers) → Effect
+  releases : Write → Registers → Effect
+  -- An atomic read, and a write if it wants one.
+  exchanges : Range → (new : (old : ℕ) → Option ℕ) (gives : (old : ℕ) → Registers) → Effect
+
+abbrev pub moves : Registers → Option Effect
+moves r = some (loads [] λ _. r)
 
 -- Enforce 16-byte SP alignment whenever SP (reg 31) is used as a memory base.
 abbrev pub sp_aligned : Registers → (rn : ℕ) → Bool
@@ -192,129 +193,115 @@ logical_result bits op_eor a b = (bit_xor (trunc bits a) (trunc bits b), none)
 logical_result bits op_ands a b =
     let res = bit_and (trunc bits a) (trunc bits b) in (res, some (logical_flags bits res))
 
--- Execute one decoded instruction on a single CPU (non-exclusive-fail outcome).
--- Returns `none` if the instruction traps or violates `rights` or SP alignment.
-abbrev pub exec_instr : Rights → Instr → Cpu Registers → Option (Cpu Registers)
-exec_instr _ (mov_wide sf movn hw imm16 rd) cpu =
+-- What a decoded instruction does, or `none` if it traps.
+abbrev pub effect : Instr → Registers → Option Effect
+effect (mov_wide sf movn hw imm16 rd) r =
     let bits = bits_of sf in
-    some (record cpu {
-      registers = advance (write_xzr sf rd (bit_not bits (imm16 * 2 ^ (hw * 16))) cpu.registers);
-    })
-exec_instr _ (mov_wide sf movz hw imm16 rd) cpu =
-    some
-      (record cpu { registers = advance (write_xzr sf rd (imm16 * 2 ^ (hw * 16)) cpu.registers) })
-exec_instr _ (mov_wide sf movk hw imm16 rd) cpu =
+    moves (advance (write_xzr sf rd (bit_not bits (imm16 * 2 ^ (hw * 16))) r))
+effect (mov_wide sf movz hw imm16 rd) r =
+    moves (advance (write_xzr sf rd (imm16 * 2 ^ (hw * 16)) r))
+effect (mov_wide sf movk hw imm16 rd) r =
     let bits = bits_of sf in
     let sh = hw * 16 in
-    let old = read_gpr_w sf cpu.registers rd in
+    let old = read_gpr_w sf r rd in
     let cleared = bit_and old (bit_not bits (0xffff * 2 ^ sh)) in
-    some (record cpu {
-      registers = advance (write_xzr sf rd (bit_or cleared (imm16 * 2 ^ sh)) cpu.registers);
-    })
-exec_instr _ (adr is_page simm21 rd) cpu =
-    let base = cond is_page (cpu.registers.pc / 4096 * 4096) cpu.registers.pc in
+    moves (advance (write_xzr sf rd (bit_or cleared (imm16 * 2 ^ sh)) r))
+effect (adr is_page simm21 rd) r =
+    let base = cond is_page (r.pc / 4096 * 4096) r.pc in
     let off = cond is_page (trunc 64 (simm21 * 4096)) simm21 in
-    some
-      (record cpu { registers = advance (write_xzr true rd (trunc 64 (base + off)) cpu.registers) })
-exec_instr _ (add_sub_imm sf sub set_flags shift imm12 rn rd) cpu =
+    moves (advance (write_xzr true rd (trunc 64 (base + off)) r))
+effect (add_sub_imm sf sub set_flags shift imm12 rn rd) r =
     let is_64 = eqb sf 1 in
     let is_sub = eqb sub 1 in
     let sets = eqb set_flags 1 in
     let bits = bits_of is_64 in
-    let a = read_sp_w is_64 cpu.registers rn in
+    let a = read_sp_w is_64 r rn in
     let imm = cond (eqb shift 1) (imm12 * 4096) imm12 in
     let (res, flags) =
       cond is_sub (sub_with_borrow bits a imm true) (add_with_carry bits a imm false) in
     let r1 =
-      cond sets (write_xzr is_64 rd res (record cpu.registers { nzcv = flags }))
-        (write_sp is_64 rd res cpu.registers) in
-    some (record cpu { registers = advance r1 })
-exec_instr _ (add_sub_shift sf sub set_flags shift rm imm6 rn rd) cpu =
+      cond sets (write_xzr is_64 rd res (record r { nzcv = flags })) (write_sp is_64 rd res r) in
+    moves (advance r1)
+effect (add_sub_shift sf sub set_flags shift rm imm6 rn rd) r =
     let bits = bits_of sf in
-    let a = read_gpr_w sf cpu.registers rn in
-    let b = shift_value bits shift (read_gpr_w sf cpu.registers rm) imm6 in
+    let a = read_gpr_w sf r rn in
+    let b = shift_value bits shift (read_gpr_w sf r rm) imm6 in
     let (res, flags) = cond sub (sub_with_borrow bits a b true) (add_with_carry bits a b false) in
-    let r1 = cond set_flags (record cpu.registers { nzcv = flags }) cpu.registers in
-    some (record cpu { registers = advance (write_xzr sf rd res r1) })
-exec_instr _ (add_sub_ext sf sub set_flags rm ext imm3 rn rd) cpu =
+    let r1 = cond set_flags (record r { nzcv = flags }) r in
+    moves (advance (write_xzr sf rd res r1))
+effect (add_sub_ext sf sub set_flags rm ext imm3 rn rd) r =
     let bits = bits_of sf in
-    let a = read_sp_w sf cpu.registers rn in
-    let b = extend_reg bits ext (read_xzr cpu.registers rm) imm3 in
+    let a = read_sp_w sf r rn in
+    let b = extend_reg bits ext (read_xzr r rm) imm3 in
     let (res, flags) = cond sub (sub_with_borrow bits a b true) (add_with_carry bits a b false) in
     let r1 =
-      cond set_flags (write_xzr sf rd res (record cpu.registers { nzcv = flags }))
-        (write_sp sf rd res cpu.registers) in
-    some (record cpu { registers = advance r1 })
-exec_instr _ (add_sub_carry sf sub set_flags rm rn rd) cpu =
+      cond set_flags (write_xzr sf rd res (record r { nzcv = flags })) (write_sp sf rd res r) in
+    moves (advance r1)
+effect (add_sub_carry sf sub set_flags rm rn rd) r =
     let bits = bits_of sf in
-    let a = read_gpr_w sf cpu.registers rn in
-    let b = read_gpr_w sf cpu.registers rm in
+    let a = read_gpr_w sf r rn in
+    let b = read_gpr_w sf r rm in
     let (res, flags) =
-      cond sub (sub_with_borrow bits a b cpu.registers.nzcv.c)
-        (add_with_carry bits a b cpu.registers.nzcv.c) in
-    let r1 = cond set_flags (record cpu.registers { nzcv = flags }) cpu.registers in
-    some (record cpu { registers = advance (write_xzr sf rd res r1) })
-exec_instr _ (logical_imm sf op n immr imms rn rd) cpu =
+      cond sub (sub_with_borrow bits a b r.nzcv.c) (add_with_carry bits a b r.nzcv.c) in
+    let r1 = cond set_flags (record r { nzcv = flags }) r in
+    moves (advance (write_xzr sf rd res r1))
+effect (logical_imm sf op n immr imms rn rd) r =
     let bits = bits_of sf in
     elim (decode_bit_masks bits n immr imms) [
       | none ↦ none
       | some (wmask, _) ↦
-          let (res, flags_opt) = logical_result bits op (read_gpr_w sf cpu.registers rn) wmask in
+          let (res, flags_opt) = logical_result bits op (read_gpr_w sf r rn) wmask in
           let r1 : Registers = elim flags_opt [
-            | some fl ↦ write_xzr sf rd res (record cpu.registers { nzcv = fl })
-            | none ↦ write_sp sf rd res cpu.registers
+            | some fl ↦ write_xzr sf rd res (record r { nzcv = fl })
+            | none ↦ write_sp sf rd res r
           ] in
-          some (record cpu { registers = advance r1 })
+          moves (advance r1)
     ]
-exec_instr _ (logical_shift sf op neg shift rm imm6 rn rd) cpu =
+effect (logical_shift sf op neg shift rm imm6 rn rd) r =
     let bits = bits_of sf in
-    let b0 = shift_value bits shift (read_gpr_w sf cpu.registers rm) imm6 in
+    let b0 = shift_value bits shift (read_gpr_w sf r rm) imm6 in
     let b = cond neg (bit_not bits b0) b0 in
-    let (res, flags_opt) = logical_result bits op (read_gpr_w sf cpu.registers rn) b in
-    let r1 : Registers = elim flags_opt [
-      | some fl ↦ record cpu.registers { nzcv = fl }
-      | none ↦ cpu.registers
-    ] in
-    some (record cpu { registers = advance (write_xzr sf rd res r1) })
-exec_instr _ (bitfield sf op immr imms rn rd) cpu =
+    let (res, flags_opt) = logical_result bits op (read_gpr_w sf r rn) b in
+    let r1 : Registers = elim flags_opt [ some fl ↦ record r { nzcv = fl } | none ↦ r ] in
+    moves (advance (write_xzr sf rd res r1))
+effect (bitfield sf op immr imms rn rd) r =
     let bits = bits_of sf in
-    let src = read_gpr_w sf cpu.registers rn in
+    let src = read_gpr_w sf r rn in
     let res : ℕ = elim op [
       | sbfm ↦ sbfm_op bits src immr imms
-      | bfm ↦ bfm_op bits (read_gpr_w sf cpu.registers rd) src immr imms
+      | bfm ↦ bfm_op bits (read_gpr_w sf r rd) src immr imms
       | ubfm ↦ ubfm_op bits src immr imms
     ] in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (extr sf rm lsb rn rd) cpu =
+    moves (advance (write_xzr sf rd res r))
+effect (extr sf rm lsb rn rd) r =
     let bits = bits_of sf in
-    let res = extr_op bits (read_gpr_w sf cpu.registers rn) (read_gpr_w sf cpu.registers rm) lsb in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (shift_var sf kind rm rn rd) cpu =
+    let res = extr_op bits (read_gpr_w sf r rn) (read_gpr_w sf r rm) lsb in
+    moves (advance (write_xzr sf rd res r))
+effect (shift_var sf kind rm rn rd) r =
     let bits = bits_of sf in
-    let res =
-      shift_value bits kind (read_gpr_w sf cpu.registers rn) (read_gpr_w sf cpu.registers rm) in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (mul_add_sub sf sub rm ra rn rd) cpu =
+    let res = shift_value bits kind (read_gpr_w sf r rn) (read_gpr_w sf r rm) in
+    moves (advance (write_xzr sf rd res r))
+effect (mul_add_sub sf sub rm ra rn rd) r =
     let bits = bits_of sf in
-    let a = read_gpr_w sf cpu.registers rn in
-    let b = read_gpr_w sf cpu.registers rm in
-    let acc = read_gpr_w sf cpu.registers ra in
+    let a = read_gpr_w sf r rn in
+    let b = read_gpr_w sf r rm in
+    let acc = read_gpr_w sf r ra in
     let res = cond sub (msub_op bits a b acc) (madd_op bits a b acc) in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (mul_high unsigned rm rn rd) cpu =
-    let a = read_xzr cpu.registers rn in
-    let b = read_xzr cpu.registers rm in
+    moves (advance (write_xzr sf rd res r))
+effect (mul_high unsigned rm rn rd) r =
+    let a = read_xzr r rn in
+    let b = read_xzr r rm in
     let res = cond unsigned (umulh_op a b) (smulh_op a b) in
-    some (record cpu { registers = advance (write_xzr true rd res cpu.registers) })
-exec_instr _ (div sf signed rm rn rd) cpu =
+    moves (advance (write_xzr true rd res r))
+effect (div sf signed rm rn rd) r =
     let bits = bits_of sf in
-    let a = read_gpr_w sf cpu.registers rn in
-    let b = read_gpr_w sf cpu.registers rm in
+    let a = read_gpr_w sf r rn in
+    let b = read_gpr_w sf r rm in
     let res = cond signed (sdiv_op bits a b) (udiv_op bits a b) in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (bit_op1 sf op rn rd) cpu =
+    moves (advance (write_xzr sf rd res r))
+effect (bit_op1 sf op rn rd) r =
     let bits = bits_of sf in
-    let v = read_gpr_w sf cpu.registers rn in
+    let v = read_gpr_w sf r rn in
     let res : ℕ = elim op [
       | rbit ↦ rbit_op bits v
       | rev16 ↦ rev16_op bits v
@@ -322,25 +309,25 @@ exec_instr _ (bit_op1 sf op rn rd) cpu =
       | rev64 ↦ rev64_op v
       | clz ↦ clz_op bits v
     ] in
-    some (record cpu { registers = advance (write_xzr sf rd res cpu.registers) })
-exec_instr _ (cond_select sf op rm c rn rd) cpu =
+    moves (advance (write_xzr sf rd res r))
+effect (cond_select sf op rm c rn rd) r =
     let bits = bits_of sf in
-    let taken = cond_holds c cpu.registers.nzcv in
-    let a = read_gpr_w sf cpu.registers rn in
-    let b = read_gpr_w sf cpu.registers rm in
+    let taken = cond_holds c r.nzcv in
+    let a = read_gpr_w sf r rn in
+    let b = read_gpr_w sf r rm in
     let alt : ℕ = elim op [
       | csel ↦ b
       | csinc ↦ trunc bits (b + 1)
       | csinv ↦ bit_not bits b
       | csneg ↦ trunc bits (2 ^ bits - b)
     ] in
-    some (record cpu { registers = advance (write_xzr sf rd (cond taken a alt) cpu.registers) })
-exec_instr _ (cond_compare sf sub is_imm rm_or_imm c rn nzcv) cpu =
+    moves (advance (write_xzr sf rd (cond taken a alt) r))
+effect (cond_compare sf sub is_imm rm_or_imm c rn nzcv) r =
     let bits = bits_of sf in
     let flags =
-      cond (cond_holds c cpu.registers.nzcv)
-        (let a = read_gpr_w sf cpu.registers rn in
-          let b = cond is_imm rm_or_imm (read_gpr_w sf cpu.registers rm_or_imm) in
+      cond (cond_holds c r.nzcv)
+        (let a = read_gpr_w sf r rn in
+          let b = cond is_imm rm_or_imm (read_gpr_w sf r rm_or_imm) in
           (cond sub (sub_with_borrow bits a b true) (add_with_carry bits a b false)).1)
         (record {
           n = eqb (nzcv / 8 % 2) 1;
@@ -348,182 +335,114 @@ exec_instr _ (cond_compare sf sub is_imm rm_or_imm c rn nzcv) cpu =
           c = eqb (nzcv / 2 % 2) 1;
           v = eqb (nzcv % 2) 1;
         }) in
-    some (record cpu { registers = advance (record cpu.registers { nzcv = flags }) })
-exec_instr _ (branch_imm link simm26) cpu =
-    let target = trunc 64 (cpu.registers.pc + trunc 64 (simm26 * 4)) in
-    let r1 =
-      cond link (write_xzr true 30 (trunc 64 (cpu.registers.pc + 4)) cpu.registers) cpu.registers in
-    some (record cpu { registers = record r1 { pc = target } })
-exec_instr _ (branch_cond simm19 c) cpu =
+    moves (advance (record r { nzcv = flags }))
+effect (branch_imm link simm26) r =
+    let target = trunc 64 (r.pc + trunc 64 (simm26 * 4)) in
+    let r1 = cond link (write_xzr true 30 (trunc 64 (r.pc + 4)) r) r in
+    moves (record r1 { pc = target })
+effect (branch_cond simm19 c) r =
     let target =
-      cond (cond_holds c cpu.registers.nzcv) (trunc 64 (cpu.registers.pc + trunc 64 (simm19 * 4)))
-        (trunc 64 (cpu.registers.pc + 4)) in
-    some (record cpu { registers = record cpu.registers { pc = target } })
-exec_instr _ (compare_branch sf non_zero simm19 rt) cpu =
-    let v = read_gpr_w sf cpu.registers rt in
+      cond (cond_holds c r.nzcv) (trunc 64 (r.pc + trunc 64 (simm19 * 4))) (trunc 64 (r.pc + 4)) in
+    moves (record r { pc = target })
+effect (compare_branch sf non_zero simm19 rt) r =
+    let v = read_gpr_w sf r rt in
     let taken = cond non_zero (not (eqb v 0)) (eqb v 0) in
-    let target =
-      cond taken (trunc 64 (cpu.registers.pc + trunc 64 (simm19 * 4)))
-        (trunc 64 (cpu.registers.pc + 4)) in
-    some (record cpu { registers = record cpu.registers { pc = target } })
-exec_instr _ (test_branch non_zero bit_idx simm14 rt) cpu =
-    let v = read_xzr cpu.registers rt in
+    let target = cond taken (trunc 64 (r.pc + trunc 64 (simm19 * 4))) (trunc 64 (r.pc + 4)) in
+    moves (record r { pc = target })
+effect (test_branch non_zero bit_idx simm14 rt) r =
+    let v = read_xzr r rt in
     let is_one = eqb (v / 2 ^ bit_idx % 2) 1 in
     let taken = cond non_zero is_one (not is_one) in
-    let target =
-      cond taken (trunc 64 (cpu.registers.pc + trunc 64 (simm14 * 4)))
-        (trunc 64 (cpu.registers.pc + 4)) in
-    some (record cpu { registers = record cpu.registers { pc = target } })
-exec_instr _ (branch_reg kind rn) cpu =
-    let target = read_xzr cpu.registers rn in
+    let target = cond taken (trunc 64 (r.pc + trunc 64 (simm14 * 4))) (trunc 64 (r.pc + 4)) in
+    moves (record r { pc = target })
+effect (branch_reg kind rn) r =
+    let target = read_xzr r rn in
     let r1 =
-      cond (elim kind [ blr ↦ true | _ ↦ false ])
-        (write_xzr true 30 (trunc 64 (cpu.registers.pc + 4)) cpu.registers) cpu.registers in
-    some (record cpu { registers = record r1 { pc = target } })
-exec_instr rights (load_store size kind mode rn rt) cpu =
+      cond (elim kind [ blr ↦ true | _ ↦ false ]) (write_xzr true 30 (trunc 64 (r.pc + 4)) r) r in
+    moves (record r1 { pc = target })
+effect (load_store size kind mode rn rt) r =
     let nbytes = atomic_size_bytes size in
     let nbits = atomic_size_bits size in
-    let (ea, wb) = addr_of_mode nbytes mode cpu.registers rn in
-    let do_load : Bool → ℕ → Option (Cpu Registers) = λ sf val.
-      cond (not (all_read rights ea nbytes)) none (
-        some (record cpu {
-          registers = advance (apply_wb rn wb (write_xzr sf rt val cpu.registers));
-        })) in
-    cond (not (sp_aligned cpu.registers rn)) none (elim kind [
+    let (ea, wb) = addr_of_mode nbytes mode r rn in
+    let load : Bool → (ℕ → ℕ) → Effect = λ sf extended.
+      loads [ range ea nbytes ]
+        λ values. advance (apply_wb rn wb (write_xzr sf rt (extended (get_or values 0 0)) r)) in
+    only_if (sp_aligned r rn) (elim kind [
       | store_m ↦
-          cond (not (all_write rights ea nbytes)) none
-            let val = store_value false nbytes cpu.registers rt in
-              some (record {
-                registers = advance (apply_wb rn wb cpu.registers);
-                bytes = write_le nbytes val ea cpu.bytes;
-              })
-      | load_u ↦ do_load (eqb nbytes 8) (read_le nbytes cpu.bytes ea)
-      | load_s64 ↦ do_load true (sign_extend nbits 64 (read_le nbytes cpu.bytes ea))
-      | load_s32 ↦ do_load false (sign_extend nbits 32 (read_le nbytes cpu.bytes ea))
+          stores [ record { address = ea; size = nbytes; value = store_value false nbytes r rt } ]
+            (advance (apply_wb rn wb r))
+      | load_u ↦ load (eqb nbytes 8) λ value. value
+      | load_s64 ↦ load true (sign_extend nbits 64)
+      | load_s32 ↦ load false (sign_extend nbits 32)
     ])
-exec_instr rights (load_store_simd nbytes is_load mode rn vt) cpu =
-    let (ea, wb) = addr_of_mode nbytes mode cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn)) none (
+effect (load_store_simd nbytes is_load mode rn vt) r =
+    let (ea, wb) = addr_of_mode nbytes mode r rn in
+    only_if (sp_aligned r rn) (
       cond is_load
-        (cond (not (all_read rights ea nbytes)) none (
-          some (record cpu {
-            registers =
-                advance (apply_wb rn wb (write_vec vt (read_le nbytes cpu.bytes ea) cpu.registers));
-          })))
-        (cond (not (all_write rights ea nbytes)) none (
-          some (record {
-            registers = advance (apply_wb rn wb cpu.registers);
-            bytes = write_le nbytes (store_value true nbytes cpu.registers vt) ea cpu.bytes;
-          }))))
-exec_instr rights (load_store_pair is_simd is_load is_signed nbytes mode simm7 rn rt rt2) cpu =
-    let (ea, wb) = pair_addr nbytes mode simm7 cpu.registers rn in
+        (loads [ range ea nbytes ]
+          λ values. advance (apply_wb rn wb (write_vec vt (get_or values 0 0) r)))
+        (stores [ record { address = ea; size = nbytes; value = store_value true nbytes r vt } ]
+          (advance (apply_wb rn wb r))))
+effect (load_store_pair is_simd is_load is_signed nbytes mode simm7 rn rt rt2) r =
+    let (ea, wb) = pair_addr nbytes mode simm7 r rn in
     let ea2 = trunc 64 (ea + nbytes) in
-    cond (not (sp_aligned cpu.registers rn)) none (
+    let loaded : List ℕ → Registers = λ values.
+      let raw1 = get_or values 0 0 in
+      let raw2 = get_or values 1 0 in
+      cond is_simd (write_vec rt2 raw2 (write_vec rt raw1 r))
+        let sf = is_signed || eqb nbytes 8 in
+          let v1 = cond is_signed (sign_extend 32 64 raw1) raw1 in
+          let v2 = cond is_signed (sign_extend 32 64 raw2) raw2 in
+          write_xzr sf rt2 v2 (write_xzr sf rt v1 r) in
+    only_if (sp_aligned r rn) (
       cond is_load
-        (cond (not (all_read rights ea nbytes && all_read rights ea2 nbytes)) none
-          let raw1 = read_le nbytes cpu.bytes ea in
-            let raw2 = read_le nbytes cpu.bytes ea2 in
-            let r1 =
-              cond is_simd (write_vec rt2 raw2 (write_vec rt raw1 cpu.registers))
-                let sf = is_signed || eqb nbytes 8 in
-                  let v1 = cond is_signed (sign_extend 32 64 raw1) raw1 in
-                  let v2 = cond is_signed (sign_extend 32 64 raw2) raw2 in
-                  write_xzr sf rt2 v2 (write_xzr sf rt v1 cpu.registers) in
-            some (record cpu { registers = advance (apply_wb rn wb r1) }))
-        (cond (not (all_write rights ea nbytes && all_write rights ea2 nbytes)) none
-          let v1 = store_value is_simd nbytes cpu.registers rt in
-            let v2 = store_value is_simd nbytes cpu.registers rt2 in
-            some (record {
-              registers = advance (apply_wb rn wb cpu.registers);
-              bytes = write_le nbytes v2 ea2 (write_le nbytes v1 ea cpu.bytes);
-            })))
-exec_instr rights (load_acquire size rn rt) cpu =
+        (loads [ range ea nbytes, range ea2 nbytes ]
+          λ values. advance (apply_wb rn wb (loaded values)))
+        (stores
+          [
+            record { address = ea; size = nbytes; value = store_value is_simd nbytes r rt },
+            record { address = ea2; size = nbytes; value = store_value is_simd nbytes r rt2 },
+          ]
+          (advance (apply_wb rn wb r))))
+effect (load_acquire size rn rt) r =
     let nbytes = atomic_size_bytes size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_read rights ea nbytes))
-      none
-      (some (record cpu {
-        registers =
-            advance (write_xzr (eqb nbytes 8) rt (read_le nbytes cpu.bytes ea) cpu.registers);
-      }))
-exec_instr rights (store_release size rn rt) cpu =
+    let ea = read_sp r rn in
+    only_if (sp_aligned r rn && eqb (ea % nbytes) 0)
+      (acquires (range ea nbytes) λ value. advance (write_xzr (eqb nbytes 8) rt value r))
+effect (store_release size rn rt) r =
     let nbytes = atomic_size_bytes size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_write rights ea nbytes))
-      none
-      (some (record {
-        registers = advance cpu.registers;
-        bytes = write_le nbytes (store_value false nbytes cpu.registers rt) ea cpu.bytes;
-      }))
-exec_instr rights (load_exclusive size _ rn rt) cpu =
-    let nbytes = atomic_size_bytes size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_read rights ea nbytes))
-      none
-      let r1 = write_xzr (eqb nbytes 8) rt (read_le nbytes cpu.bytes ea) cpu.registers in
-        some (record cpu {
-          registers =
-              advance (record r1 { exclusive = some (record { address = ea; size = nbytes }) });
-        })
-exec_instr rights (store_exclusive size _ rs rn rt) cpu =
-    let nbytes = atomic_size_bytes size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_write rights ea nbytes))
-      none
-      -- Success case (Ws = 0); Step also allows spurious failure (Ws = 1).
-      (elim cpu.registers.exclusive [
-        | some mon ↦
-            cond (eqb mon.address ea && eqb mon.size nbytes)
-              (some (record {
-                registers = exclusive_result cpu.registers rs 0;
-                bytes = write_le nbytes (store_value false nbytes cpu.registers rt) ea cpu.bytes;
-              }))
-              (some (record cpu { registers = exclusive_result cpu.registers rs 1 }))
-        | none ↦ some (record cpu { registers = exclusive_result cpu.registers rs 1 })
-      ])
-exec_instr _ (clrex _) cpu =
-    some (record cpu { registers = advance (record cpu.registers { exclusive = none }) })
-exec_instr rights (atomic_cas size _ _ rs rn rt) cpu =
+    let ea = read_sp r rn in
+    only_if (sp_aligned r rn && eqb (ea % nbytes) 0) (
+      releases (record { address = ea; size = nbytes; value = store_value false nbytes r rt })
+        (advance r))
+-- Only the forms that both acquire and release are modeled.
+effect (atomic_cas size acquire release rs rn rt) r =
     let nbytes = atomic_size_bytes size in
     let nbits = atomic_size_bits size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_update rights ea nbytes))
-      none
-      let old = read_le nbytes cpu.bytes ea in
-        let expected = trunc nbits (read_xzr cpu.registers rs) in
-        let desired = trunc nbits (read_xzr cpu.registers rt) in
-        let next_bytes = cond (eqb old expected) (write_le nbytes desired ea cpu.bytes) cpu.bytes in
-        some (record {
-          registers = advance (write_xzr (eqb nbytes 8) rs old cpu.registers);
-          bytes = next_bytes;
-        })
-exec_instr rights (atomic_rmw size op _ _ rs rn rt) cpu =
+    let ea = read_sp r rn in
+    only_if (acquire && release && sp_aligned r rn && eqb (ea % nbytes) 0) (
+      exchanges (range ea nbytes)
+        (λ old. only_if (eqb old (trunc nbits (read_xzr r rs))) (trunc nbits (read_xzr r rt)))
+        λ old. advance (write_xzr (eqb nbytes 8) rs old r))
+effect (atomic_rmw size op acquire release rs rn rt) r =
     let nbytes = atomic_size_bytes size in
     let nbits = atomic_size_bits size in
-    let ea = read_sp cpu.registers rn in
-    cond (not (sp_aligned cpu.registers rn && eqb (ea % nbytes) 0 && all_update rights ea nbytes))
-      none
-      let old = read_le nbytes cpu.bytes ea in
-        let val = trunc nbits (read_xzr cpu.registers rs) in
-        let updated = rmw_apply nbits op old val in
-        some (record {
-          registers = advance (write_xzr (eqb nbytes 8) rt old cpu.registers);
-          bytes = write_le nbytes updated ea cpu.bytes;
-        })
-exec_instr (atomic (updates _)) (dmb _) cpu =
-    some (record cpu { registers = advance cpu.registers })
-exec_instr (plain _ _) (dmb _) cpu = some (record cpu { registers = advance cpu.registers })
-exec_instr _ (dmb _) _ = none
-exec_instr _ isb cpu = some (record cpu { registers = advance cpu.registers })
-exec_instr _ (hint _) cpu = some (record cpu { registers = advance cpu.registers })
-exec_instr _ (mrs_tpidrro rt) cpu = some (record cpu {
-  registers = advance (write_xzr true rt (trunc 64 cpu.registers.tpidrro) cpu.registers);
-})
-exec_instr _ (trap _ _) _ = none
+    let ea = read_sp r rn in
+    only_if (acquire && release && sp_aligned r rn && eqb (ea % nbytes) 0) (
+      exchanges (range ea nbytes)
+        (λ old. some (rmw_apply nbits op old (trunc nbits (read_xzr r rs))))
+        λ old. advance (write_xzr (eqb nbytes 8) rt old r))
+-- The proofs take a barrier for an update of a byte that only its thread uses, so this one asks for
+-- the first byte of the saved frame pointer.
+effect (dmb _) r = some (exchanges (range (r.x 29) 1) (λ _. none) λ _. advance r)
+effect isb r = moves (advance r)
+effect (hint _) r = moves (advance r)
+effect (mrs_tpidrro rt) r = moves (advance (write_xzr true rt (trunc 64 r.tpidrro) r))
+effect (trap _ _) _ = none
 -- Scalar FP
-exec_instr _ (fp_bin fmt op rm rn rd) cpu =
-    let a = cpu.registers.v rn in
-    let b = cpu.registers.v rm in
+effect (fp_bin fmt op rm rn rd) r =
+    let a = r.v rn in
+    let b = r.v rm in
     let res : ℕ = elim op [
       | fadd ↦ Sm.fp_add fmt a b
       | fsub ↦ Sm.fp_sub fmt a b
@@ -532,62 +451,51 @@ exec_instr _ (fp_bin fmt op rm rn rd) cpu =
       | fminnm ↦ Sm.fp_minnm fmt a b
       | fmaxnm ↦ Sm.fp_maxnm fmt a b
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (fp_mul_add fmt op rm ra rn rd) cpu =
-    let a = cpu.registers.v rn in
-    let b = cpu.registers.v rm in
-    let c = cpu.registers.v ra in
+    moves (advance (write_vec rd res r))
+effect (fp_mul_add fmt op rm ra rn rd) r =
+    let a = r.v rn in
+    let b = r.v rm in
+    let c = r.v ra in
     let res : ℕ = elim op [
       | fmadd ↦ Sm.fp_madd fmt a b c
       | fmsub ↦ Sm.fp_msub fmt a b c
       | fnmadd ↦ Sm.fp_nmadd fmt a b c
       | fnmsub ↦ Sm.fp_nmsub fmt a b c
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (fp_un fmt op rn rd) cpu =
-    let a = cpu.registers.v rn in
+    moves (advance (write_vec rd res r))
+effect (fp_un fmt op rn rd) r =
+    let a = r.v rn in
     let res : ℕ = elim op [
       | fmov ↦ trunc (Sm.fp_bits fmt) a
       | fneg ↦ Sm.fp_neg fmt a
       | fabs ↦ Sm.fp_abs fmt a
       | fsqrt ↦ Sm.fp_sqrt fmt a
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (fp_rint fmt mode rn rd) cpu = some (record cpu {
-  registers = advance (write_vec rd (Sm.fp_rint mode fmt (cpu.registers.v rn)) cpu.registers);
-})
-exec_instr _ (fp_cmp fmt zero_rhs rm rn) cpu =
-    let rhs = cond zero_rhs 0 (cpu.registers.v rm) in
-    some (record cpu {
-      registers = advance (record cpu.registers { nzcv = Sm.fp_cmp fmt (cpu.registers.v rn) rhs });
-    })
-exec_instr _ (fp_cvt src dst rn rd) cpu = some (record cpu {
-  registers = advance (write_vec rd (Sm.fp_cvt src dst (cpu.registers.v rn)) cpu.registers);
-})
-exec_instr _ (fp_from_int int_sf signed fmt rn rd) cpu =
-    let v = read_gpr_w int_sf cpu.registers rn in
+    moves (advance (write_vec rd res r))
+effect (fp_rint fmt mode rn rd) r = moves (advance (write_vec rd (Sm.fp_rint mode fmt (r.v rn)) r))
+effect (fp_cmp fmt zero_rhs rm rn) r =
+    let rhs = cond zero_rhs 0 (r.v rm) in
+    moves (advance (record r { nzcv = Sm.fp_cmp fmt (r.v rn) rhs }))
+effect (fp_cvt src dst rn rd) r = moves (advance (write_vec rd (Sm.fp_cvt src dst (r.v rn)) r))
+effect (fp_from_int int_sf signed fmt rn rd) r =
+    let v = read_gpr_w int_sf r rn in
     let res = cond signed (Sm.scvtf (bits_of int_sf) fmt v) (Sm.ucvtf (bits_of int_sf) fmt v) in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (fp_to_int int_sf signed fmt rn rd) cpu =
+    moves (advance (write_vec rd res r))
+effect (fp_to_int int_sf signed fmt rn rd) r =
     let res =
-      cond signed (Sm.fcvtzs fmt (bits_of int_sf) (cpu.registers.v rn))
-        (Sm.fcvtzu fmt (bits_of int_sf) (cpu.registers.v rn)) in
-    some (record cpu { registers = advance (write_xzr int_sf rd res cpu.registers) })
-exec_instr _ (fp_mov_gpr fmt to_gpr rn rd) cpu =
+      cond signed (Sm.fcvtzs fmt (bits_of int_sf) (r.v rn))
+        (Sm.fcvtzu fmt (bits_of int_sf) (r.v rn)) in
+    moves (advance (write_xzr int_sf rd res r))
+effect (fp_mov_gpr fmt to_gpr rn rd) r =
     let bits = Sm.fp_bits fmt in
     let is_64 = eqb bits 64 in
-    cond to_gpr
-      (some (record cpu {
-        registers = advance (write_xzr is_64 rd (trunc bits (cpu.registers.v rn)) cpu.registers);
-      }))
-      (some (record cpu {
-        registers = advance (write_vec rd (read_gpr_w is_64 cpu.registers rn) cpu.registers);
-      }))
+    cond to_gpr (moves (advance (write_xzr is_64 rd (trunc bits (r.v rn)) r)))
+      (moves (advance (write_vec rd (read_gpr_w is_64 r rn) r)))
 -- NEON 128-bit vector
-exec_instr _ (vec_int_bin bits op rm rn rd) cpu =
+effect (vec_int_bin bits op rm rn rd) r =
     let count = 128 / bits in
-    let a = cpu.registers.v rn in
-    let b = cpu.registers.v rm in
+    let a = r.v rn in
+    let b = r.v rm in
     let res : ℕ = elim op [
       | vadd ↦ Sm.vec_add bits count a b
       | vsub ↦ Sm.vec_sub bits count a b
@@ -602,68 +510,49 @@ exec_instr _ (vec_int_bin bits op rm rn rd) cpu =
       | vuzp1 ↦ Sm.vec_uzp1 bits count a b
       | vuzp2 ↦ Sm.vec_uzp2 bits count a b
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (vec_int_neg bits rn rd) cpu = some (record cpu {
-  registers =
-      advance (write_vec rd (Sm.vec_neg bits (128 / bits) (cpu.registers.v rn)) cpu.registers);
-})
-exec_instr _ (vec_bit op rm rn rd) cpu =
-    let a = cpu.registers.v rn in
-    let b = cpu.registers.v rm in
+    moves (advance (write_vec rd res r))
+effect (vec_int_neg bits rn rd) r =
+    moves (advance (write_vec rd (Sm.vec_neg bits (128 / bits) (r.v rn)) r))
+effect (vec_bit op rm rn rd) r =
+    let a = r.v rn in
+    let b = r.v rm in
     let res : ℕ = elim op [
       | vand ↦ Sm.vec_and a b
       | vbic ↦ Sm.vec_bic a b
       | vorr ↦ Sm.vec_orr a b
       | vorn ↦ Sm.vec_orn a b
       | veor ↦ Sm.vec_eor a b
-      | vbsl ↦ Sm.vec_bsl (cpu.registers.v rd) a b
+      | vbsl ↦ Sm.vec_bsl (r.v rd) a b
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (vec_mvn rn rd) cpu = some (record cpu {
-  registers = advance (write_vec rd (Sm.vec_mvn (cpu.registers.v rn)) cpu.registers);
-})
-exec_instr _ (vec_shift bits op amount rn rd) cpu =
+    moves (advance (write_vec rd res r))
+effect (vec_mvn rn rd) r = moves (advance (write_vec rd (Sm.vec_mvn (r.v rn)) r))
+effect (vec_shift bits op amount rn rd) r =
     let count = 128 / bits in
-    let a = cpu.registers.v rn in
+    let a = r.v rn in
     let res : ℕ = elim op [
       | vshl ↦ Sm.vec_shl bits count amount a
       | vushr ↦ Sm.vec_ushr bits count amount a
       | vsshr ↦ Sm.vec_sshr bits count amount a
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (vec_dup_gpr bits rn rd) cpu = some (record cpu {
-  registers =
-      advance
-        (write_vec rd (Sm.vec_dup bits (128 / bits) (read_xzr cpu.registers rn)) cpu.registers);
-})
-exec_instr _ (vec_ins_gpr bits lane rn rd) cpu = some (record cpu {
-  registers = advance (
-      write_vec rd (Sm.set_lane bits (cpu.registers.v rd) lane (read_xzr cpu.registers rn))
-        cpu.registers);
-})
-exec_instr _ (vec_mov_gpr bits lane signed rn rd) cpu =
-    let raw = Sm.get_lane bits (cpu.registers.v rn) lane in
+    moves (advance (write_vec rd res r))
+effect (vec_dup_gpr bits rn rd) r =
+    moves (advance (write_vec rd (Sm.vec_dup bits (128 / bits) (read_xzr r rn)) r))
+effect (vec_ins_gpr bits lane rn rd) r =
+    moves (advance (write_vec rd (Sm.set_lane bits (r.v rd) lane (read_xzr r rn)) r))
+effect (vec_mov_gpr bits lane signed rn rd) r =
+    let raw = Sm.get_lane bits (r.v rn) lane in
     let sf = eqb bits 64 in
     let val = cond signed (sign_extend bits (bits_of sf) raw) raw in
-    some (record cpu { registers = advance (write_xzr sf rd val cpu.registers) })
-exec_instr _ (vec_ext imm4 rm rn rd) cpu = some (record cpu {
-  registers =
-      advance
-        (write_vec rd (Sm.vec_ext (cpu.registers.v rn) (cpu.registers.v rm) imm4) cpu.registers);
-})
-exec_instr _ (vec_tbl rm rn rd) cpu = some (record cpu {
-  registers =
-      advance (write_vec rd (Sm.vec_tbl (cpu.registers.v rn) (cpu.registers.v rm)) cpu.registers);
-})
-exec_instr _ (vec_rev group_bits elem_bits rn rd) cpu = some (record cpu {
-  registers = advance (
-      write_vec rd (Sm.vec_rev group_bits elem_bits (128 / elem_bits) (cpu.registers.v rn))
-        cpu.registers);
-})
-exec_instr _ (vec_fp_bin fmt op rm rn rd) cpu =
+    moves (advance (write_xzr sf rd val r))
+effect (vec_ext imm4 rm rn rd) r =
+    moves (advance (write_vec rd (Sm.vec_ext (r.v rn) (r.v rm) imm4) r))
+effect (vec_tbl rm rn rd) r = moves (advance (write_vec rd (Sm.vec_tbl (r.v rn) (r.v rm)) r))
+effect (vec_rev group_bits elem_bits rn rd) r =
+    moves (advance (write_vec rd (Sm.vec_rev group_bits elem_bits (128 / elem_bits) (r.v rn)) r))
+effect (vec_fp_bin fmt op rm rn rd) r =
     let count = 128 / Sm.fp_bits fmt in
-    let a = cpu.registers.v rn in
-    let b = cpu.registers.v rm in
+    let a = r.v rn in
+    let b = r.v rm in
     let ones_v = 2 ^ Sm.fp_bits fmt - 1 in
     let res : ℕ = elim op [
       | vfadd ↦ Sm.vec_fp_zip fmt count (Sm.fp_add fmt) a b
@@ -684,18 +573,85 @@ exec_instr _ (vec_fp_bin fmt op rm rn rd) cpu =
                 ones_v 0)
             a b
     ] in
-    some (record cpu { registers = advance (write_vec rd res cpu.registers) })
-exec_instr _ (vec_fp_sqrt fmt rn rd) cpu = some (record cpu {
-  registers = advance (
-      write_vec rd (Sm.vec_fp_map fmt (128 / Sm.fp_bits fmt) (Sm.fp_sqrt fmt) (cpu.registers.v rn))
-        cpu.registers);
-})
+    moves (advance (write_vec rd res r))
+effect (vec_fp_sqrt fmt rn rd) r = moves (advance
+      (write_vec rd (Sm.vec_fp_map fmt (128 / Sm.fp_bits fmt) (Sm.fp_sqrt fmt) (r.v rn)) r))
 
--- Spurious failure of `stxr`/`stlxr`: clears monitor and sets Ws = 1 without writing memory.
-abbrev pub is_stxr_fail : Instr → Cpu Registers → Cpu Registers → Type 0
-is_stxr_fail (store_exclusive _ _ rs _ _) before after =
-    after ≡ record before { registers = exclusive_result before.registers rs 1 }
-is_stxr_fail _ _ _ = ⊥
+-- ## One thread's step
+
+-- A plain access is no atomic one, as it may be reordered or torn.
+abbrev pub all_read : Rights → (address size : ℕ) → Bool
+all_read (plain readable _) address size = all_below size λ i. readable (address + i)
+all_read _ _ _ = false
+
+abbrev pub all_write : Rights → (address size : ℕ) → Bool
+all_write (plain _ writable) address size = all_below size λ i. writable (address + i)
+all_write _ _ _ = false
+
+abbrev pub may_acquire : Rights → (address size : ℕ) → Bool
+may_acquire (atomic (reads part)) address size = eqb address part.start && eqb size part.size
+may_acquire rights address size = all_read rights address size
+
+abbrev pub may_release : Rights → (address size : ℕ) → Bool
+may_release (atomic (writes part)) address size = eqb address part.start && eqb size part.size
+may_release rights address size = all_write rights address size
+
+abbrev pub all_update : Rights → (address size : ℕ) → Bool
+all_update (atomic (updates part)) address size = eqb address part.start && eqb size part.size
+all_update _ _ _ = false
+
+-- The rights of an atomic access are for nothing else.
+abbrev pub is_plain : Rights → Bool
+is_plain (plain _ _) = true
+is_plain (atomic _) = false
+
+abbrev pub may_load : Rights → List Range → Bool
+may_load rights [] = is_plain rights
+may_load rights (part ∷ parts) = may_load rights parts && all_read rights part.start part.size
+
+abbrev pub may_store : Rights → List Write → Bool
+may_store rights [] = is_plain rights
+may_store rights (it ∷ later) = may_store rights later && all_write rights it.address it.size
+
+abbrev pub permits : Rights → Effect → Bool
+permits rights (loads parts _) = may_load rights parts
+permits rights (stores parts _) = may_store rights parts
+permits rights (acquires part _) = may_acquire rights part.start part.size
+permits rights (releases it _) = may_release rights it.address it.size
+permits rights (exchanges part _ _) = all_update rights part.start part.size
+
+abbrev pub value_in : (bytes : ℕ → ℕ) → Range → ℕ
+value_in bytes part = read_le part.size bytes part.start
+
+abbrev pub with_stores : List Write → (bytes : ℕ → ℕ) (address : ℕ) → ℕ
+with_stores [] bytes = bytes
+with_stores (it ∷ later) bytes = with_stores later (written it bytes)
+
+abbrev pub exchanged : Range → Option ℕ → (bytes : ℕ → ℕ) (address : ℕ) → ℕ
+exchanged _ none bytes = bytes
+exchanged part (some new) bytes = write_le part.size new part.start bytes
+
+abbrev pub outcome : Effect → (bytes : ℕ → ℕ) → Cpu Registers
+outcome (loads parts gives) bytes = record {
+  registers = gives (map (value_in bytes) parts);
+  bytes = bytes;
+}
+outcome (stores parts after) bytes = record { registers = after; bytes = with_stores parts bytes }
+outcome (acquires part gives) bytes = record {
+  registers = gives (value_in bytes part);
+  bytes = bytes;
+}
+outcome (releases it after) bytes = record { registers = after; bytes = written it bytes }
+outcome (exchanges part new gives) bytes =
+    let old = value_in bytes part in
+    record { registers = gives old; bytes = exchanged part (new old) bytes }
+
+-- Returns `none` if the instruction traps or violates `rights` or SP alignment.
+abbrev pub exec_instr : Rights → Instr → Cpu Registers → Option (Cpu Registers)
+exec_instr rights instr cpu = elim (effect instr cpu.registers) [
+  | none ↦ none
+  | some it ↦ only_if (permits rights it) (outcome it cpu.bytes)
+]
 
 pub record MayRun (image : Image) (rights : Rights) (cpu : Cpu Registers) : Type 0 where
   pub word : ℕ
@@ -710,20 +666,12 @@ pub data Step (image : Image) (rights : Rights) (before after : Cpu Registers) :
       → decode word ≡ some instr
       → exec_instr rights instr before ≡ some after
       → Step image rights before after
-  stxr_fails : (word : ℕ) (instr : Instr)
-      → fetch_word image before.registers.pc ≡ some word
-      → decode word ≡ some instr
-      → is_some (exec_instr rights instr before) ≡ true
-      → is_stxr_fail instr before after
-      → Step image rights before after
 
 pub step_outcome :
     {image : Image} {rights : Rights} {before after : Cpu Registers} {word : ℕ} {i : Instr}
     → fetch_word image before.registers.pc ≡ some word
     → decode word ≡ some i
     → Step image rights before after
-    → (exec_instr rights i before ≡ some after) ⊎ is_stxr_fail i before after
+    → exec_instr rights i before ≡ some after
 step_outcome {i} fetched decoded (retires _ it other checked result) =
-    let same : it ≡ i = cc only (other, fetched, checked, decoded) in inl (rw same at result)
-step_outcome {i} fetched decoded (stxr_fails _ it other checked _ failure) =
-    let same : it ≡ i = cc only (other, fetched, checked, decoded) in inr (rw same at failure)
+    let same : it ≡ i = cc only (other, fetched, checked, decoded) in rw same at result

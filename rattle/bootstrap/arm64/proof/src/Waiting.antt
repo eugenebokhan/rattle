@@ -8,7 +8,7 @@ from Prim.Native.String use String
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
 from RattleArm64.Decode use decode, encode
-from RattleArm64.Step use Registers, bits_of, exec_instr, is_stxr_fail, read_gpr_w, write_xzr
+from RattleArm64.Step use Registers, bits_of, exec_instr, read_gpr_w, write_xzr
 from RattleArm64.Syntax use
     Instr, add_sub_imm, bitfield, blr, br, branch_reg, logical_shift, mov_wide, movz, op_orr, ubfm
 from RattleArm64.Words use
@@ -415,7 +415,7 @@ mod _ (link : Loaded) (stack : Range) where
               let there = after_instruction (cpu link) setting mid into in
               let words = bound.words well_formed in
               step_det {Holds = Goal} call call from mid into call_at
-                (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+                (λ w enc. rw (← some-injective _ w enc) (omega, refl))
                 (grind_qf only (mid_pc, bound.there, low, words.0 16 omega,
                   link.launch.table.in_island symbol import.is_valid,
                   link.launch.table.aligned_island))
@@ -445,6 +445,7 @@ mod _ (link : Loaded) (stack : Range) where
         → ((later : State (cpu link))
             → SameMeta now later
             → later.cpu.registers.pc ≡ link.launch.table.addr_of sym_exit
+            → later.cpu.registers.sp ≡ now.cpu.registers.sp
             → later.cpu.registers.x 0 ≡ now.cpu.registers.x 0 % 256
             → Goal later)
         → Goal now
@@ -466,7 +467,7 @@ mod _ (link : Loaded) (stack : Range) where
             pc = base link + here + 4;
           };
         } in
-        emit_runs gets (base link + here) now small gets_at (rt_ubfm64 0 7 0 0) (λ _ f. f)
+        emit_runs gets (base link + here) now small gets_at (rt_ubfm64 0 7 0 0)
           (grind_qf only (at_pc, ends_low_arm64 gets_at, well_formed.0 0 omega)) refl at_pc
           λ mid to_mid _ is_small. carries.by_image λ has_image.
             slot_runs link stack from 7 "__exit" sym_exit mid (omega only) refl refl refl refl
@@ -475,14 +476,15 @@ mod _ (link : Loaded) (stack : Range) where
                 let target = link.launch.table.addr_of sym_exit in
                 let into : Cpu Registers = record last.cpu { registers.pc = target } in
                 step_det {Holds = Goal} leaves leaves _ last into leaves_at
-                  (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ never. never)
+                  (λ w enc. rw (← some-injective _ w enc) (omega, refl))
                   (grind_qf only (last_pc, bound.there, link.launch.table.in_island sym_exit refl,
                     link.launch.table.aligned_island))
                   last_pc
                   (reached (after_instruction (cpu link) setting last into)
                     (same_meta_trans (same_meta_trans to_mid to_last)
                       (stepped link stack last into))
-                    refl (bound.x 0 omega omega ∙ rw is_small (omega only)))
+                    refl (bound.sp ∙ rw is_small refl)
+                    (bound.x 0 omega omega ∙ rw is_small (omega only)))
 
     pub calls :
         {After : Goals} {A : Type 0} (ask : LibSysSym → Registers → Option A) (it : A)
@@ -521,7 +523,6 @@ mod _ (link : Loaded) (stack : Range) where
         → At origin now args pc
         → AtArm64 setting.image (emit instr) pc
         → ((w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some instr))
-        → ((b : Cpu Registers) → is_stxr_fail instr now.cpu b → ⊥)
         → exec_instr (plain_rights (cpu link) setting now) instr now.cpu
           ≡ some (record now.cpu { registers = after })
         → after.pc ≡ pc + 4
@@ -532,9 +533,8 @@ mod _ (link : Loaded) (stack : Range) where
             → later.cpu.registers ≡ after
             → Goal later)
         → Goal now
-    goes {now = now} {pc = pc} instr after _ here placed rt no_fail ok to keeps holds next =
-        emit_runs instr pc now (record now.cpu { registers = after }) placed rt no_fail ok to
-          here.at
+    goes {now = now} {pc = pc} instr after _ here placed rt ok to keeps holds next =
+        emit_runs instr pc now (record now.cpu { registers = after }) placed rt ok to here.at
           λ later meta there same.
             next later
               (record {
@@ -552,7 +552,6 @@ mod _ (link : Loaded) (stack : Range) where
         → rd < 16
         → AtArm64 setting.image (emit instr) pc
         → ((w : ℕ) → encode instr ≡ some w → (w < 2 ^ 32) × (decode w ≡ some instr))
-        → ((b : Cpu Registers) → is_stxr_fail instr now.cpu b → ⊥)
         → exec_instr (plain_rights (cpu link) setting now) instr now.cpu
           ≡ some (record now.cpu {
             registers = record (write_xzr wide rd value now.cpu.registers) { pc = pc + 4 };
@@ -564,14 +563,12 @@ mod _ (link : Loaded) (stack : Range) where
             → later.cpu.registers.nzcv ≡ now.cpu.registers.nzcv
             → Goal later)
         → Goal now
-    puts {now = now} {args = args} {pc = pc} instr wide rd value here small placed rt no_fail ok
-          next =
+    puts {now = now} {args = args} {pc = pc} instr wide rd value here small placed rt ok next =
         let words = here.framed.words in
         let fits : trunc (bits_of wide) value < 2 ^ 64 =
           elim wide as (λ w. trunc (bits_of w) value < 2 ^ 64) [ true ↦ omega | false ↦ omega ] in
         goes instr (record (write_xzr wide rd value now.cpu.registers) { pc = pc + 4 })
-          (λ i. cond (eqb i rd) (trunc (bits_of wide) value) (args i)) here placed rt no_fail ok
-          refl
+          (λ i. cond (eqb i rd) (trunc (bits_of wide) value) (args i)) here placed rt ok refl
           (record {
             words =
                 (λ i lt. grind_qf only (words.0 i lt, fits, small), grind_qf only (words.1, small));
@@ -598,8 +595,8 @@ mod _ (link : Loaded) (stack : Range) where
         → Goal now
     sets value rd here fits small placed =
         let instr = mov_wide true movz 0 value rd in
-        puts instr true rd value here small placed (rt_movz 0 value rd) (λ _ never. never)
-          (grind_qf only (here.at, fits, small, ends_low_arm64 placed,
+        puts instr true rd value here small placed (rt_movz 0 value rd) (
+          grind_qf only (here.at, fits, small, ends_low_arm64 placed,
             size_of_emit_valid instr placed.placed.is_valid))
 
     -- `eq` then holds just when the register had the value.
@@ -617,7 +614,7 @@ mod _ (link : Loaded) (stack : Range) where
         let instr = add_sub_imm 1 1 1 0 value rn 31 in
         let r = now.cpu.registers in
         goes instr (record r { pc = pc + 4; nzcv = (sub_with_borrow 64 (r.x rn) value true).1 })
-          args here placed (rt_add_sub_imm 1 1 1 0 value rn 31) (λ _ never. never)
+          args here placed (rt_add_sub_imm 1 1 1 0 value rn 31)
           (grind_qf only (here.at, fits, small, here.framed.words.0 rn (omega only small),
             ends_low_arm64 placed, size_of_emit_valid instr placed.placed.is_valid))
           refl
@@ -853,17 +850,17 @@ mod _ (link : Loaded) (stack : Range) where
           enters _ origin has push_at at_pc λ n1 s1.
             puts time true 5
               (bit_or 0 (trunc 64 (shift_lsl 64 (read_gpr_w true n1.cpu.registers 3) 0))) s1 omega
-              time_at (rt_logical_shift64 op_orr 3 31 5) (λ _ never. never)
+              time_at (rt_logical_shift64 op_orr 3 31 5)
               (grind_qf only
                 (s1.at, ends_low_arm64 time_at, size_of_emit_valid time time_at.placed.is_valid))
               λ n2 s2 _.
                 puts timed false 6 (ubfm_op 32 (trunc 32 (n2.cpu.registers.x 2)) 0 7) s2 omega
-                  timed_at (rt_ubfm32 0 7 2 6) (λ _ never. never)
+                  timed_at (rt_ubfm32 0 7 2 6)
                   (grind_qf only (s2.at, ends_low_arm64 timed_at,
                     size_of_emit_valid timed timed_at.placed.is_valid))
                   λ n3 s3 _.
                     puts expected true 1 (ubfm_op 64 (n3.cpu.registers.x 1) 0 31) s3 omega
-                      expected_at (rt_ubfm64 0 31 1 1) (λ _ never. never)
+                      expected_at (rt_ubfm64 0 31 1 1)
                       (grind_qf only (s3.at, ends_low_arm64 expected_at, s3.framed.words.0 1 omega,
                         size_of_emit_valid expected expected_at.placed.is_valid))
                       λ _ s4 _. sets 4 2 s4 omega omega size_at λ _ s5 _.

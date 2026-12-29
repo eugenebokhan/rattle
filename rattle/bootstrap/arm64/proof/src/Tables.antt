@@ -10,7 +10,7 @@ from Rattle.link.types use Bss, Data, Rodata, Text, ThreadLocals
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.types use Constant, Variable, Zeroed
 from RattleDarwinProcess.Dyld use slid_range
-from RattleDarwinProcess.Process use image_of_process, init_process
+from RattleDarwinProcess.Launch use first_image, first_permissions, first_ram
 from RattleDenotation.Expressions use declares_method, impl_of, method_of
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use in_range, range
@@ -403,9 +403,9 @@ mod _ (link : Loaded) (loaded : LoadedData link) where
                   loaded.constants index
                     (omega only (rw e_eq at written.fits, rw e_eq at sz_own, below)) in
                 let addr_eq : base link + start_off + index ≡ a = omega only limits in
-                let read : ((init_process (file link) link.launch).perms a).readable ≡ true =
+                let read : ((first_permissions (file link) link.launch) a).readable ≡ true =
                   ap (λ pt. pt.readable) (rw addr_eq at perm) in
-                let ram_eq : (init_process (file link) link.launch).mem.ram a
+                let ram_eq : (first_ram (file link) link.launch) a
                     ≡ get_or (bytes_at (offset_of hints) offset body) i 0 =
                   rw (addr_eq, same_file) at
                     (before
@@ -417,14 +417,13 @@ mod _ (link : Loaded) (loaded : LoadedData link) where
                     ≡ get_or (bytes_at (offset_of hints) offset body) i 0 =
                   rw no_ptrs
                     (ap (λ j. get_or (bytes_at (offset_of hints) offset body) j 0) omega) in
-                let code_hit =
-                  in_range (image_of_process (init_process (file link) link.launch)).code a in
-                let ram = (init_process (file link) link.launch).mem.ram a in
+                let code_hit = in_range (first_image (file link) link.launch).code a in
+                let ram = (first_ram (file link) link.launch) a in
                 let img_eq : (image link).bytes a ≡ some ram =
                   subst⁻¹
                     (λ b.
                       cond (code_hit || b)
-                        (cond ((init_process (file link) link.launch).perms a).readable (some ram)
+                        (cond ((first_permissions (file link) link.launch) a).readable (some ram)
                           none)
                         (data_table_byte link a)
                       ≡ some ram)

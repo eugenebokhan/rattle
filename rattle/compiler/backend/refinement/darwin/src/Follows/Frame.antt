@@ -1,0 +1,386 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What one thread does leaves the others as they were.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from RattleArm64.Processor use arm64
+from RattleBehavior.Behavior use Ledger
+from RattleDarwinProcess.Dyld use PageProt, prot_none, prot_rw
+from RattleDarwinProcess.Follows.Links use Links, errno_cell
+from RattleDarwinProcess.Follows.Relation use
+    Agrees, Paired, PairedIn, Reached, SharedProcess, Tied, area_of, both_run, both_sleep,
+    both_wait, claimed_stack, handle_cell, has_failed, is_known, is_present, is_sound, neither,
+    owns, was_woken
+from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, absent
+from RattleDenotation.Platform use Event
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use Range, in_range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use Buffered, Store, assigned
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use Task
+from RattleThreads.Runs use MayWrite, is_being_filled
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, []
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub by_thread : {A : Type 0} (id other : ThreadId) → (other ≡ id → A) → (¬ (other ≡ id) → A) → A
+by_thread id other when_same when_not =
+    by_test (eqb other id) (λ same. when_same (grind_qf only same))
+      λ differ. when_not λ same. grind_qf only (differ, same)
+
+pub at_own :
+    {A : Type 0} (table : ThreadId → A) (id : ThreadId) (new : A) → assigned table id new id ≡ new
+at_own _ id _ = let same : eqb id id ≡ true = grind_qf in rw same refl
+
+pub at_other : {A : Type 0} (table : ThreadId → A) (id other : ThreadId) (new : A)
+    → ¬ (other ≡ id)
+    → assigned table id new other ≡ table other
+at_other _ id other _ differ =
+    let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl
+
+pub at_other_twice :
+    {A : Type 0} (table : ThreadId → A) (id : ThreadId) (one two : A) (other : ThreadId)
+    → ¬ (other ≡ id)
+    → assigned (assigned table id one) id two other ≡ table other
+at_other_twice _ id _ _ other differ =
+    let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl
+
+pub is_used : {prot : PageProt} → prot ≡ prot_rw → ¬ (prot ≡ prot_none)
+is_used writable free =
+    grind_qf only (ap (λ (prot : PageProt). prot.readable) (sym free ∙ writable))
+
+mod _ (link : Links) where
+  -- Where a thread's step can change memory, in a way that no other thread minds.
+  pub data MayTouch (p : DarwinProcess) (s : SharedProcess link) (id : ThreadId) (address : ℕ)
+      : Type 0 where
+    its_buffer : MayWrite link.host s id address → MayTouch p s id address
+    its_own : owns link p id address ≡ true → MayTouch p s id address
+    the_handle : in_range (handle_cell link) address ≡ true → MayTouch p s id address
+    unused : p.perms address ≡ prot_none → MayTouch p s id address
+
+  -- While a thread is in a call, the others are still paired.
+  pub record Amid (left : ThreadId → ℕ) (p : DarwinProcess) (s : SharedProcess link) (id : ThreadId)
+      : Type 0 where
+    pub agrees : Agrees link p s
+    pub others : (other : ThreadId) → ¬ (other ≡ id) → PairedIn link p s (left other) other
+
+mod _ {link : Links} where
+  pub known_is_used :
+      {p : DarwinProcess} {s : SharedProcess link} (agrees : Agrees link p s) (address : ℕ)
+      → is_known link s.mapped address ≡ true
+      → ¬ (p.perms address ≡ prot_none)
+  known_is_used agrees address known free =
+      by_test (link.host.is_loaded address)
+        (λ loaded.
+          let may_read = link.loaded address loaded in
+          let same = agrees.layout.loaded address loaded in
+          grind_qf only (rw (sym same, free) at may_read))
+        λ not_loaded.
+          let used = (agrees.layout.in_use address (grind_qf only (known, not_loaded))).0 in
+          is_used used free
+
+  -- A constant is never touched.
+  pub constant_stays :
+      {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} (agrees : Agrees link p s)
+      (address : ℕ)
+      → link.host.is_loaded address ≡ true
+      → link.host.is_loaded_writable address ≡ false
+      → ¬ MayTouch link p s id address
+  constant_stays agrees address loaded sealed (its_buffer may) =
+      grind_qf only (loaded, sealed, may.is_mapped, agrees.layout.in_use address)
+  constant_stays {id = id} agrees address loaded _ (its_own own) =
+      grind_qf only (loaded, (agrees.layout.owned id address own).1)
+  constant_stays agrees address loaded _ (the_handle here) =
+      grind_qf only (loaded, (agrees.layout.handle address here).1)
+  constant_stays agrees address loaded _ (unused free) =
+      known_is_used agrees address (grind_qf only loaded) free
+
+  -- Nor is the main thread's stack before the thread claims it.
+  pub unclaimed_stays :
+      {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} (agrees : Agrees link p s)
+      (address : ℕ)
+      → s.has_stack ≡ false
+      → in_range (claimed_stack link) address ≡ true
+      → ¬ MayTouch link p s id address
+  unclaimed_stays {p} {s} {id} agrees address free inside touched = by_touch touched
+    where
+      place :
+          (p.perms address ≡ prot_rw)
+          × (is_known link s.mapped address ≡ false)
+          × (in_range (handle_cell link) address ≡ false)
+          × ((id : ThreadId) → owns link p id address ≡ false)
+      place = agrees.layout.unclaimed address free inside
+
+      by_touch : MayTouch link p s id address → ⊥
+      by_touch (its_buffer may) =
+          by_test (link.host.is_loaded_writable address)
+            (λ writable. grind_qf only (place, (link.loaded_writable address writable).0))
+            λ not_loaded. grind_qf only (may.is_mapped, not_loaded, place)
+      by_touch (its_own own) = cc only (own, place.3 id)
+      by_touch (the_handle here) = grind_qf only (here, place)
+      by_touch (unused none_there) = is_used place.0 none_there
+
+  -- Only what the kernel fills for another thread, and that thread's own memory, matter to it.
+  pub other_is_kept :
+      {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} (agrees : Agrees link p s)
+      (reached : Reached link s) (other : ThreadId) (address : ℕ)
+      → ¬ (other ≡ id)
+      → (is_being_filled (s.tasks other) address ≡ true) ⊎ (owns link p other address ≡ true)
+      → ¬ MayTouch link p s id address
+  other_is_kept {p} {s} {id} agrees reached other address differ (inl filled) touched =
+      let sound = is_sound link reached agrees.both_go_on.1 other in
+      let mapped = (sound.fills address filled).is_mapped in
+      let known : is_known link s.mapped address ≡ true =
+        by_test (link.host.is_loaded_writable address)
+          (λ writable. let loaded = (link.loaded_writable address writable).0 in rw loaded refl)
+          λ not_loaded. grind_qf only (mapped, not_loaded) in
+      by_touch touched known
+    where
+      by_touch : MayTouch link p s id address → is_known link s.mapped address ≡ true → ⊥
+      by_touch (its_buffer may) _ = differ (may.no_race other (grind_qf only filled))
+      by_touch (its_own own) known = grind_qf only (known, (agrees.layout.owned id address own).1)
+      by_touch (the_handle here) known =
+          grind_qf only (known, (agrees.layout.handle address here).1)
+      by_touch (unused free) known = known_is_used agrees address known free
+  other_is_kept {p} {s} {id} agrees _ other address differ (inr owned) touched = by_touch touched
+    where
+      apart : is_known link s.mapped address ≡ false
+      apart = (agrees.layout.owned other address owned).1
+
+      by_touch : MayTouch link p s id address → ⊥
+      by_touch (its_buffer may) =
+          by_test (link.host.is_loaded_writable address)
+            (λ writable. grind_qf only (apart, (link.loaded_writable address writable).0))
+            λ not_loaded. grind_qf only (may.is_mapped, not_loaded, apart)
+      by_touch (its_own own) = differ (agrees.layout.apart other id address owned own)
+      by_touch (the_handle here) = grind_qf only (here, (agrees.layout.owned other address owned).2)
+      by_touch (unused free) = is_used (agrees.layout.owned other address owned).0 free
+
+  pub paired_stays :
+      {area : Range} {ram new_ram : ℕ → ℕ} {buffer : List Store} {id : ThreadId} {left : ℕ}
+      {task : DarwinTask} {shared : Task (arm64 link.abi)}
+      → ((address : ℕ)
+          → (is_being_filled shared address ≡ true)
+            ⊎ (is_present task && in_range area address ≡ true)
+          → new_ram address ≡ ram address)
+      → Paired link area ram buffer id left task shared
+      → Paired link area new_ram buffer id left task shared
+  paired_stays _ (neither empty) = neither empty
+  paired_stays _ (both_run home) = both_run home
+  paired_stays _ (both_sleep home sleeps empty) = both_sleep home sleeps empty
+  paired_stays _ (was_woken home sleeps empty) = was_woken home sleeps empty
+  paired_stays _ (both_wait home asked empty) = both_wait home asked empty
+  paired_stays same (has_failed {before = before} home runs asked empty valid fails filled error) =
+      let cell = link.launch.errno_of before.tpidrro in
+      let at : (i : ℕ) → i < 4 → _ ≡ _ =
+        λ i low. same (cell + i) (inr (grind_qf only (home.holds_errno, low))) in
+      has_failed home runs asked empty valid fails
+        (λ address inside. same address (inl (grind_qf only inside)) ∙ filled address inside)
+        (grind_qf only (error, at 0 omega, at 1 omega, at 2 omega, at 3 omega))
+
+  -- A thread that is there is no unborn one.
+  pub still_unborn :
+      {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {shared : ThreadId → Task (arm64 link.abi)} (agrees : Agrees link p s)
+      → is_present (p.tasks id) ≡ true
+      → ((other : ThreadId) → ¬ (other ≡ id) → shared other ≡ s.tasks other)
+      → (other : ThreadId) → p.task_count ≤ other
+      → (p.tasks other ≡ absent) × (shared other ≡ Shared.absent) × (p.memory.buffers other ≡ [])
+  still_unborn {id = id} agrees present others other late =
+      let (task, shared, buffer) = agrees.unborn other late in
+      (task, others other (λ same. grind_qf only (rw (sym same, task) at present)) ∙ shared, buffer)
+
+  pub amid : {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+      → Tied link left p s
+      → (id : ThreadId) → Amid link left p s id
+  amid tied _ = record { agrees = tied.agrees; others = λ other _. tied.threads other }
+
+  pub is_back :
+      {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} {owed : ℕ}
+      → Amid link left p s id
+      → PairedIn link p s owed id
+      → Tied link (assigned left id owed) p s
+  is_back {left} {p} {s} {id} {owed} busy own = record {
+    agrees = busy.agrees;
+    threads = λ other.
+        by_thread id other
+          (λ same.
+            subst (λ it. PairedIn link p s (assigned left id owed it) it) (sym same)
+              (subst (λ n. PairedIn link p s n id) (sym (at_own left id owed)) own))
+          λ differ.
+            subst (λ n. PairedIn link p s n other) (sym (at_other left id other owed differ))
+              (busy.others other differ);
+  }
+
+  -- What another thread sees of itself.
+  pub record IsSame (p next : DarwinProcess) (s now : SharedProcess link) (other : ThreadId)
+      : Type 0 where
+    pub task : next.tasks other ≡ p.tasks other
+    pub area : next.areas other ≡ p.areas other
+    pub shared : now.tasks other ≡ s.tasks other
+    pub buffer : next.memory.buffers other ≡ p.memory.buffers other
+
+  pub moves_on :
+      {left : ThreadId → ℕ} {p next : DarwinProcess} {s now : SharedProcess link} {id : ThreadId}
+      → Amid link left p s id
+      → Reached link s
+      → ((address : ℕ)
+          → (next.memory.ram address ≡ p.memory.ram address) ⊎ MayTouch link p s id address)
+      → ((other : ThreadId)
+          → ¬ (other ≡ id)
+          → IsSame p next s now other ⊎ PairedIn link next now (left other) other)
+      → Agrees link next now
+      → Amid link left next now id
+  moves_on {left} {p} {next} {s} {now} {id} busy reached touches others agrees = record {
+    agrees = agrees;
+    others = λ other differ. elim (others other differ) [
+      | inr paired ↦ paired
+      | inl it ↦
+          let area_is : area_of link next other ≡ area_of link p other =
+            ap (cond (eqb other 0) (errno_cell link.launch link.launch.thread_pointer)) it.area in
+          rw (area_is, it.task, it.shared, it.buffer)
+            (paired_stays
+              (λ address matters. elim (touches address) [
+                | inl same ↦ same
+                | inr touched ↦
+                    absurd (other_is_kept busy.agrees reached other address differ matters touched)
+              ])
+              (busy.others other differ))
+    ];
+  }
+
+  -- What a step that leaves the pages, the threads and their stacks as they are does not change.
+  pub stays_alike :
+      {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} {tasks : ThreadId → DarwinTask}
+      {memory : Buffered} {trace shown : List Event} {ledger charged : Ledger} {ignores : Bool}
+      {shared : ThreadId → Task (arm64 link.abi)} {seen : Buffered} {stable : ThreadId → ℕ → Bool}
+      {is_set_up : Bool}
+      → Agrees link p s
+      → ((other : ThreadId) → is_present (tasks other) ≡ is_present (p.tasks other))
+      → ((other : ThreadId)
+          → p.task_count ≤ other
+          → (tasks other ≡ absent) × (shared other ≡ Shared.absent) × (memory.buffers other ≡ []))
+      → ((address : ℕ) → (memory.ram address ≡ p.memory.ram address) ⊎ MayTouch link p s id address)
+      → ((address : ℕ)
+          → is_known link s.mapped address ≡ true
+          → memory.ram address ≡ seen.ram address)
+      → ((other : ThreadId) → seen.buffers other ≡ memory.buffers other)
+      → (shown ≡ trace) × (charged ≡ ledger)
+      → (is_set_up ≡ true → ignores ≡ true)
+      → Agrees link
+          (record p {
+            tasks = tasks;
+            memory = memory;
+            trace = trace;
+            ledger = ledger;
+            ignores_pipe = ignores;
+          })
+          (record s {
+            tasks = shared;
+            memory = seen;
+            stable = stable;
+            trace = shown;
+            ledger = charged;
+            is_set_up = is_set_up;
+          })
+  stays_alike {p} {s} {id} {tasks} {memory} agrees alike unborn touches same_ram same_buffers
+        same_shown set_up =
+      let layout = agrees.layout in
+      let owned_as_before : (other : ThreadId) (address : ℕ)
+          → is_present (tasks other) && in_range (area_of link p other) address
+            ≡ owns link p other address =
+        λ other address. rw (alike other) refl in
+      record {
+        layout = record {
+          loaded = layout.loaded;
+          in_use = layout.in_use;
+          handle = layout.handle;
+          owned = λ other address own.
+              layout.owned other address (sym (owned_as_before other address) ∙ own);
+          apart = λ one other address own its.
+              layout.apart one other address (sym (owned_as_before one address) ∙ own)
+                (sym (owned_as_before other address) ∙ its);
+          unclaimed = λ address free inside.
+              let (rw_page, unknown, no_handle, unowned) = layout.unclaimed address free inside in
+              (rw_page, unknown, no_handle, λ other. owned_as_before other address ∙ unowned other);
+        };
+        same_ram = same_ram;
+        constant = λ address loaded sealed. elim (touches address) [
+          | inl same ↦ same ∙ agrees.constant address loaded sealed
+          | inr touched ↦ absurd (constant_stays agrees address loaded sealed touched)
+        ];
+        fresh_stack = λ address free inside. elim (touches address) [
+          | inl same ↦ subst (λ n. n < 256) (sym same) (agrees.fresh_stack address free inside)
+          | inr touched ↦ absurd (unclaimed_stays agrees address free inside touched)
+        ];
+        same_buffers = same_buffers;
+        same_count = agrees.same_count;
+        has_main = agrees.has_main;
+        unborn = unborn;
+        same_trace = same_shown.0;
+        same_ledger = same_shown.1;
+        is_set_up = set_up;
+        keeps_all = agrees.keeps_all;
+        both_go_on = agrees.both_go_on;
+        no_kill = agrees.no_kill;
+      }
+
+  -- A step of one thread's that leaves all that and the other threads as they are.
+  pub goes_quietly :
+      {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId}
+      {tasks : ThreadId → DarwinTask} {memory : Buffered} {trace shown : List Event}
+      {ledger charged : Ledger} {ignores : Bool} {shared : ThreadId → Task (arm64 link.abi)}
+      {seen : Buffered} {stable : ThreadId → ℕ → Bool} {is_set_up : Bool}
+      → Amid link left p s id
+      → Reached link s
+      → (is_present (p.tasks id) ≡ true) × (is_present (tasks id) ≡ true)
+      → ((other : ThreadId)
+          → ¬ (other ≡ id)
+          → (tasks other ≡ p.tasks other)
+            × (shared other ≡ s.tasks other)
+            × (memory.buffers other ≡ p.memory.buffers other))
+      → ((address : ℕ) → (memory.ram address ≡ p.memory.ram address) ⊎ MayTouch link p s id address)
+      → ((address : ℕ)
+          → is_known link s.mapped address ≡ true
+          → memory.ram address ≡ seen.ram address)
+      → ((other : ThreadId) → seen.buffers other ≡ memory.buffers other)
+      → (shown ≡ trace) × (charged ≡ ledger)
+      → (is_set_up ≡ true → ignores ≡ true)
+      → Amid link left
+          (record p {
+            tasks = tasks;
+            memory = memory;
+            trace = trace;
+            ledger = ledger;
+            ignores_pipe = ignores;
+          })
+          (record s {
+            tasks = shared;
+            memory = seen;
+            stable = stable;
+            trace = shown;
+            ledger = charged;
+            is_set_up = is_set_up;
+          })
+          id
+  goes_quietly {p = p} {s = s} {id = id} {tasks = tasks} {memory = memory} busy reached present
+        others touches same_ram same_buffers same_shown set_up =
+      let agrees = busy.agrees in
+      moves_on busy reached touches
+        (λ other differ.
+          let (task, shared, buffer) = others other differ in
+          inl (record { task = task; area = refl; shared = shared; buffer = buffer }))
+        (stays_alike agrees
+          (λ other.
+            by_thread id other (λ same. rw (same, present.0, present.1) refl)
+              λ differ. ap is_present (others other differ).0)
+          (λ other late.
+            let differ : ¬ (other ≡ id) =
+              λ same. grind_qf only (rw (sym same, (agrees.unborn other late).0) at present.0) in
+            let (task, shared, buffer) = agrees.unborn other late in
+            let kept = others other differ in (kept.0 ∙ task, kept.1 ∙ shared, kept.2 ∙ buffer))
+          touches same_ram same_buffers same_shown set_up)
