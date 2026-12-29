@@ -266,7 +266,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
       → Sees slot (at_phase entered).local now
       → rest_of mm ≡ rest_of now.kernel.mm
       → layout_of now.kernel ≡ layout_with now.kernel.vdsoMap mm
-      → Accounts (charged now.process.ledger service) now.events mm.allocHistory
+      → Accounts (charged pages_4k now.process.ledger service) now.events mm.allocHistory
       → Becomes slot
           (at_phase entered)
           now
@@ -278,7 +278,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
       changes_space (at_phase entered) sees mm
         (record (no_change now) {
           tasks = assigned now.process.tasks id task;
-          ledger = charged now.process.ledger service;
+          ledger = charged pages_4k now.process.ledger service;
         })
         task none
         (then_steps id sees.scene.is_running
@@ -446,11 +446,11 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
 
         is_counted : (found : Option PageRange)
             → Accounts
-                (charged now.process.ledger service)
+                (charged pages_4k now.process.ledger service)
                 now.events
                 ((wanted, found) ∷ mm.allocHistory)
         is_counted found =
-            let whole : bytes_for (toNat new_size) ≡ stay.count * 4096 =
+            let whole : bytes_for 4096 (toNat new_size) ≡ stay.count * 4096 =
               grind_qf only (sizes, in_pages.3) in
             accounts_allocation sees.scene.ledger _ (wanted, found) refl (is_plain _ _ _ found)
               (omega only whole, grind_qf, omega, omega, omega)
@@ -463,7 +463,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (caus
           abbrev moved_process : (old new : Range) → Middle.Process (processor_of setup)
           moved_process old new = record now.process {
             tasks = assigned now.process.tasks id done.local.task;
-            ledger = charged now.process.ledger service;
+            ledger = charged pages_4k now.process.ledger service;
             mapped = mapped_after old new now.process.mapped;
             stable = λ other address.
                 not (in_range old address && not (in_range new address))

@@ -12,7 +12,7 @@ from RattleFunction.Processor use Cpu, Routine
 from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Value use Value
 from RattleMiniArm64.Directory use places
-from RattleMiniArm64Proof.Alone use linked_build
+from RattleMiniArm64Proof.Alone use Others, linked_build
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu
 from RattleMiniArm64Proof.NamedStubs use does_named
 from RattleMiniArm64Proof.RuntimeStubs use
@@ -26,7 +26,7 @@ from std.List use List
 from std.Logic use inl
 from std.Path use ◌≡◌
 
-mod _ (link : Loaded) (others : Build (cpu link))
+mod _ (link : Loaded) (others : Others)
     (arm : others.source.program.declarations.target ≡ apple_arm64)
     (calls : others.source.program.system_calls ≡ darwin_calls) (sees : link.sees_returns ≡ true)
     (tables : HasTables link.source.declarations

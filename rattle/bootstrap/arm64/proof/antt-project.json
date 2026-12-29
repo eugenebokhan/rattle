@@ -12,7 +12,7 @@
     "RattleArm64": "../../../compiler/backend/refinement/arm64",
     "RattleBehavior": "../../../compiler/backend/refinement/behavior",
     "RattleDarwin": "../../../logic/darwin/calls",
-    "RattleDarwinInputs": "../../../logic/darwin/inputs",
+    "RattleLinuxInputs": "../../../logic/linux/inputs",
     "RattleDarwinProcess": "../../../compiler/backend/refinement/darwin",
     "RattleDenotation": "../../../logic/semantics/denotation",
     "RattleFunction": "../../../compiler/backend/refinement/function",

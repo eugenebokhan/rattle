@@ -275,7 +275,7 @@ asking_too_much_is_wrong =
       λ _ why when same. omega (asks_for_one_page linux_calls false true why when λ i. (same i).0,
         ap (λ (it : Summary). it.1) same)
 
-earns_no_credit : bytes_for (2 ^ 47) ≡ 0
+earns_no_credit : bytes_for 4096 (2 ^ 47) ≡ 0
 earns_no_credit = refl
 
 -- MIR asks for no thread, and a try counts even if it fails.

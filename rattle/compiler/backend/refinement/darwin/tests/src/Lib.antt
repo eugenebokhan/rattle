@@ -5,7 +5,6 @@
 -- tests for `RattleDarwinProcess`.
 
 pub mod Services
-pub mod Starting
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode
 from RattleArm64.Memory use
@@ -20,11 +19,13 @@ from RattleArm64.Syntax use
 from RattleArm64.Words use read_le, trunc, unpack_le, write_le
 from RattleArm64Tests use copy_code, copy_implemented, test_abi, test_setting
 from RattleBehavior.Behavior use
-    HangingCalls, Shows, crashed, exited, has_returned, is_running, running as proc_running
+    Explains, HangingCalls, MayAsk, Shows, Source, as_loaded, at_most, crashed, exited,
+    has_returned, is_running, refusals_in, running as proc_running, takes_at_most
+from RattleBehavior.Budget use RuntimeConfig, usage
+from RattleBehaviorTests.Starting use
+    IsFresh, apart, as_usual, inputs_start, starts_fresh, world_from
 from RattleDarwin.Rows use DarwinRow, darwin_rows
 from RattleDarwin.SystemCalls use darwin_calls, darwin_row, to_system_call
-from RattleDarwinInputs.Inputs use Inputs, are_possible, darwin_loader
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, Explains, darwin_as_loaded
 from RattleDarwinProcess.Claim use
     KeepsClaim, MeetsClaim, codesign_preserves_claim, executable_meets_claim
 from RattleDarwinProcess.Dyld use
@@ -57,8 +58,6 @@ from RattleDarwinProcess.Process use
     is_task_stuck, is_valid_launch, ready, rights_of_perms, set_task, snapshot, stays, step_then,
     wake_task, with_inputs
 from RattleDarwinProcess.Threads use HasFairSimulation, darwin_simulation_runs_as
-from RattleDarwinProcessTests.Starting use
-    IsFresh, darwin_apart, darwin_as_usual, darwin_inputs_start, darwin_starts_fresh, world_from
 from RattleDenotation.Operations use call, for_frame, reserve
 from RattleDenotation.Platform use
     Buffer, Event, Exchange, OpenCall, SystemRequest, calls_in, requested
@@ -77,6 +76,7 @@ from RattleLanguage.Syntax use
 from RattleLanguage.Target use apple_arm64
 from RattleLanguage.Types use scalar
 from RattleLanguage.Value use Value, no_provenance
+from RattleLinuxInputs.Inputs use Inputs, are_possible, linux_loader
 from RattleMachine.Fairness use IsFair, Run, in_calls
 from RattleMachine.Machine use
     Outcome, Starts, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts, first_step,
@@ -725,12 +725,14 @@ zero_claim = record {
   limit = none;
 }
 
-abbrev pub zero_defaults : DarwinRuntimeConfig
+abbrev pub zero_defaults : RuntimeConfig
 zero_defaults = record {
   stack_size = darwin_page_size;
   thread_overhead = darwin_page_size;
   table_space = 0;
   inputs = none;
+  uses_avx512 = false;
+  page_size = darwin_page_size;
 }
 
 abbrev zero_val : Value
@@ -768,9 +770,9 @@ by_script_zero prog (suc n) (ret_script _) [] same = at_root (ReturnsZero prog (
 by_script_zero _ _ _ _ never = absurd never
 
 zero_main_returns : (inputs : Inputs)
-    → ReturnsZero (darwin_as_usual zero_program inputs) 8 (new_thread (main_call 0))
+    → ReturnsZero (as_usual darwin_page_size zero_program inputs) 8 (new_thread (main_call 0))
 zero_main_returns inputs =
-    let prog = darwin_as_usual zero_program inputs in
+    let prog = as_usual darwin_page_size zero_program inputs in
     let entered = scripted_enter prog (no_scripts prog) (main_call 0) in
     (refl,
       subst (λ tree. ReturnsZero prog 7 (at_node (root tree) [ pure ])) (entered.denotes tt)
@@ -811,7 +813,7 @@ zero_after_move _ _ _ never = absurd never
 
 mod _ (inputs : Inputs) where
   abbrev iprog : Program
-  iprog = darwin_as_usual zero_program inputs
+  iprog = as_usual darwin_page_size zero_program inputs
 
   abbrev ZeroInv : State → Type 0
   ZeroInv (running [ thread ] world) = IsFresh world × (steps : ℕ) × ReturnsZero iprog steps thread
@@ -860,22 +862,21 @@ mod _ (inputs : Inputs) where
 
 pub zero_is_correct : (inputs : Inputs)
     → are_possible inputs ≡ true
-    → IsCorrect (darwin_as_usual zero_program inputs) 0 zero_claim
+    → IsCorrect (as_usual darwin_page_size zero_program inputs) 0 zero_claim
 zero_is_correct inputs possible =
-    let (mem0, eq_mem, _) = darwin_inputs_start zero_program inputs possible in
-    let prog = darwin_as_usual zero_program inputs in
+    let (mem0, eq_mem, _) = inputs_start darwin_page_size zero_program inputs possible in
+    let prog = as_usual darwin_page_size zero_program inputs in
     let s0 = running [ new_thread (main_call 0) ] (world_from mem0) in
     let from_start : (f0 last : State)
         → Starts prog (main_call 0) f0
         → Steps prog f0 last
         → ZeroInv inputs last =
       λ f0 last starts steps.
-        let (_, eq_s, fr) =
-          darwin_starts_fresh zero_program inputs possible (main_call 0) f0 starts in
+        let (_, eq_s, fr) = starts_fresh zero_program inputs possible (main_call 0) f0 starts in
         zero_after_steps inputs steps
           (subst (ZeroInv inputs) eq_s (fr, 8, zero_main_returns inputs)) in
     record {
-      starts = (s0, (darwin_apart, ap (RattleMachine.Machine.start (main_call 0)) eq_mem));
+      starts = (s0, (apart, ap (RattleMachine.Machine.start (main_call 0)) eq_mem));
       always = λ _ (f0, last, starts, steps, same).
           let silent = zero_is_silent inputs last (from_start f0 last starts steps) ∙ same in
           ∣ record { lower = ap calls_in silent } ∣₁;
@@ -888,13 +889,13 @@ zero_is_correct inputs possible =
     }
 
 pub zero_is_verified :
-    IsVerified apple_arm64 usual_limits darwin_calls darwin_loader zero_crates 0 λ _. zero_claim
+    IsVerified apple_arm64 usual_limits darwin_calls linux_loader zero_crates 0 λ _. zero_claim
 zero_is_verified =
     let empty_in : Inputs = record { arguments = []; environment = [] } in
     let c = zero_is_correct empty_in refl in
     record {
       typed = record { each = next_crate _ zero_headers refl no_crates; agree = refl };
-      loads = (darwin_apart, [], refl);
+      loads = (apart, [], refl);
       correct = record {
         starts = (empty_in, record { is_given = refl; starts = c.starts });
         given = λ inp sw. zero_is_correct inp sw.is_given;
@@ -1284,9 +1285,9 @@ zero_is_compiled = record {
         let valid : is_valid_launch Destination.device test_exec_macho launch ≡ true = is_start.0 in
         let inp = inputs_of_launch launch in
         let poss : are_possible inp ≡ true = grind_qf only valid in
-        let (mem0, eq_mem, _) = darwin_inputs_start zero_program inp poss in
+        let (mem0, eq_mem, _) = inputs_start darwin_page_size zero_program inp poss in
         let w0 = world_from mem0 in
-        let src : DarwinSource = darwin_launched launch 0 (record {
+        let src : Source = darwin_launched launch 0 (record {
           program = zero_program;
           main =
               call (record { id = 0; generic_args = [] }) []
@@ -1351,26 +1352,20 @@ zero_is_compiled = record {
             → r.state t ≡ s4
             → Explains src r t (snapshot p4) =
           λ r t eq_r. (subst (λ st. Shows st (exited 0) []) (sym eq_r) has_returned,
-            subst
-              (λ st.
-                RattleDarwinProcess.Behavior.DarwinMayAsk src.config st
-                  (RattleDarwinProcess.Behavior.darwin_usage src.config r t)
-                  (snapshot p4).ledger.asked)
+            subst (λ st. MayAsk src.config st (usage src.config r t) (snapshot p4).ledger.asked)
               (sym eq_r) tt,
             λ has_sz.
               subst
                 (λ st.
-                  RattleDarwinProcess.Behavior.darwin_refusals_in has_sz (λ _. false) (trace_of st)
+                  refusals_in src.config.page_size has_sz (λ _. false) (trace_of st)
                   ≤ (snapshot p4).ledger.refused_maps has_sz)
                 (sym eq_r) omega,
             λ most.
               subst
                 (λ st.
-                  RattleDarwinProcess.Behavior.darwin_refusals_in
-                    (RattleDarwinProcess.Behavior.at_most most)
-                    (RattleDarwinProcess.Behavior.darwin_takes_at_most src.config most)
+                  refusals_in src.config.page_size (at_most most) (takes_at_most src.config most)
                     (trace_of st)
-                  ≤ (snapshot p4).ledger.refused_maps (RattleDarwinProcess.Behavior.at_most most)
+                  ≤ (snapshot p4).ledger.refused_maps (at_most most)
                     + (snapshot p4).ledger.refused_threads)
                 (sym eq_r) omega) in
         let explain_live : (p : DarwinProcess) (threads : List Thread) (r : Run zero_program)
@@ -1385,36 +1380,28 @@ zero_is_compiled = record {
                 (subst (λ sg. Shows (running threads w0) sg (snapshot p).trace) (sym st_eq)
                   (subst (λ tr. Shows (running threads w0) proc_running tr) (sym tr_eq)
                     is_running)),
-              subst
-                (λ st.
-                  RattleDarwinProcess.Behavior.DarwinMayAsk src.config st
-                    (RattleDarwinProcess.Behavior.darwin_usage src.config r t)
-                    (snapshot p).ledger.asked)
+              subst (λ st. MayAsk src.config st (usage src.config r t) (snapshot p).ledger.asked)
                 (sym eq_r) λ res. subst (λ lg. lg.asked res ≤ _) (sym lg_eq) omega,
               λ has_sz.
                 subst
                   (λ tr.
-                    RattleDarwinProcess.Behavior.darwin_refusals_in has_sz (λ _. false) tr
+                    refusals_in src.config.page_size has_sz (λ _. false) tr
                     ≤ (snapshot p).ledger.refused_maps has_sz)
                   (sym (ap trace_of eq_r))
                   (subst (λ lg. 0 ≤ lg.refused_maps has_sz) (sym lg_eq) omega),
               λ most.
                 subst
                   (λ tr.
-                    RattleDarwinProcess.Behavior.darwin_refusals_in
-                      (RattleDarwinProcess.Behavior.at_most most)
-                      (RattleDarwinProcess.Behavior.darwin_takes_at_most src.config most) tr
-                    ≤ (snapshot p).ledger.refused_maps (RattleDarwinProcess.Behavior.at_most most)
+                    refusals_in src.config.page_size (at_most most) (takes_at_most src.config most)
+                      tr
+                    ≤ (snapshot p).ledger.refused_maps (at_most most)
                       + (snapshot p).ledger.refused_threads)
                   (sym (ap trace_of eq_r))
-                  (subst
-                    (λ lg.
-                      0 ≤ lg.refused_maps (RattleDarwinProcess.Behavior.at_most most)
-                        + lg.refused_threads)
-                    (sym lg_eq) omega)) in
+                  (subst (λ lg. 0 ≤ lg.refused_maps (at_most most) + lg.refused_threads) (sym lg_eq)
+                    omega)) in
         let sim : HasFairSimulation src may_hang start = record {
           Inv = Inv;
-          at_start = (s0, (darwin_apart, ap (RattleMachine.Machine.start (main_call 0)) eq_mem),
+          at_start = (s0, (apart, ap (RattleMachine.Machine.start (main_call 0)) eq_mem),
               inl (is_start.1, refl));
           progress = λ inv. elim inv [
             | inl (e, _) ↦

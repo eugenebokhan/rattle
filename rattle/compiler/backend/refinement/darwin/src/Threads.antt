@@ -4,8 +4,7 @@
 -- A fair forward simulation gives process refinement for a valid Darwin launch.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from RattleBehavior.Behavior use HangingCalls
-from RattleDarwinProcess.Behavior use DarwinSource, Explains, StartsIn
+from RattleBehavior.Behavior use Explains, HangingCalls, Source, StartsIn
 from RattleDarwinProcess.Executable use RunsAs
 from RattleDarwinProcess.MachO use Destination, MachOFile
 from RattleDarwinProcess.Process use
@@ -18,8 +17,8 @@ from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true
 from std.Path use refl, subst, sym, ◌≡◌
 
-pub record HasFairSimulation (source : DarwinSource) (may_hang : HangingCalls)
-    (start : DarwinProcess) : Type 1 where
+pub record HasFairSimulation (source : Source) (may_hang : HangingCalls) (start : DarwinProcess)
+    : Type 1 where
   pub Inv : DarwinProcess → State → Type 0
   pub at_start : (first : State) × StartsIn source first × Inv start first
   pub progress : {p : DarwinProcess} {s : State} → Inv p s → DefinedAt p
@@ -37,7 +36,7 @@ pub record HasFairSimulation (source : DarwinSource) (may_hang : HangingCalls)
       → (mir_run : Run source.program) → ((t : ℕ) → Inv (run.state t) (mir_run.state t))
       → IsFair (in_calls may_hang) mir_run
 
-mod _ {source : DarwinSource} {may_hang : HangingCalls} {start : DarwinProcess}
+mod _ {source : Source} {may_hang : HangingCalls} {start : DarwinProcess}
     (sim : HasFairSimulation source may_hang start) where
   fpair : (run : DarwinRun start) (time : ℕ) → (s : State) × sim.Inv (run.state time) s
   fpair run zero =

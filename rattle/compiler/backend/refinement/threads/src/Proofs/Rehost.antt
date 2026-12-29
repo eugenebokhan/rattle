@@ -322,7 +322,7 @@ mod _ {processor : Processor} (host : Host processor) (cache : Cache processor.T
             (λ leaving.
               KernelStep wider seen id registers (unmaps part) entered (answered result)
                 (record (without part) {
-                  ledger = charged now.ledger (unmaps part);
+                  ledger = charged processor.paging now.ledger (unmaps part);
                   leaving = leaving;
                 }))
             (fun_ext λ address. grind_qf only tt) (removes_pages result drained))

@@ -105,8 +105,8 @@ always_maps is_greedy address memory _ tidy =
     by_cases true if_so _ = if_so refl
     by_cases false _ if_not = if_not refl
 
-page_counts :
-    (events : List Event) → 1 ≤ refusals_in is_page (λ _. false) (events ++ [ map_refused 4096 ])
+page_counts : (events : List Event)
+    → 1 ≤ refusals_in 4096 is_page (λ _. false) (events ++ [ map_refused 4096 ])
 page_counts [] = omega
 page_counts (_ ∷ rest) = omega (page_counts rest)
 
@@ -122,7 +122,8 @@ AtStage (at_node (op (inl (on_world (plain (map_pages size)))) next) callers) wo
     × (next_for is_greedy ≡ next)
     × ([ pure ] ≡ callers)
     × IsFresh world
-AtStage (at_node (op (inl (abort _)) _) _) world = 1 ≤ refusals_in is_page (λ _. false) world.trace
+AtStage (at_node (op (inl (abort _)) _) _) world =
+    1 ≤ refusals_in 4096 is_page (λ _. false) world.trace
 AtStage (at_node (ret value) [ next ]) world =
     (success ≡ value) × (is_tidy world.memory ≡ true) × (pure ≡ next)
 AtStage (at_node (ret value) []) world = (success ≡ value) × (is_tidy world.memory ≡ true)
@@ -169,7 +170,7 @@ abbrev Invariant : State → (asked : ℕ) → Type 0
 Invariant (running [ thread ] world) asked =
     (length world.sleepers ≡ 0) × AtStage thread world × asked + still_wants thread ≤ 4096
 Invariant (halted (aborted kind) trace) _ =
-    (kind ≡ stack_overflow) ⊎ (1 ≤ refusals_in is_page (λ _. false) trace)
+    (kind ≡ stack_overflow) ⊎ (1 ≤ refusals_in 4096 is_page (λ _. false) trace)
 Invariant (halted (returned value) _) _ = success ≡ value
 Invariant _ _ = ⊥
 
@@ -228,7 +229,7 @@ mod _ (platform : (name : String) → Option SystemCall) (is_greedy is_launched 
     abbrev AfterAsking : (greedy : Bool) → Result (Option Pointer × World) → Type 0
     AfterAsking greedy (done (answer, world)) =
         Invariant (running [ at_node (root (next_for greedy answer)) [ pure ] ] world)
-          (asked + bytes_for (size_for greedy))
+          (asked + bytes_for 4096 (size_for greedy))
     AfterAsking _ impossible = Unit
     AfterAsking _ undefined = ⊥
 
@@ -329,8 +330,8 @@ mod _ (platform : (name : String) → Option SystemCall) (is_greedy is_launched 
       let same : (at_node (root (next_for greedy answer)) [ pure ], size_for greedy)
           ≡ (at_node (root (next answer)) callers, size) =
         λ i. (at_node (root (same_next i answer)) (same_callers i), same_size i) in
-      subst (λ (it : Thread × ℕ). Invariant (running [ it.0 ] after) (asked + bytes_for it.1)) same
-        holds
+      subst (λ (it : Thread × ℕ). Invariant (running [ it.0 ] after) (asked + bytes_for 4096 it.1))
+        same holds
   after_own_step asked _ _ (violates (plain (map_pages _)) _ _ choice went)
         (_, (greedy, same_size, _, _, (memory, events, tidy, same_world)), few) =
       subst (AfterAsking asked greedy)
@@ -391,7 +392,7 @@ mod _ (platform : (name : String) → Option SystemCall) (is_greedy is_launched 
       → Shows state status shown
       → Invariant state asked
       → status ≡ Status.overflowed
-      → HasOverflowed state ⊎ (1 ≤ refusals_in is_page (λ _. false) (trace_of state))
+      → HasOverflowed state ⊎ (1 ≤ refusals_in 4096 is_page (λ _. false) (trace_of state))
   abort_needs_refusal _ has_aborted (inr refused) _ = inr refused
   abort_needs_refusal _ has_aborted (inl is_stack) _ = inl is_stack
   abort_needs_refusal _ _ _ never = absurd (cc never)
@@ -400,7 +401,7 @@ mod _ (platform : (name : String) → Option SystemCall) (is_greedy is_launched 
       → Shows state status shown
       → Invariant state asked
       → status ≡ Status.panicked
-      → 1 ≤ refusals_in is_page (λ _. false) (trace_of state)
+      → 1 ≤ refusals_in 4096 is_page (λ _. false) (trace_of state)
   panic_needs_refusal _ has_aborted (inr refused) _ = refused
   panic_needs_refusal _ (has_aborted {kind = user_abort}) (inl never) _ = absurd (cc never)
   panic_needs_refusal _ _ _ never = absurd (cc never)

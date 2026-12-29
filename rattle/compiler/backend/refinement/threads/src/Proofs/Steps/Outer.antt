@@ -458,11 +458,13 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           → now.tasks id ≡ in_kernel registers service phase
           → KeepsCore false (with_task after id (in_kernel registers service next)) ⊎ IsEnding after
       kernel_keeps_core (reserves_pages {size}) is_at = inl λ new foresees.
-          kernel_step_too is_at (record now { ledger = charged now.ledger (Service.maps size) })
+          kernel_step_too is_at
+            (record now { ledger = charged processor.paging now.ledger (Service.maps size) })
             tidy_now.tasks has.clean entered working working reserves_pages (tt, refl, refl) refl
             has.veils nobody_else new foresees (stands_if_equal given _ _ refl)
       kernel_keeps_core (takes_advice {part}) is_at = inl λ new foresees.
-          kernel_step_too is_at (record now { ledger = charged now.ledger (Service.advises part) })
+          kernel_step_too is_at
+            (record now { ledger = charged processor.paging now.ledger (Service.advises part) })
             tidy_now.tasks has.clean entered working working takes_advice (tt, refl, refl) refl
             has.veils nobody_else new foresees (stands_if_equal given _ _ refl)
       kernel_keeps_core (has_advised result) is_at = inl λ new foresees.
@@ -515,7 +517,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           inl (
             answers is_at result
               (record now {
-                ledger = charged now.ledger (Service.unmaps part);
+                ledger = charged processor.paging now.ledger (Service.unmaps part);
                 mapped = λ address. left address && now.mapped address;
                 leaving = λ address. left address && now.leaving address;
                 stable = λ other address. left address && now.stable other address;
@@ -523,7 +525,8 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
               tidy_now.tasks has.clean (removes_pages result (veiled_drained has.veils id drained))
               (tt, refl) has.veils nobody_else)
       kernel_keeps_core (keeps_pages {part} result drained) is_at = inl (
-          answers is_at result (record now { ledger = charged now.ledger (Service.unmaps part) })
+          answers is_at result
+            (record now { ledger = charged processor.paging now.ledger (Service.unmaps part) })
             tidy_now.tasks has.clean (keeps_pages result (veiled_drained has.veils id drained))
             (tt, refl) has.veils nobody_else)
       kernel_keeps_core {after} (moves_pages {part} {size} start aligned low high free) is_at =
@@ -548,7 +551,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
           answers is_at (pos (suc number))
             (record (with_task now now.task_count (ready child)) {
               task_count = suc now.task_count;
-              ledger = charged now.ledger starts_thread;
+              ledger = charged processor.paging now.ledger starts_thread;
             })
             (assigned tidy_now.tasks now.task_count (ready child)) has.clean
             (grants_thread child number (veiled_drained has.veils id drained) forks) (tt, refl)
@@ -561,7 +564,7 @@ mod _ {processor : Processor} (given : Premises processor) {now : Process proces
       kernel_keeps_core (refuses_thread error) is_at = inl (
           answers is_at (negsuc error)
             (record now {
-              ledger = record (charged now.ledger starts_thread) {
+              ledger = record (charged processor.paging now.ledger starts_thread) {
                 refused_threads = suc now.ledger.refused_threads;
               };
             })

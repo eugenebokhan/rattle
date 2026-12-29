@@ -28,7 +28,7 @@ from Rattle.linux.specs.Lemmas.Follows.Table use clear
 from Rattle.linux.specs.Lemmas.Services use Forks
 from Rattle.linux.specs.Observe use LinuxEvent, is_ordinary
 from Rattle.x86_processor.specs.Instruction use IsOrdinary, Registers, registers_of
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, pages_4k
 from RattleIntegers.Integer use pos
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use i64
@@ -450,7 +450,7 @@ mod _ {setup : Setup} {slot : ℕ} {local : Local setup} {now : Scene setup}
             process = record now.process {
               tasks = assigned new_tasks local.id last;
               task_count = suc born;
-              ledger = charged now.process.ledger starts_thread;
+              ledger = charged pages_4k now.process.ledger starts_thread;
             };
             seats = new_seats;
           };

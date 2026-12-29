@@ -10,12 +10,9 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory use bound_constants
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Arrays use
     Array, range_of, static_of, whole_layout
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each, each_weaken, each_with_last
-from RattleBehavior.Behavior use Shows, Status, is_deadlocked
+from RattleBehavior.Behavior use IsSafe, Shows, Source, Status, as_loaded, is_deadlocked
+from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Arrays use has_array_layout, own_come_first, pointer_count
-from RattleDarwinInputs.Inputs use
-    input_bounds_id, input_bytes, input_bytes_id, input_pointers_id, input_statics, pointers_to,
-    terminated
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe, darwin_as_loaded
 from RattleDarwinProcess.Executable use darwin_launched, darwin_source_of
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use DarwinLaunch, init_process, inputs_of_launch
@@ -35,6 +32,9 @@ from RattleLanguage.Types use Environment, array_of, instantiate, scalar
 from RattleLanguage.Value use uninit
 from RattleLemmas.Proofs.Quantifiers use AllZip-length
 from RattleLemmas.Quantifiers use AllZip
+from RattleLinuxInputs.Inputs use
+    input_bounds_id, input_bytes, input_bytes_id, input_pointers_id, input_statics, pointers_to,
+    terminated
 from RattleMachine.Machine use faulted, halted, no_steps, start
 from RattleMachine.Proofs.Progress use by_option
 from RattleMachine.Statics use
@@ -86,7 +86,7 @@ mod _ (link : Loaded) where
   abbrev l : DarwinLaunch
   l = link.launch
 
-  abbrev pub launched : DarwinRuntimeConfig → DarwinSource
+  abbrev pub launched : RuntimeConfig → Source
   launched defaults =
       darwin_launched l link.hints.sizes.locals
         (darwin_source_of defaults (host link).setting.program link.source.main)
@@ -523,11 +523,11 @@ mod _ (link : Loaded) where
 
   -- Allocation cannot be impossible. A failure of required metadata or
   -- contents would give a faulting start, which safety rules out.
-  pub initial : (config : DarwinRuntimeConfig)
+  pub initial : (config : RuntimeConfig)
       → IsSafe (launched config)
       → let source = launched config in
         (blocks : Blocks encode) × (initial_memory
-            (darwin_as_loaded source.config source.program)
+            (as_loaded source.config source.program)
             (place link)
           ≡ done (blocks.globals ++ blocks.arrays))
   initial config safe =

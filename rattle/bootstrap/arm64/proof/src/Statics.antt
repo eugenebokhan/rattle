@@ -11,7 +11,6 @@ from Rattle.object.specs.Contents use align_of, size_of
 from Rattle.object.specs.Object use Definition
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each, each_weaken
-from RattleDarwinInputs.Inputs use input_bounds_id
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDenotation.Program use Program
 from RattleLanguage.Options use all, is_some, only_if
@@ -19,15 +18,16 @@ from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use Static, StaticId
 from RattleLemmas.Proofs.Quantifiers use All-append
 from RattleLemmas.Quantifiers use AllPairs
+from RattleLinuxInputs.Inputs use input_bounds_id
 from RattleMachine.Statics use Placement, position_of
 from RattleMini.Item use Item, Places, static_item
 from RattleMini.Linker.Directory use Entry, Hints, places
 from RattleMini.Program use has_static, is_among
 from RattleMiniArm64.Directory use end_of_image, offset_of, start_of
 from RattleMiniArm64.Program use define, is_complete, runtime_or_nothing
+from RattleMiniArm64Proof.Footprint use data_end, image_start, segments_off_stack
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, checked, complete, data_end, entry, file, fits, host, image_start, of_static,
-    places_fit, segments_off_stack, static_location
+    Loaded, base, checked, complete, entry, file, fits, host, of_static, places_fit, static_location
 from RattleMiniProof.Data.Loaded use address_in, is_at_address
 from RattleMiniProof.Data.Statics use StaticValue, are_right, placement, static_value
 from RattleMiniProof.Link.Directory use placed_is_listed
@@ -237,9 +237,9 @@ mod _ (link : Loaded) where
       let (positive, divides, small, aligned, _) = laid.is_fine.is_aligned in
       let align = align_of (contents id offset) in
       let limit = end_of_image hints.sizes in
-      let low = image_start link.dest (file link) link.launch link.valid in
-      let high = data_end link.dest (file link) link.launch link.valid in
-      let apart = segments_off_stack link.dest (file link) link.launch link.valid in
+      let low = image_start (file link) link.launch link.dest link.valid in
+      let high = data_end (file link) link.launch link.dest link.valid in
+      let apart = segments_off_stack (file link) link.launch link.dest link.valid in
       let errno : (base link + limit ≤ link.launch.errno_addr)
           ⊎ (link.launch.errno_addr + 4 ≤ base link) =
         grind_qf only link.valid in

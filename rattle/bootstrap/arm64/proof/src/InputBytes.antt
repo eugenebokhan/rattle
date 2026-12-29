@@ -12,12 +12,12 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory use
 from Rattle.runtime_theory.specs.Lemmas.Memory.FirstMemory.Arrays use
     Array, EachStands, array_agrees, block_with, context_of, range_of, static_of, whole_layout
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each
-from RattleDarwinInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
 from RattleDarwinProcess.Process use DarwinLaunch, DarwinProcess, init_process
 from RattleFunction.Agreement use Encodes, has_byte
 from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use bind
 from RattleLemmas.Quantifiers use AllZip
+from RattleLinuxInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
 from RattleMachine.Statics use position_of, value_of_constant
 from RattleMemory.Memory use Block, Memory, has_address
 from RattleMiniArm64.Directory use places

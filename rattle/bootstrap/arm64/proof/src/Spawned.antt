@@ -33,7 +33,7 @@ from RattleMiniArm64.Runtime use
     call_got_x22, child_code, child_ends, child_enters, child_starts, message_size
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use
-    Alone, alone_carries, linked_build, no_code_there, own_stack, setup
+    Alone, Others, alone_carries, linked_build, no_code_there, own_stack, setup
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host
 from RattleMiniArm64Proof.Placed use AtArm64, ends_low_arm64, size_of_emit_mod4, split_arm64
 from RattleMiniArm64Proof.Requests use
@@ -60,7 +60,7 @@ from std.Logic use inl, inr
 from std.Option use none, some, some-injective
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (link : Loaded) (others : Build (cpu link)) (address size : ℕ)
+mod _ (link : Loaded) (others : Others) (address size : ℕ)
     (pages : ArePages (linked_build link others) (range address size))
     (arm : others.source.program.declarations.target ≡ apple_arm64)
     (sees : link.sees_returns ≡ true) where

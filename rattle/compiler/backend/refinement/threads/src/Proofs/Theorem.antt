@@ -69,6 +69,7 @@ once_prepared {processor} build main_region statics now registers linked
       Shared = Shared build;
       laws = sharing_laws build;
       fits_processor = linked.fits_processor;
+      same_page_size = linked.same_page_size;
       same_calls = linked.same_calls;
       ignores_refusals = linked.ignores_refusals;
     } in

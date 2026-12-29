@@ -15,9 +15,9 @@ from Rattle.x64_refinement.specs.Convention use word_bytes
 from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-load
 from RattleArm64.Words use read_le
 from RattleBehavior.Proofs.Arrays use pointer_count
-from RattleDarwinInputs.Inputs use input_bytes, terminated
 from RattleDarwinProcess.Process use
     DarwinLaunch, DarwinProcess, init_process, initial_byte, inputs_of_launch, string_byte
+from RattleLinuxInputs.Inputs use input_bytes, terminated
 from RattleMiniArm64Proof.InitialMemory use end_of_vectors
 from RattleMiniArm64Proof.InputBounds use
     Inputs, Vector, loaded_inputs, middle, past, strings, vectors_end

@@ -20,7 +20,6 @@ from RattleArm64.Processor use arm64, code_bytes
 from RattleArm64.Syntax use brk, trap, udf
 from RattleBehavior.Locals use layout_of_local
 from RattleDarwin.Rows use DarwinRow, darwin_rows
-from RattleDarwinInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
 from RattleDarwinProcess.Dyld use prot_rw, slid_range
 from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size
 from RattleDarwinProcess.Process use
@@ -43,6 +42,7 @@ from RattleLemmas.Proofs.Quantifiers use
 from RattleLemmas.Proofs.Tests use eqb_self
 from RattleLemmas.Quantifiers use Contains
 from RattleLemmas.Text use codes
+from RattleLinuxInputs.Inputs use input_bounds_id, input_bytes_id, input_pointers_id
 from RattleMini.Chunks use Datum, contents_of
 from RattleMini.Code use Code, bytes_of, is_valid, size_of
 from RattleMini.Control use routine_named
@@ -70,6 +70,7 @@ from RattleMiniArm64.Program use
 from RattleMiniArm64.Runtime use
     as_def, calls_among, map_pages_code, remap_pages_code, row_code, row_definition,
     runtime_definitions, spawn_code, start_code, unmap_pages_code, wait_code, wake_code
+from RattleMiniArm64Proof.Footprint use data_end
 from RattleMiniArm64Proof.Host use Host, Linkage, RuntimeLinked, mini_abi
 from RattleMiniArm64Proof.InputBounds use strings
 from RattleMiniArm64Proof.Placed use AtArm64, loaded_code
@@ -92,7 +93,7 @@ from native.Bool use eqb
 from native.List use get_elem?, get_or, length, length-append, length-replicate, replicate
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌⊎◌
+from std.Logic use inl, inr
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -622,32 +623,6 @@ pub record Loaded : Type 0 where
       → a < darwin_page_size + hints.sizes.text
       → get_or published a 0 ≡ get_or (bytes_from_pieces pieces) a 0
 
-pub image_start : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
-    → is_valid_launch dest f launch ≡ true
-    → let base = launch.slide + f.text.vmaddr in
-      (darwin_page_size ≤ base) × (base % darwin_page_size ≡ 0)
-image_start _ _ _ valid = (grind_qf only valid, grind_qf only valid)
-
-pub data_end : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
-    → is_valid_launch dest f launch ≡ true
-    → launch.slide + f.data_seg.vmaddr + f.data_seg.vmsize ≤ 2 ^ 47 - darwin_page_size
-data_end _ _ _ valid = grind_qf only valid
-
--- Each segment lies on one side of all of the main thread's stack.
-abbrev IsOffStack : MachOFile → DarwinLaunch → (segment : Range) → Type 0
-IsOffStack f launch segment =
-    (end_of segment ≤ (init_process f launch).loaded.stack.start)
-    ⊎ (launch.stack_top ≤ segment.start)
-
-pub segments_off_stack : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
-    → is_valid_launch dest f launch ≡ true
-    → IsOffStack f launch (slid_range launch.slide f.text)
-      × IsOffStack f launch (slid_range launch.slide f.data_const)
-      × IsOffStack f launch (slid_range launch.slide f.data_seg)
-      × (init_process f launch).loaded.stack.start < launch.stack_top
-segments_off_stack _ _ _ valid =
-    (grind_qf only valid, grind_qf only valid, grind_qf only valid, grind_qf only valid)
-
 -- Only descriptors and tables in Data are exposed as immutable relocated bytes.
 abbrev pub is_table_entry : Item → Bool
 is_table_entry (descriptor_item _) = true
@@ -898,7 +873,7 @@ mod _ (link : Loaded) where
       → offset < 2 ^ 31 × base + offset + 8 < 2 ^ 47
   places_fit item offset found =
       let within = (fits link.source link.ids link.hints link.dest checked item offset found).2 in
-      let low = data_end link.dest file link.launch link.valid in
+      let low = data_end file link.launch link.dest link.valid in
       omega only (within, link.small, low)
 
   -- Stage 0 initializes X28 to zero for the main thread.

@@ -43,10 +43,10 @@ mod _ (source : Source) where
       Shows (run.state time) seen.status seen.trace
       × MayAsk source.config (run.state time) (usage source.config run time) seen.ledger.asked
       × ((has_size : ℕ → Bool)
-          → refusals_in has_size (λ _. false) (trace_of (run.state time))
+          → refusals_in source.config.page_size has_size (λ _. false) (trace_of (run.state time))
             ≤ seen.ledger.refused_maps has_size)
       × ((most : ℕ)
-          → refusals_in (at_most most) (takes_at_most source.config most)
+          → refusals_in source.config.page_size (at_most most) (takes_at_most source.config most)
               (trace_of (run.state time))
             ≤ seen.ledger.refused_maps (at_most most) + seen.ledger.refused_threads)
 

@@ -8,7 +8,7 @@ from Prim.Native.String use String
 from RattleBehavior.Budget use bytes_for, thread_size
 from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
 from RattleFunction.Function use Implements
-from RattleFunction.Processor use Processor, target_of
+from RattleFunction.Processor use Processor, page_bytes, target_of
 from RattleInstances.Behavior use IsSafe, Source
 from RattleLanguage.Syntax use FunctionId
 from RattleThreads.Build use Build, IsRegion, IsRegionSize, Region, setting_of
@@ -31,9 +31,12 @@ pub record IsLinked {processor : Processor} (build : Build processor) : Type 1 w
   -- overhead.
   pub region_fits : (asked : ℕ)
       → IsRegionSize build (build.region_size asked)
-        × bytes_for (build.region_size asked) ≤ thread_size build.source.config asked
-        × (bytes_for (build.region_size asked) ≡ 0
-            → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
+        × bytes_for build.source.config.page_size (build.region_size asked)
+          ≤ thread_size build.source.config asked
+        × (bytes_for build.source.config.page_size (build.region_size asked) ≡ 0
+            → bytes_for build.source.config.page_size (asked + build.source.config.thread_overhead)
+              ≡ 0)
+  pub same_page_size : build.source.config.page_size ≡ page_bytes processor.paging
   pub fits_processor : build.source.program.declarations.target ≡ (target_of processor.paging)
   pub same_calls :
       (name : String) → build.host.system_calls name ≡ build.source.program.system_calls name

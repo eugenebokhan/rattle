@@ -65,6 +65,7 @@ some_config = record {
   thread_overhead = 8192;
   table_space = 2 ^ 27;
   uses_avx512 = false;
+  page_size = 4096;
   inputs = none;
 }
 

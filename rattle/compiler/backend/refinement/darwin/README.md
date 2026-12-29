@@ -7,7 +7,7 @@ A model of an arm64 Mach-O process on macOS, iOS and the iOS Simulator. The mode
 | `MachO` | File bytes, load commands, chained imports, exports and page permissions |
 | `Dyld` | Segment loading and binding of the global offset table (GOT) without interposition |
 | `LibSystem` | The calling convention and results of the `libSystem.B.dylib` calls that the runtime makes |
-| `Behavior`, `Traces` | What a run shows, reusing `RattleBehavior` |
+| `Traces` | How a run's trace grows. What a run shows is `RattleBehavior`'s, which takes the page size from the configuration |
 | `Process` | Threads, steps and fair runs, over `RattleArm64` |
 | `Instructions` | How a Darwin instruction step matches the processor and its store buffer |
 | `Executable`, `Claim`, `Library` | `IsCompiledFrom`, `MeetsClaim` and `IsCompiledLibraryFrom` |

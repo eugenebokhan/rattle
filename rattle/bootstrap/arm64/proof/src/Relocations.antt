@@ -19,8 +19,8 @@ from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use
 from Rattle.runtime_theory.specs.Lemmas.Start use Entry, IsListed, filled_in
 from RattleArm64.Processor use code_bytes
 from RattleArm64.Step use Registers, write_xzr
-from RattleBehavior.Behavior use has_aborted, is_running, overflowed
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, IsSafe, StartsIn, darwin_as_loaded
+from RattleBehavior.Behavior use IsSafe, StartsIn, as_loaded, has_aborted, is_running, overflowed
+from RattleBehavior.Budget use RuntimeConfig
 from RattleDarwinProcess.Dyld use PageProt, prot_ro, prot_rw, slid_range
 from RattleDarwinProcess.Executable use MayShow
 from RattleDarwinProcess.MachO use GotSlot, darwin_page_size, word
@@ -66,8 +66,10 @@ from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Entering use frame_offered
 from RattleMiniArm64Proof.Exit use Completes, complete, exits
+from RattleMiniArm64Proof.Footprint use
+    is_loaded, is_loaded_writable, may_read_loaded, may_write_loaded
 from RattleMiniArm64Proof.InitialMemory use initial, launched
-from RattleMiniArm64Proof.InputBounds use loaded_inputs, may_read_inputs
+from RattleMiniArm64Proof.InputBounds use loaded_inputs
 from RattleMiniArm64Proof.InputLoop use Intact, Slot as BoundsSlot, recorded, run as write_bounds
 from RattleMiniArm64Proof.Linker use
     Loaded, base, checked, core, cpu, file, host, main_address, main_site, places_fit, relocations,
@@ -233,8 +235,8 @@ mod _ (link : Loaded) where
 
   abbrev pub Table : Type 0
   Table =
-      IsListed (λ a. (process.perms a).readable) (λ a. (process.perms a).writable) process.mem.ram
-        (base link) end entries start
+      IsListed (is_loaded (file link) link.launch) (is_loaded_writable (file link) link.launch)
+        process.mem.ram (base link) end entries start
 
   pointers_fit : (k : ℕ) (d : Slot)
       → k < length (entries_in link.hints Data)
@@ -260,33 +262,24 @@ mod _ (link : Loaded) where
       let low : base link + end_of_image sizes < 2 ^ 47 = grind_qf only link.valid in
       let small : (symbol : Symbol) → base link + offset_of hints symbol < 2 ^ 47 =
         λ _. omega only low in
-      let readable : AllPass (λ a. (process.perms a).readable) (range start (end - start)) =
-        record {
-          each = λ addr lo hi.
-              let i = addr - start in
-              let at : start + i ≡ addr = omega only lo in
-              rw (← at, (loaded.pointers i (omega only (lo, hi, pointers))).1);
-          is_low = omega only low;
-        } in
+      let reads = is_loaded (file link) link.launch in
+      let writes = is_loaded_writable (file link) link.launch in
+      let readable : AllPass reads (range start (end - start)) = record {
+        each = λ addr lo hi. grind_qf only (lo, hi, pointers);
+        is_low = omega only low;
+      } in
       let allowed = λ (it : Definition).
-        MayBeFilled (base link) (offset_of hints) (λ a. (process.perms a).readable)
-          (λ a. (process.perms a).writable) process.mem.ram start end readable small
-          (start_of_item (offset_of hints) it) (size_of it.contents) (pointers_of it.contents) in
-      lists_items (base link) (offset_of hints) (λ a. (process.perms a).readable)
-        (λ a. (process.perms a).writable) process.mem.ram start end readable small definitions
+        MayBeFilled (base link) (offset_of hints) reads writes process.mem.ram start end readable
+          small (start_of_item (offset_of hints) it) (size_of it.contents)
+          (pointers_of it.contents) in
+      lists_items (base link) (offset_of hints) reads writes process.mem.ram start end readable
+        small definitions
         (All-map allowed made (entries_in hints Data) λ k d inside.
           let valid = run.are_fine k d inside in
           let fits = run.in_order.within k d inside in
           (pointers_fit k d inside, omega only (valid.starts, fits),
             λ _. record {
-              each = λ addr lo hi.
-                  let i = addr - (base link + start_of sizes Data) in
-                  let here : base link + start_of sizes Data + i ≡ addr =
-                    omega only (valid.starts, fits, lo) in
-                  let part =
-                    loaded.variables i
-                      (omega only (valid.starts, fits, lo, hi, (run.in_file refl).0)) in
-                  rw (← here, part.1);
+              each = λ addr lo hi. grind_qf only (valid.starts, fits, lo, hi);
               is_low = omega only (valid.starts, fits, low);
             }))
         start (omega only (pointers, ap length same))
@@ -302,7 +295,10 @@ mod _ (link : Loaded) where
   loop_pc = base link + loop_offset
 
   abbrev pub site : Site
-  site = site_of process
+  site = record (site_of process) {
+    readable = is_loaded (file link) link.launch;
+    writable = is_loaded_writable (file link) link.launch;
+  }
 
   abbrev rest : Code
   rest = after_relocation sizes (core link).main (core link).bounds usual_config.stack_size
@@ -436,7 +432,7 @@ mod _ (link : Loaded) where
         low = omega only range;
         high = omega only (range, low);
         apart = grind_qf only (link.valid, range);
-        writable = λ a lo hi. rw (bounds_permission a lo hi);
+        writable = λ a lo hi. grind_qf only (lo, hi, range);
       }
 
   -- The registers dyld starts the entry code with.
@@ -548,9 +544,9 @@ mod _ (link : Loaded) where
         constant site initialized (at ready initialized) 23 offset addr r omega load here stands in
       let inputs = loaded_inputs link.dest (file link) launch link.valid in
       let (u, next, kept, stable, stores) =
-        write_bounds launch site goal_pc inputs
-          (may_read_inputs link.dest (file link) launch link.valid) known input_address bounds_slot
-          ready initialized intact (omega only) (grind_qf only (argc, inputs.high, inputs.pointers))
+        write_bounds launch site goal_pc inputs (λ a lo hi. grind_qf only (lo, hi)) known
+          input_address bounds_slot ready initialized intact (omega only)
+          (grind_qf only (argc, inputs.high, inputs.pointers))
           (grind_qf only (argv, inputs.high, inputs.pointers))
           (grind_qf only (envp, inputs.high, inputs.pointers))
           (grind_qf only (image, bounds_slot.high)) in
@@ -560,7 +556,7 @@ mod _ (link : Loaded) where
 
   abbrev pub Accounted : DarwinProcess → Type 0
   Accounted now =
-      (config : DarwinRuntimeConfig)
+      (config : RuntimeConfig)
       → IsSafe (launched link config)
       → MayShow (launched link config) (snapshot now)
 
@@ -581,12 +577,11 @@ mod _ (link : Loaded) where
         (moves (enter_call invocation pure []))
 
   pub observe :
-      (r : Registers) (short : Bool) (config : DarwinRuntimeConfig)
+      (r : Registers) (short : Bool) (config : RuntimeConfig)
       (place : Placement link.source.declarations.target) (mem : Memory)
       → let source = launched link config in
         let now = at_regs process r at_main in
-        initial_memory (darwin_as_loaded source.config source.program) place
-          ≡ initialized_memory mem
+        initial_memory (as_loaded source.config source.program) place ≡ initialized_memory mem
         → MayShow source (snapshot (cond short (record now { ended = some overflowed }) now))
   observe r short config place mem loaded =
       let now = at_regs process r at_main in
@@ -676,7 +671,10 @@ mod _ (link : Loaded) where
       let (ignore, call) =
         split_arm64 (heeds link) (main_code link) (size_of_ignore_mod4 (sizes link)) quiets in
       let after = prologue_end link in
-      let before = as_run link.dest f launch link.valid refl (λ _ _. refl) begins in
+      let before =
+        as_run link.dest f launch link.valid refl _ _
+          (may_read_loaded f launch link.dest link.valid)
+          (may_write_loaded f launch link.dest link.valid) (λ _ _. refl) begins in
       let (size, checked) =
         check_stack link (at_main link) stable.0 after u guard next sp image wf in
       elim checked [

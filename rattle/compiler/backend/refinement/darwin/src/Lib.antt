@@ -6,7 +6,6 @@
 pub mod MachO
 pub mod Dyld
 pub mod LibSystem
-pub mod Behavior
 pub mod Traces
 pub mod Process
 pub mod Services

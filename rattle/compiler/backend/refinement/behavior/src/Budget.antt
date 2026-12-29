@@ -28,28 +28,33 @@ pub record RuntimeConfig : Type 0 where
   pub thread_overhead : ℕ  -- what a thread takes besides its stack
   pub table_space : ℕ  -- loaded with the file, so no theorem uses it
   pub uses_avx512 : Bool  -- only an `asm fn` does, and then the processor needs it
+  pub page_size : ℕ  -- the operating system rounds sizes up to this, which a launch decides
   pub inputs : Option Inputs  -- none until it is launched
 
 -- What a program asks of the operating system.
 pub data Resource : Type 0 where
   mapped_bytes unmappings new_threads : Resource
 
--- Whole pages. A size that Linux rejects outright counts as zero, and needn't be asked for.
-abbrev pub bytes_for : (size : ℕ) → ℕ
-bytes_for size = cond (leb size (2 ^ 47 - 8192)) ((max 1 size + 4095) / 4096 * 4096) 0
+-- Whole pages. A size that the kernel rejects outright counts as zero, and needn't be asked for.
+abbrev pub bytes_for : (page_size size : ℕ) → ℕ
+bytes_for page_size size =
+    cond (leb size (2 ^ 47 - 2 * page_size))
+      ((max 1 size + (page_size - 1)) / page_size * page_size) 0
 
 -- The most that starting a thread may take. Asking for 0 means the default.
 abbrev pub thread_size : RuntimeConfig → (asked : ℕ) → ℕ
 thread_size config asked =
-    bytes_for (cond (eqb asked 0) config.stack_size asked) + config.thread_overhead
+    bytes_for config.page_size (cond (eqb asked 0) config.stack_size asked) + config.thread_overhead
 
 -- The most that a thread's next step may ask for. Asking for more could provoke a refusal.
 abbrev pub asks : RuntimeConfig → Thread → Resource → ℕ
-asks _ (at_node (op (inl (on_world (plain (map_pages size)))) _) _) mapped_bytes = bytes_for size
+asks config (at_node (op (inl (on_world (plain (map_pages size)))) _) _) mapped_bytes =
+    bytes_for config.page_size size
 -- Advice about the new pages can split a mapping.
 asks _ (at_node (op (inl (on_world (plain (map_pages _)))) _) _) unmappings = 1
 asks _ (at_node (op (inl (on_world (plain (unmap_pages _ _)))) _) _) unmappings = 1
-asks _ (at_node (op (inl (on_world (remap_pages _ _ size))) _) _) mapped_bytes = bytes_for size
+asks config (at_node (op (inl (on_world (remap_pages _ _ size))) _) _) mapped_bytes =
+    bytes_for config.page_size size
 asks _ (at_node (op (inl (on_world (remap_pages _ _ _))) _) _) unmappings = 1
 asks config (at_node (op (inl (spawn _ asked)) _) _) mapped_bytes = thread_size config asked
 asks _ (at_node (op (inl (spawn _ _)) _) _) _ = 1

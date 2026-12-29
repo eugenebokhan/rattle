@@ -247,6 +247,11 @@ mod _ {readable writable may_read may_write : ℕ → Bool} (reads_less : Within
     accepts (A64.mov_wide _ A64.movz _ _ _) = keeps
     accepts _ = keeps
 
+  pub runs_more : (instr : Instr) {cpu after : Cpu Registers}
+      → exec_instr few instr cpu ≡ some after
+      → exec_instr more instr cpu ≡ some after
+  runs_more instr {cpu} runs = (accepts cpu instr (rw runs refl)).0 ∙ runs
+
   pub may_run_more :
       {image : Image} {cpu : Cpu Registers} → MayRun image few cpu → MayRun image more cpu
   may_run_more {cpu} run =

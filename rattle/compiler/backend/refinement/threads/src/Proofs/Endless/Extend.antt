@@ -212,11 +212,11 @@ pub is_true : (test : Bool) → ∥ test ≡ true ∥₁ → test ≡ true
 is_true true _ = refl
 is_true false never = absurd (∥∥₁_elim never ⊥_prop false≢true)
 
-few_refusals : (has_size counts_spawn : ℕ → Bool) (trace : List Event)
-    → refusals_in has_size counts_spawn trace ≤ length trace
-few_refusals _ _ [] = omega
-few_refusals has_size counts_spawn (_ ∷ rest) =
-    grind_qf only (few_refusals has_size counts_spawn rest)
+few_refusals : (page_size : ℕ) (has_size counts_spawn : ℕ → Bool) (trace : List Event)
+    → refusals_in page_size has_size counts_spawn trace ≤ length trace
+few_refusals _ _ _ [] = omega
+few_refusals page_size has_size counts_spawn (_ ∷ rest) =
+    grind_qf only (few_refusals page_size has_size counts_spawn rest)
 
 may_ask_nothing :
     (config : RuntimeConfig) (state : State) (used : Usage) → MayAsk config state used λ _. 0
@@ -245,9 +245,10 @@ mod _ {source : Source} (safe : IsSafe source) where
           ledger = record { asked = λ _. 0; refused_maps = λ _. length trace; refused_threads = 0 };
         },
           (shows, may_ask_nothing source.config state _,
-          λ has_size. few_refusals has_size (λ _. false) trace,
-          λ most.
-            omega only (few_refusals (at_most most) (takes_at_most source.config most) trace)))
+          λ has_size. few_refusals source.config.page_size has_size (λ _. false) trace,
+          λ most. omega only (
+            few_refusals source.config.page_size (at_most most) (takes_at_most source.config most)
+              trace)))
 
   pub goes_on : (may_hang : HangingCalls) (run : Run source.program) (now : ℕ) (seen : Snapshot)
       → StartsIn source (run.state 0)

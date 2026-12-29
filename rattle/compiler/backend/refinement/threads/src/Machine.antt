@@ -6,10 +6,10 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
-from RattleBehavior.Behavior use Ledger, Status
+from RattleBehavior.Behavior use Ledger, Status, refused_map
 from RattleBehavior.Budget use Resource, bytes_for, mapped_bytes, new_threads, unmappings
 from RattleDenotation.Platform use Event, Exchange, SystemCall, replied, requested
-from RattleFunction.Processor use Image, Paging, Processor, Rights
+from RattleFunction.Processor use Image, Paging, Processor, Rights, page_bytes
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use any, is_some
@@ -72,14 +72,14 @@ pub record Process (processor : Processor) : Type 0 where
   pub main_stack : Range  -- what it has claimed, which Linux won't remap
   pub ended : Option Status
 
-abbrev pub cost : Service → Resource → ℕ
-cost (maps size) mapped_bytes = bytes_for size
-cost (remaps _ size) mapped_bytes = bytes_for size
-cost (remaps _ _) unmappings = 1
-cost (unmaps _) unmappings = 1
-cost (advises _) unmappings = 1
-cost starts_thread new_threads = 1
-cost _ _ = 0
+abbrev pub cost : Paging → Service → Resource → ℕ
+cost paging (maps size) mapped_bytes = bytes_for (page_bytes paging) size
+cost paging (remaps _ size) mapped_bytes = bytes_for (page_bytes paging) size
+cost _ (remaps _ _) unmappings = 1
+cost _ (unmaps _) unmappings = 1
+cost _ (advises _) unmappings = 1
+cost _ starts_thread new_threads = 1
+cost _ _ _ = 0
 
 -- The pages that a service gives with this result.
 abbrev pub pages_from : Paging → Service → (result : ℤ) (address : ℕ) → Bool
@@ -87,9 +87,9 @@ pages_from paging (maps size) (pos start) = in_range (whole_pages paging (range 
 pages_from paging (remaps _ size) (pos start) = in_range (whole_pages paging (range start size))
 pages_from _ _ _ = λ _. false
 
-abbrev pub charged : Ledger → Service → Ledger
-charged ledger service = record ledger {
-  asked = λ resource. ledger.asked resource + cost service resource;
+abbrev pub charged : Paging → Ledger → Service → Ledger
+charged paging ledger service = record ledger {
+  asked = λ resource. ledger.asked resource + cost paging service resource;
 }
 
 pub data Label : Type 0 where
@@ -229,7 +229,7 @@ mod _ {processor : Processor} (host : Host processor) where
           → KernelStep registers
               (maps size)
               entered working
-              (record now { ledger = charged now.ledger (maps size) })
+              (record now { ledger = charged processor.paging now.ledger (maps size) })
       grants_pages : {size : ℕ} (start : ℕ)
           → IsPageMultiple processor.paging start
           → 4096 ≤ start
@@ -249,16 +249,16 @@ mod _ {processor : Processor} (host : Host processor) where
           })
       refuses_pages : {size : ℕ} (error : ℕ)
           → KernelStep registers (maps size) entered (answered (negsuc error)) (record now {
-            ledger = record (charged now.ledger (maps size)) {
+            ledger = record (charged processor.paging now.ledger (maps size)) {
               refused_maps = λ has_size.
                   now.ledger.refused_maps has_size
-                  + cond (ltb 0 (bytes_for size) && has_size (bytes_for size)) 1 0;
+                  + refused_map (page_bytes processor.paging) has_size size;
             };
           })
       removes_pages : {part : Range} (result : ℤ)
           → now.memory.buffers id ≡ []
           → KernelStep registers (unmaps part) entered (answered result) (record now {
-            ledger = charged now.ledger (unmaps part);
+            ledger = charged processor.paging now.ledger (unmaps part);
             mapped = λ address.
                 not (in_range (whole_pages processor.paging part) address) && now.mapped address;
             leaving = λ address.
@@ -273,7 +273,7 @@ mod _ {processor : Processor} (host : Host processor) where
               (unmaps part)
               entered
               (answered result)
-              (record now { ledger = charged now.ledger (unmaps part) })
+              (record now { ledger = charged processor.paging now.ledger (unmaps part) })
       moves_pages : {part : Range} {size : ℕ} (start : ℕ)
           → IsPageMultiple processor.paging start
           → 4096 ≤ start
@@ -286,7 +286,7 @@ mod _ {processor : Processor} (host : Host processor) where
                   || now.leaving address
                 ≡ false)
           → KernelStep registers (remaps part size) entered (answered (pos start)) (record now {
-            ledger = charged now.ledger (remaps part size);
+            ledger = charged processor.paging now.ledger (remaps part size);
             mapped = λ address.
                 in_range (whole_pages processor.paging (range start size)) address
                 || not (in_range (whole_pages processor.paging part) address) && now.mapped address;
@@ -306,12 +306,12 @@ mod _ {processor : Processor} (host : Host processor) where
               (remaps part size)
               entered
               (answered (negsuc error))
-              (record now { ledger = charged now.ledger (remaps part size) })
+              (record now { ledger = charged processor.paging now.ledger (remaps part size) })
       takes_advice : {part : Range}
           → KernelStep registers
               (advises part)
               entered working
-              (record now { ledger = charged now.ledger (advises part) })
+              (record now { ledger = charged processor.paging now.ledger (advises part) })
       has_advised : {part : Range} (result : ℤ)
           → KernelStep registers (advises part) working (answered result) now
       starts_discard : {part : Range}
@@ -334,11 +334,11 @@ mod _ {processor : Processor} (host : Host processor) where
               (answered (pos (suc number)))
               (record (with_task now now.task_count (ready child)) {
                 task_count = suc now.task_count;
-                ledger = charged now.ledger starts_thread;
+                ledger = charged processor.paging now.ledger starts_thread;
               })
       refuses_thread : (error : ℕ)
           → KernelStep registers starts_thread entered (answered (negsuc error)) (record now {
-            ledger = record (charged now.ledger starts_thread) {
+            ledger = record (charged processor.paging now.ledger starts_thread) {
               refused_threads = suc now.ledger.refused_threads;
             };
           })

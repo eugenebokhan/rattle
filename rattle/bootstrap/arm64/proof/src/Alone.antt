@@ -11,6 +11,8 @@ from Rattle.object.types use LocalsStart
 from RattleArm64.Processor use in_image, not_outside
 from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
 from RattleArm64.Step use Registers, fetch_word
+from RattleBehavior.Behavior use Source
+from RattleDarwin.SystemCalls use darwin_calls
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use init_process
 from RattleDarwinProcess.Services use Setup, call_room, darwin_kernel, gone_back, on_the_way, spoils
@@ -55,18 +57,34 @@ region_size sizes asked =
     let wanted = cond (eqb asked 0) usual_config.stack_size asked in
     in_pages_16k (cond (ltb wanted (2 ^ 47)) wanted (2 ^ 47) + stack_overhead) + locals_bytes sizes
 
+-- What the proofs about runtime routines don't depend on.
+pub record Others : Type 0 where
+  pub source : Source
+  pub is_loaded : (address : ℕ) → Bool
+  pub is_loaded_writable : (address : ℕ) → Bool
+  pub stack_room : Range
+  pub slots : ℕ
+
 -- The program as the proof about threads sees it. The linker supplies the image and the layout of a
--- thread's memory, Darwin the kernel, and `others` everything else.
-abbrev pub linked_build : (link : Loaded) (others : Build (cpu link)) → Build (cpu link)
+-- thread's memory, and Darwin the kernel.
+abbrev pub linked_build : (link : Loaded) → Others → Build (cpu link)
 linked_build link others =
     let sizes = link.hints.sizes in
-    record others {
-      host = record others.host {
+    record {
+      source = others.source;
+      host = record {
         kernel =
             darwin_kernel link.launch.table (setup link) (host link).setting.image
               (mini_abi (host link));
         image = (host link).setting.image;
+        system_calls = darwin_calls;
+        is_loaded = others.is_loaded;
+        is_loaded_writable = others.is_loaded_writable;
+        -- Startup asks libpthread how large the stack is, not the kernel.
+        stack_limit = 0;
+        stack_room = others.stack_room;
       };
+      slots = others.slots;
       region_size = region_size sizes;
       least_region_size = in_pages_16k stack_overhead + locals_bytes sizes;
       locals_size = locals_bytes sizes;
@@ -93,7 +111,7 @@ no_code_there link pc high =
     by_option (fetch_word (host link).setting.image pc) (λ no. no)
       λ word found. absurd (grind_qf only (is_low link pc word found, high))
 
-mod _ (link : Loaded) (others : Build (cpu link)) (region : Region) (top : ℕ) where
+mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ) where
   abbrev build : Build (cpu link)
   build = linked_build link others
 

@@ -12,7 +12,7 @@ antt_library(
         "//compiler/backend/refinement/instances",
         "//compiler/backend/refinement/threads",
         "//logic/darwin/calls",
-        "//logic/darwin/inputs",
+        "//logic/linux/inputs",
         "//logic/foreign",
         "//logic/guarantees",
         "//logic/semantics/denotation",

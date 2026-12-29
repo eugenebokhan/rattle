@@ -5,8 +5,8 @@
 -- The world checks for races even though only this thread is scheduled.
 
 from Prim.Native.Nat use ℕ, ◌<◌
+from RattleBehavior.Behavior use IsSafe, Source, StartsIn
 from RattleBehavior.Proofs.Behavior use last_step, schedule_count, scheduled
-from RattleDarwinProcess.Behavior use DarwinSource, IsSafe, StartsIn
 from RattleDarwinProcess.Dyld use PageProt
 from RattleDenotation.Operations use
     Builtin, BuiltinAnswer, abort, find_thread_local, on_memory, on_world, plain, reserve
@@ -58,7 +58,7 @@ compatible _ _ _ (expose _) _ _ = (refl, refl, λ _. refl)
 compatible _ _ _ (find_static _) _ _ = (refl, refl, λ _. refl)
 compatible _ _ _ _ _ never = absurd never
 
-mod _ (source : DarwinSource) (safe : IsSafe source) (first : State) (start : StartsIn source first)
+mod _ (source : Source) (safe : IsSafe source) (first : State) (start : StartsIn source first)
     (threads : List Thread) (w : World)
     (past : Steps source.program first (running threads w)) where
   pub no_fault : Step source.program (running threads w) (halted faulted w.trace) → ⊥
@@ -152,7 +152,7 @@ Ordinary (at_builtin (reserve _) _ _) = Unit
 Ordinary (at_builtin _ _ _) = ⊥
 Ordinary _ = Unit
 
-abbrev pub BoundedLocal : DarwinSource → ℕ → Type 0
+abbrev pub BoundedLocal : Source → ℕ → Type 0
 BoundedLocal source bound =
     (first : State)
     → StartsIn source first

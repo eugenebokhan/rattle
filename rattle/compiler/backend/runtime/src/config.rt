@@ -32,6 +32,7 @@ impl Model for RuntimeConfig {
           thread_overhead = thread_overhead;
           table_space = table_space;
           uses_avx512 = uses_avx512;
+          page_size = 4096;
           inputs = none;
         }
     };

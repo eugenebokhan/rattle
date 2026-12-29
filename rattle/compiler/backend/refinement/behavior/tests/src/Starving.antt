@@ -353,8 +353,12 @@ starving_is_allowed hangs = ∣ record {
   explains = λ time.
       let (shows, may_ask, is_silent) =
         looks_busy (usage with_loop.config the_run time) (state_at time).1 in
-      (shows, may_ask, λ has_size. omega only (ap (refusals_in has_size λ _. false) is_silent),
-        λ most.
-          omega only
-            (ap (refusals_in (at_most most) (takes_at_most with_loop.config most)) is_silent));
+      (shows, may_ask,
+        λ has_size.
+          omega only (ap (refusals_in with_loop.config.page_size has_size λ _. false) is_silent),
+        λ most. omega only (
+          ap
+            (refusals_in with_loop.config.page_size (at_most most)
+              (takes_at_most with_loop.config most))
+            is_silent));
 } ∣₁

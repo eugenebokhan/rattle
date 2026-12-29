@@ -46,7 +46,7 @@ from RattleMini.Control use routine_named
 from RattleMini.Item use routine_item
 from RattleMiniArm64.Directory use calls_made, places
 from RattleMiniArm64.Runtime use exit_syscall_code, posix_syscall_code, reserve
-from RattleMiniArm64Proof.Alone use goes_home, linked_build, setup, there
+from RattleMiniArm64Proof.Alone use Others, goes_home, linked_build, setup, there
 from RattleMiniArm64Proof.Host use HasArgumentArm64, HasArgumentsArm64
 from RattleMiniArm64Proof.Imports use own_slot
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu, image, system_call_placed
@@ -286,7 +286,7 @@ passed_six IsRoutine.calls_system = refl
 passed_six (IsRoutine.calls_system_with_six {operands = operands}) = same_front 6 operands
 passed_six _ = tt
 
-mod _ (link : Loaded) (others : Build (cpu link)) (region : Region)
+mod _ (link : Loaded) (others : Others) (region : Region)
     (is_region : IsRegion (linked_build link others) region)
     (arm : others.source.program.declarations.target ≡ apple_arm64)
     (sees : link.sees_returns ≡ true) where

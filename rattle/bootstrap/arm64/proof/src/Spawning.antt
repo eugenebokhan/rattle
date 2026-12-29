@@ -36,7 +36,8 @@ from RattleMiniArm64.Runtime use
     spawn_creates, spawn_finds_message, spawn_returns
 from RattleMiniArm64Proof.A64 use size_of_jump_if_mod4, size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
-from RattleMiniArm64Proof.Alone use Alone, alone_carries, linked_build, own_stack, region_size
+from RattleMiniArm64Proof.Alone use
+    Alone, Others, alone_carries, linked_build, own_stack, region_size
 from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, loaded_at, runtime_linked
 from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, size_of_emit_mod4, size_of_emit_some, size_of_emit_valid,
@@ -81,7 +82,7 @@ stored_alone (suc count) address word old new a from to =
     let later = stored_alone count (address + 1) (word / 256) old new a in
     grind_qf only (later, from, to)
 
-mod _ (link : Loaded) (others : Build (cpu link)) (region : Region)
+mod _ (link : Loaded) (others : Others) (region : Region)
     (is_region : IsRegion (linked_build link others) region)
     (arm : others.source.program.declarations.target ≡ apple_arm64)
     (sees : link.sees_returns ≡ true) where

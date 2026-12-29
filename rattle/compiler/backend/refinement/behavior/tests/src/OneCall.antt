@@ -53,6 +53,7 @@ roomy = record {
   thread_overhead = 8192;
   table_space = 2 ^ 16;
   uses_avx512 = false;
+  page_size = 4096;
   inputs = none;
 }
 

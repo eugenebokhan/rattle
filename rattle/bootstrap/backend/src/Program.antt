@@ -34,6 +34,7 @@ usual_config = record {
   stack_size = 8 * 1024 * 1024;
   thread_overhead = reserve + 16;
   uses_avx512 = false;
+  page_size = 4096;
   table_space = table_space;
   inputs = none;
 }

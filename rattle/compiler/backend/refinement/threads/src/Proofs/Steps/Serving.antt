@@ -152,7 +152,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
 
   pub still_excused : (service : Service) {events : List Event}
       → events ≡ ghost.world.trace
-      → Excuses given.build.source.config (charged now.ledger service) events
+      → Excuses given.build.source.config (charged processor.paging now.ledger service) events
   still_excused _ same =
       let it =
         subst (Excuses given.build.source.config now.ledger) (sym same) core.books.few_failures in

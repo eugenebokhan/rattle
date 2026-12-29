@@ -20,7 +20,7 @@ from RattleMiniArm64.Runtime use
     child_ends, child_enters, child_starts, locals_bytes, message_size, reserve
 from RattleMiniArm64.Statements.Calls use image_base_at
 from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
-from RattleMiniArm64Proof.Alone use linked_build, own_stack
+from RattleMiniArm64Proof.Alone use Others, linked_build, own_stack
 from RattleMiniArm64Proof.Linker use Loaded, base, cpu
 from RattleMiniArm64Proof.Placed use size_of_emit_mod4
 from RattleMiniArm64Proof.Services use Carries
@@ -50,7 +50,7 @@ pub size_of_starts_mod4 : (here : ℕ) → size_of (child_starts here) % 4 ≡ 0
 unfolding image_base_at
 size_of_starts_mod4 here = omega (size_of-join, size_of_emit_mod4, size_of_mov64_fixed_mod4)
 
-mod _ (link : Loaded) (others : Build (cpu link)) (address size : ℕ)
+mod _ (link : Loaded) (others : Others) (address size : ℕ)
     (pages : ArePages (linked_build link others) (range address size)) where
   abbrev build : Build (cpu link)
   build = linked_build link others

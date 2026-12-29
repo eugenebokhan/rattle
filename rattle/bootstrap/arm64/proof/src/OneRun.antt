@@ -7,6 +7,7 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌�
 from RattleArm64.Decode use decode, encode
 from RattleArm64.Memory use Arm64Memory, empty_arm64_memory, plain_store, seen_by
 from RattleArm64.Processor use code_bytes, fetch_same_code
+from RattleArm64.Rights use Within, runs_more
 from RattleArm64.Step use Registers, Step, advance, exec_instr, fetch_word, write_xzr
 from RattleArm64.Syntax use
     Instr, add_sub_shift, atomic_cas, atomic_rmw, blr, branch_reg, mov_wide, movz
@@ -33,7 +34,7 @@ from RattleMiniArm64Proof.Placed use
 from RattleMiniArm64Proof.Step use constant_steps
 from RattleMiniArm64Proof.Walk use
     Same, Site, Walk, is_known, is_ordinary, moves, ordinary, rights, stands, stores, walks
-from std.Bool use false, false≢true, true
+from std.Bool use Bool, false, false≢true, true
 from std.Logic use inl
 from std.Option use none, some, some-injective
 from std.Path use ap, fun_ext, refl, subst, ◌∙◌, ◌≡◌
@@ -185,36 +186,44 @@ mod _ (dest : Destination) (file : MachOFile) (launch : DarwinLaunch)
   abbrev code_end : ℕ
   code_end = end_of (image_of_process p).code
 
-  retired : (r s : Registers) (bytes after : ℕ → ℕ) (memory : Arm64Memory) (w : ℕ) (instr : Instr)
-      → Same (site_of p) code_end bytes
-      → fetch_word (image_of_process p) r.pc ≡ some w
-      → ordinary w ≡ some instr
-      → exec_instr (rights (site_of p)) instr (record { registers = r; bytes = bytes })
-        ≡ some (record { registers = s; bytes = after })
-      → MemStep (empty_arm64_memory bytes) 0 instr r s memory
-      → DarwinStep (at_regs p r bytes) (advancing 0) (state p s memory)
-  retired r s bytes after memory w instr same found known ok effect =
-      let (free, fetched) = fetched_word r.pc w found in
-      let (decoded, plainly) = is_known w known in
-      user_step (boot p bytes) r w instr s after memory refl free
-        (fetch_preserved p r bytes w same fetched) decoded
-        (rw (has_rights p.perms r instr plainly) ok) effect
+  -- The code may do no more than the pages allow.
+  mod _ (readable writable : ℕ → Bool) (may_read : Within readable λ a. (p.perms a).readable)
+      (may_write : Within writable λ a. (p.perms a).writable) where
+    abbrev here : Site
+    here = record (site_of p) { readable = readable; writable = writable }
 
-  -- The walk of the entry code is such a run.
-  pub as_run : {before after : Cpu Registers}
-      → Same (site_of p) code_end before.bytes
-      → Walk (site_of p) before after
-      → Reachable (at_regs p before.registers before.bytes) (at_regs p after.registers after.bytes)
-  as_run _ stands = stays
-  as_run same (walks (moves r s bytes w instr found known ok effect) more) =
-      step_then (retired r s bytes bytes _ w instr same found known ok effect) (as_run same more)
-  as_run same (walks (stores r s bytes w instr place value above found known ok effect) more) =
-      step_then (retired r s bytes _ _ w instr same found known ok effect) (
-        step_then (flush p refl s bytes place value) (
-          as_run
-            (λ a low.
-              write_le_outside 8 value place a bytes (inl (omega only (low, above))) ∙ same a low)
-            more))
+    retired : (r s : Registers) (bytes after : ℕ → ℕ) (memory : Arm64Memory) (w : ℕ) (instr : Instr)
+        → Same here code_end bytes
+        → fetch_word (image_of_process p) r.pc ≡ some w
+        → ordinary w ≡ some instr
+        → exec_instr (rights here) instr (record { registers = r; bytes = bytes })
+          ≡ some (record { registers = s; bytes = after })
+        → MemStep (empty_arm64_memory bytes) 0 instr r s memory
+        → DarwinStep (at_regs p r bytes) (advancing 0) (state p s memory)
+    retired r s bytes after memory w instr same found known ok effect =
+        let (free, fetched) = fetched_word r.pc w found in
+        let (decoded, plainly) = is_known w known in
+        user_step (boot p bytes) r w instr s after memory refl free
+          (fetch_preserved p r bytes w same fetched) decoded
+          (rw (has_rights p.perms r instr plainly) (runs_more may_read may_write instr ok)) effect
+
+    -- The walk of the entry code is such a run.
+    pub as_run : {before after : Cpu Registers}
+        → Same here code_end before.bytes
+        → Walk here before after
+        → Reachable
+            (at_regs p before.registers before.bytes)
+            (at_regs p after.registers after.bytes)
+    as_run _ stands = stays
+    as_run same (walks (moves r s bytes w instr found known ok effect) more) =
+        step_then (retired r s bytes bytes _ w instr same found known ok effect) (as_run same more)
+    as_run same (walks (stores r s bytes w instr place value above found known ok effect) more) =
+        step_then (retired r s bytes _ _ w instr same found known ok effect) (
+          step_then (flush p refl s bytes place value) (
+            as_run
+              (λ a low.
+                write_le_outside 8 value place a bytes (inl (omega only (low, above))) ∙ same a low)
+              more))
 
   mod _ (q : DarwinProcess) (active : Active p q) (goal : DarwinProcess) where
     abbrev From : Registers → Type 0

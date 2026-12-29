@@ -21,12 +21,9 @@ from RattleArm64.Syntax use
 from RattleArm64.Words use read_le, trunc, unpack_le
 from RattleBehavior.Behavior use
     HangingCalls, Ledger, Snapshot, Status, crashed, deadlocked, exited, overflowed, panicked,
-    running
-from RattleBehavior.Budget use Resource, mapped_bytes, new_threads, unmappings
+    refused_map, running
+from RattleBehavior.Budget use Resource, bytes_for, mapped_bytes, new_threads, unmappings
 from RattleDarwin.Rows use DarwinRow
-from RattleDarwinInputs.Inputs use
-    Inputs, are_bytes, are_possible, input_bytes, pointer_vector, terminated
-from RattleDarwinProcess.Behavior use darwin_bytes_for
 from RattleDarwinProcess.Dyld use
     LibSysSym, LoadedMachO, PageProt, PthreadQuery, TrampolineTable, bound_byte,
     dyld_load_preserves_wx, imports_resolve, is_valid_slide, is_wx_prot, load_macho, load_segments,
@@ -48,6 +45,8 @@ from RattleDenotation.Platform use
 from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain, updates
 from RattleLanguage.Bytes use Range, in_range, overlap, range
 from RattleLanguage.Options use all, is_some
+from RattleLinuxInputs.Inputs use
+    Inputs, are_bytes, are_possible, input_bytes, pointer_vector, terminated
 from RattleMemory.Memory use ThreadId
 from native.Bool use all_below, eqb, leb, ltb
 from native.List use get_or, length
@@ -208,9 +207,8 @@ charge_ledger ledger res amount = record ledger {
 
 abbrev pub record_refused_map : Ledger → (size : ℕ) → Ledger
 record_refused_map ledger size = record ledger {
-  refused_maps = λ has_size.
-      ledger.refused_maps has_size
-      + cond (ltb 0 (darwin_bytes_for size) && has_size (darwin_bytes_for size)) 1 0;
+  refused_maps =
+      λ has_size. ledger.refused_maps has_size + refused_map darwin_page_size has_size size;
 }
 
 abbrev pub record_refused_thread : Ledger → Ledger
@@ -620,7 +618,8 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
         perms = next_perms;
         trace = p.trace ++ events;
         ledger =
-            let charged = charge_ledger p.ledger mapped_bytes (darwin_bytes_for (before.x 1)) in
+            let charged =
+              charge_ledger p.ledger mapped_bytes (bytes_for darwin_page_size (before.x 1)) in
             elim events [ [] ↦ charged | _ ↦ record_refused_map charged (before.x 1) ];
       })
   -- `_munmap`
@@ -681,7 +680,7 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
             charge_ledger
               (charge_ledger p.ledger new_threads 1)
               mapped_bytes
-              (darwin_bytes_for asked_stack);
+              (bytes_for darwin_page_size asked_stack);
       })
   call_pthread_create_refused : (tid : ThreadId) (before after : Registers) (asked_stack : ℕ)
       → p.ended ≡ none

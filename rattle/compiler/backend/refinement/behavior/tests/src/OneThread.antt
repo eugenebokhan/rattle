@@ -234,7 +234,7 @@ a_larger_map_is_no_excuse allowed = ∥∥₁_elim allowed ⊥_prop λ why.
       after_steps 4096 (steps_to why.run (why.clock 0))
         (subst (Invariant 4096) (some-injective _ _ why.starts.1) (refl, inl (is_calling, refl))) in
     omega ((why.explains 0).3 (4096 + 8192),
-      ap (refusals_in (at_most (4096 + 8192)) (takes_at_most roomy (4096 + 8192)))
+      ap (refusals_in 4096 (at_most (4096 + 8192)) (takes_at_most roomy (4096 + 8192)))
         (failure_needs_refusal 4096 (why.explains 0).0 holds refl))
 
 -- With the overhead, this stack takes 1 MiB.

@@ -11,12 +11,12 @@ from RattleArm64.Syntax use
     a1, a8, add_sub_imm, add_sub_shift, branch_cond, branch_imm, cond_select, csel, load_store,
     load_u, logical_shift, mov_wide, movz, op_orr, store_m, unsigned_off
 from RattleArm64.Words use lsl, ne, read_congr, read_le, sub_with_borrow, write_le, write_le_outside
-from RattleDarwinInputs.Inputs use terminated
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use DarwinLaunch
 from RattleFunction.Processor use Cpu
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use end_of
+from RattleLinuxInputs.Inputs use terminated
 from RattleMini.Code use bytes_before
 from RattleMiniArm64.Code use add_imm, emit, jump, jump_back, jump_if, load_at, store_at, sub_imm
 from RattleMiniArm64.Runtime use input_bounds

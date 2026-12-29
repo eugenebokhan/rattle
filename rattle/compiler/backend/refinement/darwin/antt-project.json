@@ -4,7 +4,7 @@
     "RattleArm64": "../arm64",
     "RattleBehavior": "../behavior",
     "RattleDarwin": "../../../../logic/darwin/calls",
-    "RattleDarwinInputs": "../../../../logic/darwin/inputs",
+    "RattleLinuxInputs": "../../../../logic/linux/inputs",
     "RattleDenotation": "../../../../logic/semantics/denotation",
     "RattleForeign": "../../../../logic/foreign",
     "RattleFunction": "../function",

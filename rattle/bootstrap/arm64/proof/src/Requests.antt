@@ -20,7 +20,8 @@ from RattleMini.Code use Code, ◌++◌
 from RattleMiniArm64.Code use emit
 from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniArm64Proof.Alone use
-    Alone, alone_carries, beginning, goes_home, goes_on, linked_build, own_stack, runs_alone, there
+    Alone, Others, alone_carries, beginning, goes_home, goes_on, linked_build, own_stack,
+    runs_alone, there
 from RattleMiniArm64Proof.Decode use rt_store_uoff
 from RattleMiniArm64Proof.Linker use Loaded, cpu
 from RattleMiniArm64Proof.Placed use
@@ -89,7 +90,7 @@ is_back {before} {after} low saves =
       answers = refl;
     }
 
-mod _ (link : Loaded) (others : Build (cpu link)) (region : Region) (top : ℕ)
+mod _ (link : Loaded) (others : Others) (region : Region) (top : ℕ)
     (fits : top ≤ end_of region.stack) (low : end_of region.stack < 2 ^ 47) where
   abbrev build : Build (cpu link)
   build = linked_build link others

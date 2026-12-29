@@ -112,7 +112,10 @@ what_is_granted_counts :
     (it.asked unmappings ≡ 1) × (it.asked new_threads ≡ 1) × (it.refused_threads ≡ 0)
 what_is_granted_counts = (refl, refl, refl)
 
-mod _ (config : RuntimeConfig) where
+mod _ (defaults : RuntimeConfig) where
+  abbrev config : RuntimeConfig
+  config = record defaults { page_size = 4096 }
+
   -- Bytes, unmappings and threads.
   abbrev Earns : Builtin → List ℕ → Type 0
   Earns operation expected =

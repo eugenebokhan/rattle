@@ -7,16 +7,14 @@
 from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌≤◌
 from Prim.Native.String use String
 from RattleBehavior.Behavior use
-    HangingCalls, Shows, Snapshot, Status, crashed, exited, has_aborted, has_exited, has_returned,
-    panicked
+    Explains, Explanation, HangingCalls, IsSafe, Shows, Snapshot, Source, StartsIn, Status,
+    as_loaded, crashed, exited, has_aborted, has_exited, has_returned, panicked
+from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Locals use LocalsNeed
-from RattleBehavior.Proofs.Behavior use IsRunning, IsUnfinished, Means, shows_means, steps_to
+from RattleBehavior.Proofs.Behavior use
+    IsRunning, IsUnfinished, Means, keeps_termination, never_crashes, shows_means, steps_to
 from RattleBehavior.Proofs.Statics use same_run, same_steps, still_fair
 from RattleDarwin.SystemCalls use darwin_calls
-from RattleDarwinInputs.Inputs use Inputs, are_possible, darwin_loader
-from RattleDarwinProcess.Behavior use
-    DarwinRuntimeConfig, DarwinSource, Explains, Explanation, IsSafe, StartsIn, darwin_as_loaded,
-    keeps_termination, never_crashes
 from RattleDarwinProcess.Executable use
     IsCompiledFrom, LoadedSlicesPreserved, MayShow, RunsAs, codesign_preserves_compiled,
     darwin_config_at, darwin_launched, darwin_source_of
@@ -40,6 +38,7 @@ from RattleGuarantees.Verified use IsCorrectForAllInputs, IsVerified
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Syntax use FunctionId, user_abort
 from RattleLanguage.Target use apple_arm64
+from RattleLinuxInputs.Inputs use Inputs, are_possible, linux_loader
 from RattleMachine.Fairness use Run, in_calls
 from RattleMachine.Machine use MayHaveTrace, Outcome, State, Steps, halted, trace_of
 from RattleMachine.Thread use Thread, at_node
@@ -68,7 +67,7 @@ pub record KeepsClaim {κ μ} (claim : Claim {κ, μ}) (seen : Snapshot) : Type 
   pub ensures : (code : ℕ) → seen.status ≡ exited code → ∥ claim.ensures code seen.trace ∥₁
   pub limit : ShowsOnly claim.limit seen
 
-pub record RunsWell {κ μ} (source : DarwinSource) (claim : Claim {κ, μ}) (may_hang : HangingCalls)
+pub record RunsWell {κ μ} (source : Source) (claim : Claim {κ, μ}) (may_hang : HangingCalls)
     (start : DarwinProcess) : Type (κ ⊔ μ) where
   pub is_defined : Defined start
   pub wx_free : (now : DarwinProcess) → Reachable start now → HasWxFreePerms now
@@ -91,7 +90,7 @@ pub record RunsWell {κ μ} (source : DarwinSource) (claim : Claim {κ, μ}) (ma
             ≡ count assumed.finitely_many (calls_of (snapshot (run.state since)).trace))
       → ¬ ((time : ℕ) → (run.state time).ended ≡ none)
 
-pub record MeetsClaim {κ μ} (defaults : DarwinRuntimeConfig) (program : Program) (main : FunctionId)
+pub record MeetsClaim {κ μ} (defaults : RuntimeConfig) (program : Program) (main : FunctionId)
     (claim : Inputs → Claim {κ, μ}) (dest : Destination) (file : MachOFile) : Type (κ ⊔ μ) where
   pub valid_exec : is_valid_executable dest file ≡ true
   pub launchable : (launch : DarwinLaunch) × (is_valid_launch dest file launch ≡ true)
@@ -222,23 +221,21 @@ is_excused _ _ grants (at_node (op (inl (on_world (await_reply call))) _) _) han
     grind_qf only (hangs, grants call.request.name call.request.arguments)
 is_excused _ _ _ _ never = never
 
-mod _ (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId) where
+mod _ (config : RuntimeConfig) (program : Program) (main : FunctionId) where
   abbrev IsPossible : List Event → Type 0
-  IsPossible =
-      MayHaveTrace (darwin_as_loaded config program) (darwin_source_of config program main).main
+  IsPossible = MayHaveTrace (as_loaded config program) (darwin_source_of config program main).main
 
   had_traces : (run : Run program)
       → StartsIn (darwin_source_of config program main) (run.state 0)
       → (time : ℕ)
       → IsPossible (trace_of (run.state time)) × HeldBeforeExit IsPossible (run.state time)
   had_traces run starts zero = ((_, _, starts,
-        same_steps program (darwin_as_loaded config program).statics (steps_to run 0), refl),
+        same_steps program (as_loaded config program).statics (steps_to run 0), refl),
       no_exit_at_start _ (darwin_source_of config program main).main _ (run.state 0) starts.1)
   had_traces run starts (suc time) =
       let earlier = had_traces run starts time in
       ((_, _, starts,
-          same_steps program (darwin_as_loaded config program).statics (steps_to run (suc time)),
-          refl),
+          same_steps program (as_loaded config program).statics (steps_to run (suc time)), refl),
         before_exit _ (run.step time) earlier.0 earlier.1)
 
   abbrev IsShown : Snapshot → Type 0
@@ -255,7 +252,7 @@ mod _ (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId) whe
 
   mod _ {Allowed : Builtin → Type 0}
       (within : DoesOnly
-        (darwin_as_loaded config program)
+        (as_loaded config program)
         (darwin_source_of config program main).main
         Allowed) where
     shown_requests :
@@ -273,8 +270,7 @@ mod _ (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId) whe
         → status ≡ panicked
         → ∥ Allowed (abort user_abort) ∥₁
     shown_panic {first} starts (has_aborted {kind = user_abort}) steps _ =
-        within.panics _
-          (first, starts, same_steps program (darwin_as_loaded config program).statics steps)
+        within.panics _ (first, starts, same_steps program (as_loaded config program).statics steps)
     shown_panic _ _ _ never = absurd (cc only never)
 
   shows_only : (limit : Option (Builtin → Type 0))
@@ -282,7 +278,7 @@ mod _ (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId) whe
       → ((first : State)
           → StartsIn (darwin_source_of config program main) first
           → KeepsWithin
-              (darwin_as_loaded config program)
+              (as_loaded config program)
               (darwin_source_of config program main).main
               limit)
       → (seen : Snapshot) → ∥ IsShown seen ∥₁
@@ -296,16 +292,15 @@ mod _ (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId) whe
           ∥∥₁_elim shown ∥∥₁_prop λ (run, time, starts, explains).
             shown_panic (keeps _ starts may passes) starts explains.0 (steps_to run time) same))
 
-mod _ {κ μ} (config : DarwinRuntimeConfig) (program : Program) (main : FunctionId)
-    {claim : Claim {κ, μ}}
+mod _ {κ μ} (config : RuntimeConfig) (program : Program) (main : FunctionId) {claim : Claim {κ, μ}}
     (correct : (first : State)
       → StartsIn (darwin_source_of config program main) first
-      → IsCorrect (darwin_as_loaded config program) main claim) where
-  abbrev source : DarwinSource
+      → IsCorrect (as_loaded config program) main claim) where
+  abbrev source : Source
   source = darwin_source_of config program main
 
   abbrev loaded : Program
-  loaded = darwin_as_loaded config program
+  loaded = as_loaded config program
 
   ends_well : (first last : State)
       → StartsIn source first
@@ -406,12 +401,12 @@ mod _ {κ μ} (config : DarwinRuntimeConfig) (program : Program) (main : Functio
 -- ## Top-level theorems
 
 pub when_launched {κ μ} : {program : Program} {main : FunctionId} {claim : Inputs → Claim {κ, μ}}
-    → IsCorrectForAllInputs darwin_loader program main claim
+    → IsCorrectForAllInputs linux_loader program main claim
     → (launch : DarwinLaunch) → are_possible (inputs_of_launch launch) ≡ true
-    → (locals_size : ℕ) (config : DarwinRuntimeConfig) (first : State)
+    → (locals_size : ℕ) (config : RuntimeConfig) (first : State)
     → StartsIn (darwin_launched launch locals_size (darwin_source_of config program main)) first
     → IsCorrect
-        (darwin_as_loaded (darwin_config_at launch locals_size config) program)
+        (as_loaded (darwin_config_at launch locals_size config) program)
         main
         (claim (inputs_of_launch launch))
 when_launched is_correct launch possible _ _ first begins =
@@ -419,9 +414,9 @@ when_launched is_correct launch possible _ _ first begins =
       (record { is_given = possible; starts = (first, begins) })
 
 pub correct_meets_claim {κ μ} :
-    {config : DarwinRuntimeConfig} {program : Program} {main : FunctionId}
-    {claim : Inputs → Claim {κ, μ}} {dest : Destination}
-    → IsCorrectForAllInputs darwin_loader program main claim
+    {config : RuntimeConfig} {program : Program} {main : FunctionId} {claim : Inputs → Claim {κ, μ}}
+    {dest : Destination}
+    → IsCorrectForAllInputs linux_loader program main claim
     → (file : MachOFile) → IsCompiledFrom config program main dest file
     → MeetsClaim config program main claim dest file
 correct_meets_claim {config} {program} {main} is_correct file compiled = record {
@@ -442,20 +437,20 @@ correct_meets_claim {config} {program} {main} is_correct file compiled = record 
 }
 
 pub executable_meets_claim {κ μ} :
-    {config : DarwinRuntimeConfig} {limits : CompilationConfig} {crates : List CrateCode}
+    {config : RuntimeConfig} {limits : CompilationConfig} {crates : List CrateCode}
     {main : FunctionId} {claim : Inputs → Claim {κ, μ}} {dest : Destination}
-    → IsVerified apple_arm64 limits darwin_calls darwin_loader crates main claim
+    → IsVerified apple_arm64 limits darwin_calls linux_loader crates main claim
     → (file : MachOFile)
     → IsCompiledFrom config (link apple_arm64 limits darwin_calls crates) main dest file
     → MeetsClaim config (link apple_arm64 limits darwin_calls crates) main claim dest file
 executable_meets_claim verified = correct_meets_claim verified.correct
 
 pub codesign_preserves_claim {κ μ} :
-    {config : DarwinRuntimeConfig} {limits : CompilationConfig} {crates : List CrateCode}
+    {config : RuntimeConfig} {limits : CompilationConfig} {crates : List CrateCode}
     {main : FunctionId} {claim : Inputs → Claim {κ, μ}} {dest : Destination} {file : MachOFile}
     (sig : CodeSignature) (new_bytes : List ℕ)
     → LoadedSlicesPreserved file sig new_bytes
-    → IsVerified apple_arm64 limits darwin_calls darwin_loader crates main claim
+    → IsVerified apple_arm64 limits darwin_calls linux_loader crates main claim
     → IsCompiledFrom config (link apple_arm64 limits darwin_calls crates) main dest file
     → MeetsClaim config
         (link apple_arm64 limits darwin_calls crates)

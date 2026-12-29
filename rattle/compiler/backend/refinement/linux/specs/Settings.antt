@@ -37,7 +37,8 @@ inputs_of launch = record {
 abbrev pub config_at : Launch → (locals_size : ℕ) (defaults : RuntimeConfig) → RuntimeConfig
 config_at launch locals_size defaults = record defaults {
   stack_size = stack_size_at launch defaults.stack_size;
-  thread_overhead = bytes_for defaults.thread_overhead + bytes_for locals_size;
+  thread_overhead = bytes_for 4096 defaults.thread_overhead + bytes_for 4096 locals_size;
+  page_size = 4096;
   inputs = some (inputs_of launch);
 }
 

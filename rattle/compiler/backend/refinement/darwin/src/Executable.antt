@@ -5,15 +5,14 @@
 -- proved `LC_CODE_SIGNATURE` preservation (`codesign_preserves_compiled`).
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
-from RattleBehavior.Behavior use HangingCalls, Snapshot
+from RattleBehavior.Behavior use Allows, Explains, HangingCalls, IsSafe, Snapshot, Source, StartsIn
+from RattleBehavior.Budget use RuntimeConfig, bytes_for
 from RattleBehavior.Locals use LocalsNeed
 from RattleDarwin.SystemCalls use darwin_calls
-from RattleDarwinProcess.Behavior use
-    Allows, DarwinRuntimeConfig, DarwinSource, Explains, IsSafe, StartsIn, darwin_bytes_for
 from RattleDarwinProcess.Dyld use LoadedMachO, bind_got_slots, load_segment_bytes
 from RattleDarwinProcess.MachO use
     CodeSignature, Destination, HasNoWritableCode, MachOFile, Segment64, align_up_16k,
-    codesign_preserves_valid_exec, codesign_preserves_wx, is_valid_executable,
+    codesign_preserves_valid_exec, codesign_preserves_wx, darwin_page_size, is_valid_executable,
     matches_executable_bytes, read_file_byte, with_code_signature
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinLabel, DarwinLaunch, DarwinProcess, DarwinRun, DarwinStep, Defined,
@@ -38,13 +37,12 @@ from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
 -- ## Observable MIR match and process soundness
 
-abbrev pub MayShow : DarwinSource → Snapshot → Type 0
+abbrev pub MayShow : Source → Snapshot → Type 0
 MayShow source seen = ∥ (
     (run : Mir.Run source.program) × (time : ℕ) × StartsIn source (run.state 0)
     × Explains source run time seen) ∥₁
 
-pub record RunsAs (source : DarwinSource) (may_hang : HangingCalls) (start : DarwinProcess)
-    : Type 0 where
+pub record RunsAs (source : Source) (may_hang : HangingCalls) (start : DarwinProcess) : Type 0 where
   pub is_defined : Defined start
   pub wx_free : (now : DarwinProcess) → Reachable start now → HasWxFreePerms now
   pub is_explained : (now : DarwinProcess) → Reachable start now → MayShow source (snapshot now)
@@ -55,20 +53,21 @@ pub record RunsAs (source : DarwinSource) (may_hang : HangingCalls) (start : Dar
 
 -- ## Launch configuration
 
-abbrev pub darwin_config_at :
-    DarwinLaunch → (locals_size : ℕ) → DarwinRuntimeConfig → DarwinRuntimeConfig
+abbrev pub darwin_config_at : DarwinLaunch → (locals_size : ℕ) → RuntimeConfig → RuntimeConfig
 darwin_config_at launch locals_size defaults = record defaults {
   stack_size = align_up_16k launch.stack_size;
-  thread_overhead = darwin_bytes_for defaults.thread_overhead + darwin_bytes_for locals_size;
+  thread_overhead =
+      bytes_for darwin_page_size defaults.thread_overhead + bytes_for darwin_page_size locals_size;
+  page_size = darwin_page_size;
   inputs = some (inputs_of_launch launch);
 }
 
-abbrev pub darwin_launched : DarwinLaunch → (locals_size : ℕ) → DarwinSource → DarwinSource
+abbrev pub darwin_launched : DarwinLaunch → (locals_size : ℕ) → Source → Source
 darwin_launched launch locals_size source = record source {
   config = darwin_config_at launch locals_size source.config;
 }
 
-abbrev pub darwin_source_of : DarwinRuntimeConfig → Program → FunctionId → DarwinSource
+abbrev pub darwin_source_of : RuntimeConfig → Program → FunctionId → Source
 darwin_source_of config program main = record {
   program = program;
   main = main_call main;
@@ -77,8 +76,7 @@ darwin_source_of config program main = record {
 
 -- ## Top-level executable and compiler theorem statements
 
-pub record IsExecutableOf (source : DarwinSource) (dest : Destination) (file : MachOFile)
-    : Type 0 where
+pub record IsExecutableOf (source : Source) (dest : Destination) (file : MachOFile) : Type 0 where
   pub valid_exec : is_valid_executable dest file ≡ true
   pub launchable : (launch : DarwinLaunch) × (is_valid_launch dest file launch ≡ true)
   pub no_writable_code : HasNoWritableCode file
@@ -89,7 +87,7 @@ pub record IsExecutableOf (source : DarwinSource) (dest : Destination) (file : M
       → IsDarwinStart dest file launch start
       → RunsAs (darwin_launched launch locals_size source) may_hang start
 
-pub record IsCompiledFrom (defaults : DarwinRuntimeConfig) (program : Program) (main : FunctionId)
+pub record IsCompiledFrom (defaults : RuntimeConfig) (program : Program) (main : FunctionId)
     (dest : Destination) (file : MachOFile) : Type 0 where
   pub is_for_darwin :
       (program.declarations.target ≡ apple_arm64) × (program.system_calls ≡ darwin_calls)
@@ -391,7 +389,7 @@ same_table_fair _ _ _ _ _ fair = record { to_threads = fair.to_threads; to_store
 -- Attaching/updating `LC_CODE_SIGNATURE` in `__LINKEDIT` preserves `IsExecutableOf` and
 -- `IsCompiledFrom` whenever loaded segment and TLS file slices are preserved.
 pub codesign_preserves_executable :
-    {source : DarwinSource} {dest : Destination} {f : MachOFile} (sig : CodeSignature)
+    {source : Source} {dest : Destination} {f : MachOFile} (sig : CodeSignature)
     (new_bytes : List ℕ)
     → LoadedSlicesPreserved f sig new_bytes
     → IsExecutableOf source dest f
@@ -450,7 +448,7 @@ codesign_preserves_executable {source} {dest} {f} sig new_bytes kept exec = reco
 }
 
 pub codesign_preserves_compiled :
-    {defaults : DarwinRuntimeConfig} {program : Program} {main : FunctionId} {dest : Destination}
+    {defaults : RuntimeConfig} {program : Program} {main : FunctionId} {dest : Destination}
     {f : MachOFile} (sig : CodeSignature) (new_bytes : List ℕ)
     → LoadedSlicesPreserved f sig new_bytes
     → IsCompiledFrom defaults program main dest f

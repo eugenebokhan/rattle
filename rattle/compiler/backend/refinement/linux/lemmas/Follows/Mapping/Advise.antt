@@ -20,6 +20,7 @@ from Rattle.linux.specs.Lemmas.Services use may_advise, register
 from Rattle.linux.specs.Observe use is_page_advice
 from Rattle.x86_processor.specs.Instruction use Registers
 from Rattle.x86_processor.specs.Lemmas.User.Thread use IsContext
+from RattleFunction.Processor use pages_4k
 from RattleLanguage.Bytes use Range, range
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use from_bits
@@ -148,7 +149,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (regi
       (refl,
         inr (refl,
           λ now sees.
-            let ledger = charged now.process.ledger (advises region) in
+            let ledger = charged pages_4k now.process.ledger (advises region) in
             (_,
               as_last_step
                 ◁ changes_space (at_phase entered) sees now.kernel.mm
@@ -210,7 +211,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (regi
         changes_space (at_phase entered) sees _
           (record (no_change now) {
             tasks = assigned now.process.tasks id task;
-            ledger = charged now.process.ledger (advises region);
+            ledger = charged pages_4k now.process.ledger (advises region);
           })
           task none
           (then_steps id sees.scene.is_running (by_kernel (own_task sees refl) takes_advice) stays)

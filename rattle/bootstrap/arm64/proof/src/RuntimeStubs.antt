@@ -41,8 +41,8 @@ from RattleMemory.Memory use pointer_into
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64.Runtime use remap_pages_code, reserve
 from RattleMiniArm64Proof.Alone use
-    Alone, Backs, alone_carries, backs, beginning, goes_home, linked_build, own_stack, runs_alone,
-    setup, then_on, there
+    Alone, Backs, Others, alone_carries, backs, beginning, goes_home, linked_build, own_stack,
+    runs_alone, setup, then_on, there
 from RattleMiniArm64Proof.Linker use Loaded, base, core, cpu, runtime_linked
 from RattleMiniArm64Proof.Main use is_low, linked_word
 use RattleMiniArm64Proof.Mapping
@@ -70,7 +70,7 @@ from std.Logic use inl, inr
 from std.Option use Option, none, none-ne-some, some, some-injective
 from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
-mod _ (link : Loaded) (others : Build (cpu link)) where
+mod _ (link : Loaded) (others : Others) where
   abbrev pub build : Build (cpu link)
   build = linked_build link others
 

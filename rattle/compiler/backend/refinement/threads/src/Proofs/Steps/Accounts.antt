@@ -10,6 +10,7 @@ from RattleBehavior.Behavior use Ledger, all_asks, at_most, refusals_in, takes_a
 from RattleBehavior.Budget use
     Resource, RuntimeConfig, asks, bytes_for, mapped_bytes, new_threads, unmappings
 from RattleDenotation.Platform use Event, is_refusal, replied, requested
+from RattleFunction.Processor use Paging, page_bytes, pages_16k, pages_4k
 from RattleFunction.Proofs.Blocks use by_equality
 from RattleLanguage.Proofs.Options use index_in_bounds
 from RattleMachine.Thread use Thread
@@ -23,38 +24,39 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
 
-refusals_of_both : (has_size counts_spawn : ℕ → Bool) (old new : List Event)
-    → refusals_in has_size counts_spawn (old ++ new)
-      ≡ refusals_in has_size counts_spawn old + refusals_in has_size counts_spawn new
-refusals_of_both _ _ [] _ = omega
-refusals_of_both has_size counts_spawn (_ ∷ rest) new =
-    omega (refusals_of_both has_size counts_spawn rest new)
+refusals_of_both : (page_size : ℕ) (has_size counts_spawn : ℕ → Bool) (old new : List Event)
+    → refusals_in page_size has_size counts_spawn (old ++ new)
+      ≡ refusals_in page_size has_size counts_spawn old
+        + refusals_in page_size has_size counts_spawn new
+refusals_of_both _ _ _ [] _ = omega
+refusals_of_both page_size has_size counts_spawn (_ ∷ rest) new =
+    omega (refusals_of_both page_size has_size counts_spawn rest new)
 
 pub record Excuses (config : RuntimeConfig) (ledger : Ledger) (events : List Event) : Type 0 where
   pub maps : (has_size : ℕ → Bool)
-      → refusals_in has_size (λ _. false) events ≤ ledger.refused_maps has_size
+      → refusals_in config.page_size has_size (λ _. false) events ≤ ledger.refused_maps has_size
   pub both : (most : ℕ)
-      → refusals_in (at_most most) (takes_at_most config most) events
+      → refusals_in config.page_size (at_most most) (takes_at_most config most) events
         ≤ ledger.refused_maps (at_most most) + ledger.refused_threads
 
 mod _ {config : RuntimeConfig} {old : Ledger} {events : List Event}
     (it : Excuses config old events) where
   pub excuses_more : (new : Ledger) (event : Event)
       → ((has_size : ℕ → Bool)
-          → old.refused_maps has_size + refusals_in has_size (λ _. false) [ event ]
+          → old.refused_maps has_size + refusals_in config.page_size has_size (λ _. false) [ event ]
             ≤ new.refused_maps has_size)
       → ((most : ℕ)
           → old.refused_maps (at_most most)
               + old.refused_threads
-              + refusals_in (at_most most) (takes_at_most config most) [ event ]
+              + refusals_in config.page_size (at_most most) (takes_at_most config most) [ event ]
             ≤ new.refused_maps (at_most most) + new.refused_threads)
       → Excuses config new (events ++ [ event ])
   excuses_more _ event one other = record {
-    maps = λ has_size.
-        omega
-          (it.maps has_size, one has_size, refusals_of_both has_size (λ _. false) events [ event ]);
+    maps = λ has_size. omega (it.maps has_size, one has_size,
+        refusals_of_both config.page_size has_size (λ _. false) events [ event ]);
     both = λ most. omega (it.both most, other most,
-        refusals_of_both (at_most most) (takes_at_most config most) events [ event ]);
+        refusals_of_both config.page_size (at_most most) (takes_at_most config most) events
+          [ event ]);
   }
 
   pub excuses_call :
@@ -66,9 +68,12 @@ mod _ {config : RuntimeConfig} {old : Ledger} {events : List Event}
   excuses_call _ never = absurd (false≢true (sym never))
 
 -- The stub asks for one byte where MIR asks for none.
-pub same_pages : (size : ℕ) → bytes_for (max 1 size) ≡ bytes_for size
-same_pages zero = refl
-same_pages (suc size) = let same : max 1 (suc size) ≡ suc size = omega in ap bytes_for same
+pub same_pages : (paging : Paging) (size : ℕ)
+    → bytes_for (page_bytes paging) (max 1 size) ≡ bytes_for (page_bytes paging) size
+same_pages pages_4k zero = refl
+same_pages pages_16k zero = refl
+same_pages paging (suc size) =
+    let same : max 1 (suc size) ≡ suc size = omega in ap (bytes_for (page_bytes paging)) same
 
 abbrev pub region_of : Spare → Option Reserve
 region_of (reserved part) = some part

@@ -215,12 +215,13 @@ one_page mapped_bytes = 4096
 one_page _ = 0
 
 awake_thread_may_map : (config : RuntimeConfig) (next : Option Pointer → Code Value)
+    → config.page_size ≡ 4096
     → MayAsk config
         (running [ at_node (op (inl (on_memory (map_pages 1))) next) [ pure ] ] untouched)
         (λ _. 0)
         one_page
-awake_thread_may_map _ _ mapped_bytes = omega
-awake_thread_may_map _ _ _ = omega
+awake_thread_may_map _ _ has_size mapped_bytes = rw has_size omega
+awake_thread_may_map _ _ _ _ = omega
 
 sleeper_may_not : (config : RuntimeConfig) (next : Option Pointer → Code Value)
     → ¬ (MayAsk config (asleep_at (op (inl (on_memory (map_pages 1))) next)) (λ _. 0) one_page)

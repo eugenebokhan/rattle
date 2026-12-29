@@ -31,7 +31,7 @@ from Rattle.linux.specs.Lemmas.Services use by_its_number, register
 from Rattle.linux.specs.Observe use
     are_map_flags, asks_to_unmap, is_plain_allocation, refuses_memory
 from Rattle.x86_processor.specs.Instruction use Registers
-from RattleBehavior.Behavior use Ledger
+from RattleBehavior.Behavior use Ledger, refused_map
 from RattleBehavior.Budget use bytes_for
 from RattleFunction.Processor use pages_4k
 from RattleIntegers.Integer use negsuc, pos
@@ -153,10 +153,8 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (size
   Maps = Wp slot Gives λ code. Gives (negErrno code)
 
   abbrev after_refusal : Ledger → Ledger
-  after_refusal ledger = record (charged ledger (maps size)) {
-    refused_maps = λ has_size.
-        ledger.refused_maps has_size
-        + cond (ltb 0 (bytes_for size) && has_size (bytes_for size)) 1 0;
+  after_refusal ledger = record (charged pages_4k ledger (maps size)) {
+    refused_maps = λ has_size. ledger.refused_maps has_size + refused_map 4096 has_size size;
   }
 
   fails_with :
@@ -207,7 +205,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (size
             (now.kernel.nextFrame + part.count)
             (layout_of now.kernel)
             (layout_with now.kernel.vdsoMap mm)
-        → Accounts (charged now.process.ledger (maps size)) now.events mm.allocHistory
+        → Accounts (charged pages_4k now.process.ledger (maps size)) now.events mm.allocHistory
         → Becomes slot
             (at_phase entered none)
             now
@@ -222,7 +220,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (size
         changes_space (at_phase entered none) sees mm
           (record (no_change now) {
             tasks = assigned now.process.tasks id task;
-            ledger = charged now.process.ledger (maps size);
+            ledger = charged pages_4k now.process.ledger (maps size);
             reserved = with_reserved now.reserved slot now.kernel.nextFrame part;
           })
           task (some part)
@@ -421,7 +419,7 @@ mod _ (setup : Setup) (slot : ℕ) (id : ThreadId) (registers : Registers) (size
     abbrev wanted : AllocRequest
     wanted = AllocRequest.map cause nowhere nowhere hint (some anywhere)
 
-    whole_count : (bytes_for size ≡ hint.count * 4096) × 0 < hint.count
+    whole_count : (bytes_for 4096 size ≡ hint.count * 4096) × 0 < hint.count
     unfolding pagesFor
     whole_count =
         let rounded : hint.count ≡ (size + 4095) / 4096 = omega is_count in

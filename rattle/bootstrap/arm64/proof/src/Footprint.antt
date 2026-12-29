@@ -1,0 +1,73 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where the loaded file and what the launch put on the stack lie in memory.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleDarwinProcess.Dyld use slid_range
+from RattleDarwinProcess.MachO use Destination, MachOFile, darwin_page_size
+from RattleDarwinProcess.Process use DarwinLaunch, init_process, is_valid_launch
+from RattleLanguage.Bytes use Range, end_of, in_range, range
+from std.Bool use Bool, false, true, ◌||◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+mod _ (f : MachOFile) (launch : DarwinLaunch) where
+  -- From SP at the entry up: the arguments, the environment, and what dyld put around them.
+  abbrev pub launched_area : Range
+  launched_area = range launch.sp_init (launch.stack_top - launch.sp_init)
+
+  abbrev pub is_loaded_writable : (address : ℕ) → Bool
+  is_loaded_writable address =
+      in_range (slid_range launch.slide f.data_seg) address || in_range launched_area address
+
+  abbrev pub is_loaded : (address : ℕ) → Bool
+  is_loaded address =
+      in_range (slid_range launch.slide f.text) address
+      || in_range (slid_range launch.slide f.data_const) address
+      || is_loaded_writable address
+
+  -- A segment lies on one side of all of the main thread's stack.
+  abbrev IsOffStack : (segment : Range) → Type 0
+  IsOffStack segment =
+      (end_of segment ≤ (init_process f launch).loaded.stack.start)
+      ⊎ (launch.stack_top ≤ segment.start)
+
+  mod _ (dest : Destination) (valid : is_valid_launch dest f launch ≡ true) where
+    pub image_start :
+        let base = launch.slide + f.text.vmaddr in
+        (darwin_page_size ≤ base) × (base % darwin_page_size ≡ 0)
+    image_start = (grind_qf only valid, grind_qf only valid)
+
+    pub data_end : launch.slide + f.data_seg.vmaddr + f.data_seg.vmsize ≤ 2 ^ 47 - darwin_page_size
+    data_end = grind_qf only valid
+
+    pub segments_off_stack :
+        IsOffStack (slid_range launch.slide f.text)
+        × IsOffStack (slid_range launch.slide f.data_const)
+        × IsOffStack (slid_range launch.slide f.data_seg)
+        × (init_process f launch).loaded.stack.start < launch.stack_top
+    segments_off_stack =
+        (grind_qf only valid, grind_qf only valid, grind_qf only valid, grind_qf only valid)
+
+    pub may_read_loaded : (address : ℕ)
+        → is_loaded address ≡ true
+        → ((init_process f launch).perms address).readable ≡ true
+    may_read_loaded _ inside = grind_qf only (valid, inside)
+
+    pub may_write_loaded : (address : ℕ)
+        → is_loaded_writable address ≡ true
+        → ((init_process f launch).perms address).writable ≡ true
+    may_write_loaded _ inside = grind_qf only (valid, inside)
+
+    pub loaded_in_user_space : (address : ℕ)
+        → is_loaded address ≡ true
+        → darwin_page_size ≤ address × address + darwin_page_size < 2 ^ 47 + 1
+    loaded_in_user_space _ inside = (grind_qf only (valid, inside), grind_qf only (valid, inside))
+
+    -- The stack that startup claims isn't part of what is loaded.
+    pub stack_not_loaded : (address : ℕ)
+        → (init_process f launch).loaded.stack.start ≤ address
+        → address < launch.sp_init
+        → is_loaded address ≡ false
+    stack_not_loaded _ above below = grind_qf only (valid, above, below)

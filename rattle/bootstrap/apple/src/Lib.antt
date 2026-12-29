@@ -127,8 +127,9 @@ exchange_append seen request result =
       [ replied 0 (record { request = request; received = []; result = result }) ]
 
 refusals_append : (mapped spawned : ℕ → Bool) (xs ys : List Event)
-    → refusals_in mapped spawned (xs ++ ys)
-      ≡ refusals_in mapped spawned xs + refusals_in mapped spawned ys
+    → refusals_in apple_arm64.page_size mapped spawned (xs ++ ys)
+      ≡ refusals_in apple_arm64.page_size mapped spawned xs
+        + refusals_in apple_arm64.page_size mapped spawned ys
 refusals_append mapped spawned [] ys = sym (native.Nat.zero-add _)
 refusals_append mapped spawned (first ∷ rest) ys =
     grind_qf only (refusals_append mapped spawned rest ys)
@@ -2122,7 +2123,8 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
     pub sp : last.sp ≡ initial.sp
     pub kept : (i : ℕ) → 19 ≤ i → i ≤ 30 → last.x i ≡ initial.x i
     pub permitted : MayEnd main_program main (returned (int u8 (pos status))) seen
-    pub no_refusals : (mapped spawned : ℕ → Bool) → refusals_in mapped spawned seen ≡ 0
+    pub no_refusals :
+        (mapped spawned : ℕ → Bool) → refusals_in apple_arm64.page_size mapped spawned seen ≡ 0
 
   pub main_meets_claim {κ μ} :
       {initial last : A64.State} {seen : List Event} (done_state : MainDone initial last seen)
@@ -2136,7 +2138,11 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
       {initial last : A64.State} {seen : List Event} (done_state : MainDone initial last seen)
       (config : RuntimeConfig) (may_hang : HangingCalls)
       → Allows
-          (record { program = main_program; main = main; config = record config { inputs = none } })
+          (record {
+            program = main_program;
+            main = main;
+            config = record config { inputs = none; page_size = apple_arm64.page_size };
+          })
           may_hang
           λ _. record {
             status = exited done_state.status;
@@ -2264,7 +2270,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
       → KAgree base kr (A64.regs state)
       → world.sleepers ≡ []
       → world.trace ≡ seen
-      → ((mapped spawned : ℕ → Bool) → refusals_in mapped spawned seen ≡ 0)
+      → ((mapped spawned : ℕ → Bool) → refusals_in apple_arm64.page_size mapped spawned seen ≡ 0)
       → ((status : ℕ) (tr : List Event)
           → Dar.ScriptState main_program (int u8 (pos status)) tr world node stack
           → MayEnd main_program main (returned (int u8 (pos status))) tr)
@@ -2292,7 +2298,8 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
           → KAgree base kr (A64.regs state)
           → world.sleepers ≡ []
           → world.trace ≡ seen
-          → ((mapped spawned : ℕ → Bool) → refusals_in mapped spawned seen ≡ 0)
+          → ((mapped spawned : ℕ → Bool)
+              → refusals_in apple_arm64.page_size mapped spawned seen ≡ 0)
           → ((status : ℕ) (tr : List Event)
               → Dar.ScriptState main_program (int u8 (pos status)) tr world node stack
               → MayEnd main_program main (returned (int u8 (pos status))) tr)
@@ -2736,6 +2743,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                                     spawned : ℕ
                                                                                     → Bool)
                                                                                     → refusals_in
+                                                                                    apple_arm64.page_size
                                                                                     mapped spawned
                                                                                     next_seen
                                                                                     ≡ 0 =
@@ -2930,8 +2938,9 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                     target_pc back reply in
                                                                     let no_ref' : (mapped
                                                                     spawned : ℕ → Bool)
-                                                                    → refusals_in mapped spawned
-                                                                    next_seen
+                                                                    → refusals_in
+                                                                    apple_arm64.page_size mapped
+                                                                    spawned next_seen
                                                                     ≡ 0 =
                                                                     λ mapped spawned.
                                                                     rw
@@ -3727,7 +3736,7 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
         → A64.regs state ≡ w
         → world.sleepers ≡ []
         → world.trace ≡ seen
-        → ((mapped spawned : ℕ → Bool) → refusals_in mapped spawned seen ≡ 0)
+        → ((mapped spawned : ℕ → Bool) → refusals_in apple_arm64.page_size mapped spawned seen ≡ 0)
         → ((status : ℕ) (tr : List Event)
             → Dar.TargetState main_program (int u8 (pos status)) tr world node stack
             → MayEnd main_program main (returned (int u8 (pos status))) tr)
@@ -3997,7 +4006,8 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                             (pos pid)) in
                                                             let no_ref' : (mapped spawned : ℕ
                                                             → Bool)
-                                                            → refusals_in mapped spawned next_seen
+                                                            → refusals_in apple_arm64.page_size
+                                                            mapped spawned next_seen
                                                             ≡ 0 =
                                                             λ mapped spawned.
                                                             rw
@@ -4319,8 +4329,9 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                                     }) ]) in
                                                                     let no_ref' : (mapped
                                                                     spawned : ℕ → Bool)
-                                                                    → refusals_in mapped spawned
-                                                                    next_seen
+                                                                    → refusals_in
+                                                                    apple_arm64.page_size mapped
+                                                                    spawned next_seen
                                                                     ≡ 0 =
                                                                     λ mapped spawned.
                                                                     rw
@@ -4561,7 +4572,8 @@ mod _ (destination : MO.Destination) (mir : ℕ × List Definition) where
                                                             (Dar.reply_value idx)) in
                                                             let no_ref' : (mapped spawned : ℕ
                                                             → Bool)
-                                                            → refusals_in mapped spawned next_seen
+                                                            → refusals_in apple_arm64.page_size
+                                                            mapped spawned next_seen
                                                             ≡ 0 =
                                                             λ mapped spawned.
                                                             rw

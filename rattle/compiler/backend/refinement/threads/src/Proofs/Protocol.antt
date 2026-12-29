@@ -150,8 +150,10 @@ mod _ {processor : Processor} (build : Build processor) where
   abbrev pub MayReserve : (asked size : ℕ) → Type 0
   MayReserve asked size =
       IsRegionSize build size
-      × bytes_for size ≤ thread_size build.source.config asked
-      × (bytes_for size ≡ 0 → bytes_for (asked + build.source.config.thread_overhead) ≡ 0)
+      × bytes_for build.source.config.page_size size ≤ thread_size build.source.config asked
+      × (bytes_for build.source.config.page_size size ≡ 0
+          → bytes_for build.source.config.page_size (asked + build.source.config.thread_overhead)
+            ≡ 0)
 
   -- What a thread holds once it has taken this value out of a slot.
   abbrev pub taken : (to_spawn : Bool) (value : ℕ) → Spare

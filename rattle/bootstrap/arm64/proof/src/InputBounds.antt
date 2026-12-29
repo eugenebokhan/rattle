@@ -5,12 +5,12 @@
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Words use read_le
-from RattleDarwinInputs.Inputs use input_bytes, is_string, pointer_vector, terminated
 from RattleDarwinProcess.MachO use Destination, MachOFile
 from RattleDarwinProcess.Process use
     DarwinLaunch, argv_word, envp_word, init_process, inputs_of_launch, is_valid_launch, string_byte
 from RattleLemmas.Proofs.Quantifiers use All-tail, All_of_all, All_split
 from RattleLemmas.Quantifiers use All
+from RattleLinuxInputs.Inputs use input_bytes, is_string, pointer_vector, terminated
 from native.Bool use ltb
 from native.List use get_or, get_or-append, get_or-append_right, length, length-append
 from native.Nat use add-zero

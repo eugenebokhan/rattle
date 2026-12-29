@@ -8,7 +8,7 @@ from Rattle.object.specs.Object use Definition
 from Rattle.object.specs.Types.Contents use Contents
 from RattleBehavior.Budget use RuntimeConfig
 from RattleDarwin.SystemCalls use darwin_calls
-from RattleDarwinProcess.MachO use Destination
+from RattleDarwinProcess.MachO use Destination, darwin_page_size
 from RattleDenotation.Program use Program, no_foreign_code
 from RattleLanguage.Options use all, bind, is_some, only_if
 from RattleLanguage.Syntax use Function, Static, StaticId
@@ -33,6 +33,7 @@ usual_config = record {
   stack_size = stack_size;
   thread_overhead = reserve + 16;
   uses_avx512 = false;
+  page_size = darwin_page_size;
   table_space = table_space;
   inputs = none;
 }

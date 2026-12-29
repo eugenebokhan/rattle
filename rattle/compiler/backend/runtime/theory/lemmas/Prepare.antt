@@ -89,14 +89,17 @@ launched_ram linked it ram =
       (with_bytes it.stack it.on_stack (with_bytes (range at 112) (told_bytes it) ram))
 
 pub region_is_allowed : (config : RuntimeConfig) (default least asked : ℕ)
+    → config.page_size ≡ 4096
     → (least + 4095) / 4096 * 4096 ≤ config.thread_overhead
     → (default ≤ config.stack_size) × (config.stack_size ≤ 2 ^ 46) × (least ≤ 2 ^ 45)
     → let size = region_size_for default least asked in
       ((size % 4096 ≡ 0) × least ≤ size)
-      × bytes_for size ≤ thread_size config asked
-      × (bytes_for size ≡ 0 → bytes_for (asked + config.thread_overhead) ≡ 0)
-region_is_allowed _ _ _ _ covers fits =
-    ((omega, omega), grind_qf only (covers, fits), λ is_huge. grind_qf only (covers, fits, is_huge))
+      × bytes_for config.page_size size ≤ thread_size config asked
+      × (bytes_for config.page_size size ≡ 0
+          → bytes_for config.page_size (asked + config.thread_overhead) ≡ 0)
+region_is_allowed _ _ _ _ same covers fits =
+    rw same ((omega, omega), grind_qf only (covers, fits),
+      λ is_huge. grind_qf only (covers, fits, is_huge))
 
 mod _ (chip : Chip) (abi : Running.Abi chip) (host : Host (processor_of chip abi)) (linked : Linked)
     (main : Symbol) (Fills : Fragment) (default tables reserve : ℕ) (loaded : ℕ → ℕ)

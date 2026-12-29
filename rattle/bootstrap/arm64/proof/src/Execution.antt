@@ -13,9 +13,10 @@ from Rattle.x64_refinement.specs.Lemmas.Values use
     Represents, holds_of_represents, holds_unit, represents_of_holds
 from RattleArm64.Step use Registers, write_xzr
 from RattleArm64.Words use write_le_lt_256, write_le_outside
-from RattleBehavior.Behavior use Ledger, Shows, exited, has_aborted, overflowed, status_for
+from RattleBehavior.Behavior use
+    IsSafe, Ledger, Shows, Source, exited, has_aborted, overflowed, status_for
+from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Behavior use count_last, last_step, schedule_count
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe
 from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_none, prot_rw, sym_mmap
 from RattleDarwinProcess.LibSystem use
     can_call_libsystem, eintr, einval, enomem, map_failed, may_wait, mmap_ok, mmap_refused,
@@ -251,8 +252,8 @@ mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
   abbrev setting : Setting
   setting = (host link).setting
 
-  mod _ (config : DarwinRuntimeConfig) (call : Invocation link config) where
-    abbrev source : DarwinSource
+  mod _ (config : RuntimeConfig) (call : Invocation link config) where
+    abbrev source : Source
     source = launched link config
 
     abbrev start : State (cpu link)
@@ -1854,7 +1855,7 @@ mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
 
   abbrev pub Begins : (first : DarwinLaunch) → Type 1
   Begins first =
-      (config : DarwinRuntimeConfig)
+      (config : RuntimeConfig)
       → IsSafe (launched link config)
       → StackRoom (file link) link.launch
       → (call : Invocation link config) × (call.entry.first ≡ first)
@@ -1870,7 +1871,7 @@ mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
             (omega only) (omega only))
 
   pub bounded_execution :
-      {first : DarwinLaunch} (began : Begins first) (config : DarwinRuntimeConfig)
+      {first : DarwinLaunch} (began : Begins first) (config : RuntimeConfig)
       (safe : IsSafe (launched link config)) (room : StackRoom (file link) link.launch) (bound : ℕ)
       → BoundedLocal (launched link config) bound
       → ∥ Completion config (began config safe room).0 ∥₁

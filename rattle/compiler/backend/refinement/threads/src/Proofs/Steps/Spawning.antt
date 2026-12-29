@@ -147,12 +147,16 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
     -- The spawn also pays for the unmapping that will end the child.
     spawned_books : (part : Reserve)
         → ghost.spares id ≡ some (reserved part)
-        → Books given (suc now.task_count) now.trace (charged now.ledger starts_thread) spawned
+        → Books given
+            (suc now.task_count)
+            now.trace
+            (charged processor.paging now.ledger starts_thread)
+            spawned
     spawned_books part has_spare =
-        let ledger = charged now.ledger starts_thread in
+        let ledger = charged processor.paging now.ledger starts_thread in
         let excused = core.books.few_failures in
         let affords : Affords given.build.source.config id now.ledger
-            (charged ledger (unmaps part.pages)) ghost.world.trace
+            (charged processor.paging ledger (unmaps part.pages)) ghost.world.trace
             (at_builtin (spawn invocation asked) next callers) (reserved part) no_spare =
           record {
             excused = record { maps = excused.maps; both = excused.both };
@@ -189,7 +193,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         → (error : ℕ)
         → Answers given id core it
             (record now {
-              ledger = record (charged now.ledger starts_thread) {
+              ledger = record (charged processor.paging now.ledger starts_thread) {
                 refused_threads = suc now.ledger.refused_threads;
               };
             })
@@ -198,7 +202,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
     follows_no_spawn
           (for_spawn {asked} part invocation next callers is_at in_sync has_spare _ continues _ _)
           error =
-        let ledger = record (charged now.ledger starts_thread) {
+        let ledger = record (charged processor.paging now.ledger starts_thread) {
           refused_threads = suc now.ledger.refused_threads;
         } in
         let excused =
@@ -220,7 +224,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         → Answers given id core it
             (record (with_task now now.task_count (ready first)) {
               task_count = suc now.task_count;
-              ledger = charged now.ledger starts_thread;
+              ledger = charged processor.paging now.ledger starts_thread;
             })
             starts_thread
             (pos (suc number))

@@ -141,15 +141,17 @@ abbrev pub close_request : (fd : ℕ) → SystemRequest
 close_request fd = record { name = "close"; arguments = [ fd ]; sent = [] }
 
 refusals_append : (mapped spawned : ℕ → Bool) (xs ys : List Event)
-    → refusals_in mapped spawned (xs ++ ys)
-      ≡ refusals_in mapped spawned xs + refusals_in mapped spawned ys
+    → refusals_in apple_arm64.page_size mapped spawned (xs ++ ys)
+      ≡ refusals_in apple_arm64.page_size mapped spawned xs
+        + refusals_in apple_arm64.page_size mapped spawned ys
 refusals_append mapped spawned [] ys = sym (native.Nat.zero-add _)
 refusals_append mapped spawned (first ∷ rest) ys =
     grind_qf only (refusals_append mapped spawned rest ys)
 
 pub refusals_exchange :
     (mapped spawned : ℕ → Bool) (seen : List Event) (request : SystemRequest) (result : ℤ)
-    → refusals_in mapped spawned (exchange seen request result) ≡ refusals_in mapped spawned seen
+    → refusals_in apple_arm64.page_size mapped spawned (exchange seen request result)
+      ≡ refusals_in apple_arm64.page_size mapped spawned seen
 refusals_exchange mapped spawned seen request result =
     let one =
       refusals_append mapped spawned (seen ++ [ requested 0 request ])
@@ -1048,13 +1050,13 @@ mod _ (program : Program) (main status : ℕ) (events : List Event)
       subst (λ code. claim.ensures code (calls_in events)) same it.3
 
   pub exit_allowed :
-      ((mapped spawned : ℕ → Bool) → refusals_in mapped spawned events ≡ 0)
+      ((mapped spawned : ℕ → Bool) → refusals_in apple_arm64.page_size mapped spawned events ≡ 0)
       → (config : RuntimeConfig) (may_hang : HangingCalls)
       → Allows
           (record {
             program = program;
             main = main_call main;
-            config = record config { inputs = none };
+            config = record config { inputs = none; page_size = apple_arm64.page_size };
           })
           may_hang
           λ _. record {
@@ -1073,5 +1075,7 @@ mod _ (program : Program) (main status : ℕ) (events : List Event)
         never_stops = λ target. (target, omega);
         explains = λ time. rw (sym (it.stays (time + it.since) omega).0) (has_returned, tt,
             λ size. omega only (no_refusals size λ _. false),
-            λ most. omega only (no_refusals (at_most most) (takes_at_most config most)));
+            λ most. omega only (
+              no_refusals (at_most most)
+                (takes_at_most (record config { page_size = apple_arm64.page_size }) most)));
       } ∣₁

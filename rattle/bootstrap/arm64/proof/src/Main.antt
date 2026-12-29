@@ -11,9 +11,9 @@ from RattleArm64.Memory use
     seen_unbuffered
 from RattleArm64.Processor use fetch_same_code
 from RattleArm64.Step use MayRun, Registers, Step as ProcessorStep, fetch_word
-from RattleBehavior.Behavior use Ledger, Shows, exited, has_returned
+from RattleBehavior.Behavior use IsSafe, Ledger, Shows, Source, StartsIn, exited, has_returned
+from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Behavior use last_step
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, DarwinSource, IsSafe, StartsIn
 from RattleDarwinProcess.Dyld use PageProt, prot_rw
 from RattleDarwinProcess.Instructions use
     Covers, Protected, RunsInstruction, action, cpu_at, instruction_step, may_write_at
@@ -354,8 +354,8 @@ mod _ (link : Loaded) where
         },
         trace, ledger)
 
-  mod _ (config : DarwinRuntimeConfig) where
-    abbrev source : DarwinSource
+  mod _ (config : RuntimeConfig) where
+    abbrev source : Source
     source = launched link config
 
     pub record Invocation : Type 1 where
@@ -489,7 +489,7 @@ mod _ (link : Loaded) where
 
   abbrev pub RunsMain : (first : DarwinLaunch) → Type 1
   RunsMain first =
-      (config : DarwinRuntimeConfig)
+      (config : RuntimeConfig)
       → IsSafe (launched link config)
       → StackRoom (file link) link.launch
       → (run : Invocation config) × (run.entry.first ≡ first)

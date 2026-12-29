@@ -442,7 +442,7 @@ mod _ (chip : Host) (launch : Launch) (stack : Stack) where
   build = record {
     source = sized_for launch;
     host = with_pages host (no_cache image) image pages;
-    region_size = λ asked. cond (eqb (bytes_for asked) 0) (2 ^ 47) 4096;
+    region_size = λ asked. cond (eqb (bytes_for 4096 asked) 0) (2 ^ 47) 4096;
     least_region_size = 4096;
     locals_size = 4096;
     locals_align = 4096;
@@ -501,6 +501,7 @@ mod _ (chip : Host) (launch : Launch) (stack : Stack) where
     };
     region_fits = λ _. (grind_qf, grind_qf only fits, λ is_huge. grind_qf only is_huge);
     fits_processor = refl;
+    same_page_size = refl;
     same_calls = λ _. refl;
     ignores_refusals = λ name row _. rows_ignore_trace name row _ _;
   }
@@ -567,8 +568,9 @@ mod _ (chip : Host) (launch : Launch) (stack : Stack) where
         slots_are_empty = λ a h. (untouched a ∙ grind_qf only h, grind_qf only h);
         main_locals_are_zero = λ a h. untouched a ∙ grind_qf only h;
       },
-      λ _ _ _ _ _ _.
-        has_run (λ _ _. refl, (0, ((ap some (sym is_at), tt), λ _ _ _ never. absurd never)))))
+      λ _.
+        (0, (λ _. refl), λ _ _ _ _ _.
+          has_run (λ _ _. refl, (0, ((ap some (sym is_at), tt), λ _ _ _ never. absurd never))))))
 
   mod _ where
     unfolding Gpr-ofNumber Gpr-ofBits BitVec.toNat BitVec.ofNat

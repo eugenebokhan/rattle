@@ -4,14 +4,14 @@
 -- Mapping and unmapping, for MIR and for threads' regions.
 
 from Prim.Native.Nat use max, ℕ, ◌+◌, ◌≤◌
-from RattleBehavior.Behavior use Ledger
+from RattleBehavior.Behavior use Ledger, refused_map
 from RattleBehavior.Budget use Resource, asks, bytes_for, mapped_bytes, unmappings
 from RattleDenotation.Denotation use goes_on
 from RattleDenotation.Operations use Invocation, on_memory, plain, spawn
 from RattleDenotation.Platform use Event, map_refused, spawn_refused
 from RattleFunction.Agreement use block_is, is_real
 from RattleFunction.Operations use at_builtin, resumed
-from RattleFunction.Processor use Processor
+from RattleFunction.Processor use Processor, page_bytes
 from RattleFunction.Simulation use InSync
 from RattleIntegers.Integer use negsuc, pos, ℤ
 from RattleLanguage.Bytes use Range, in_range, range
@@ -164,26 +164,33 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         }))
         (inr (inr (inr (sym it.has_delay, refl))))
 
+  same_bytes : (size : ℕ)
+      → bytes_for given.build.source.config.page_size size
+        ≡ bytes_for (page_bytes processor.paging) size
+  same_bytes size = ap (λ it. bytes_for it size) given.same_page_size
+
   -- MIR's next step will pay for these pages.
   covers_pages : {size : ℕ}
       → Offers given id core it (maps size)
       → (it.spare ≡ no_spare)
-        × cost (maps size) mapped_bytes ≤ asks given.build.source.config it.now.thread mapped_bytes
+        × cost processor.paging (maps size) mapped_bytes
+          ≤ asks given.build.source.config it.now.thread mapped_bytes
   covers_pages (for_map size _ _ _ is_at _ has_none _ _) =
-      (has_none, rw is_at (omega (same_pages size)))
-  covers_pages (for_reserve _ _ _ _ is_at _ has_none may _ _) = (has_none, rw is_at may.1)
+      (has_none, rw (is_at, given.same_page_size) (omega (same_pages processor.paging size)))
+  covers_pages (for_reserve size _ _ _ is_at _ has_none may _ _) =
+      (has_none, rw is_at (omega (may.1, same_bytes size)))
 
   pub follows_request : {size : ℕ}
       → Offers given id core it (maps size)
       → Followed given id tags delays ghost false
           (with_task
-            (record now { ledger = charged now.ledger (maps size) })
+            (record now { ledger = charged processor.paging now.ledger (maps size) })
             id
             (in_kernel registers (maps size) working))
           tags
   follows_request {size} offer =
       let (has_none, covered) = covers_pages offer in
-      let after = record now { ledger = charged now.ledger (maps size) } in
+      let after = record now { ledger = charged processor.paging now.ledger (maps size) } in
       let changed =
         sets_spare given id core.books tags (some being_mapped) ghost.kept it.is_in.thread
           (it.is_in.has_spare ∙ ap some has_none) after.ledger
@@ -296,12 +303,12 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       → Offers given id core it (advises part)
       → Followed given id tags delays ghost false
           (with_task
-            (record now { ledger = charged now.ledger (advises part) })
+            (record now { ledger = charged processor.paging now.ledger (advises part) })
             id
             (in_kernel registers (advises part) working))
           tags
   follows_advice {part} (for_advice _ size has_earned reached goes_on) =
-      let after = record now { ledger = charged now.ledger (advises part) } in
+      let after = record now { ledger = charged processor.paging now.ledger (advises part) } in
       let changed =
         sets_spare given id core.books tags (some no_spare) ghost.kept it.is_in.thread
           (it.is_in.has_spare ∙ ap some has_earned) after.ledger
@@ -429,10 +436,9 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         affords (once.0, once.1, refl) continues is_plain
 
   abbrev pub without_grant : (size : ℕ) → Ledger
-  without_grant size = record (charged now.ledger (maps size)) {
+  without_grant size = record (charged processor.paging now.ledger (maps size)) {
     refused_maps = λ has_size.
-        now.ledger.refused_maps has_size
-        + cond (ltb 0 (bytes_for size) && has_size (bytes_for size)) 1 0;
+        now.ledger.refused_maps has_size + refused_map (page_bytes processor.paging) has_size size;
   }
 
   pub follows_refusal : {size : ℕ}
@@ -450,7 +456,8 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           (none, refl, λ _ write never. absurd (none-ne-some write never)) in
       let excused =
         excuses_more core.books.few_failures (without_grant (max 1 size)) (map_refused size)
-          (λ _. rw (same_pages size) omega) λ _. rw (same_pages size) omega in
+          (λ _. rw (given.same_page_size, same_pages processor.paging size) omega)
+          λ _. rw (given.same_page_size, same_pages processor.paging size) omega in
       answers_after_step given id core it (record now { ledger = without_grant (max 1 size) })
         (maps (max 1 size)) (negsuc error) it.spare
         (λ _ thread. thread ≡ resumed (next none) callers) is_at does.0 (refl, refl, refl)
@@ -459,7 +466,11 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
         (rw has_none (record {
           excused = excused;
           tries = omega;
-          paid = elim [ mapped_bytes ↦ omega (same_pages size) | unmappings ↦ omega | _ ↦ omega ];
+          paid = elim [
+            | mapped_bytes ↦ rw given.same_page_size (omega (same_pages processor.paging size))
+            | unmappings ↦ omega
+            | _ ↦ omega
+          ];
         }))
         (once.0, once.1, refl) (continues error) refl
   follows_refusal
@@ -468,19 +479,19 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
       let ledger = without_grant size in
       let excused =
         excuses_more core.books.few_failures ledger (spawn_refused asked) (λ _. omega)
-          λ _. grind_qf only (may.1, may.2) in
+          λ _. grind_qf only (may.1, may.2, same_bytes size) in
       fails_to_spawn (maps size) (negsuc error) ledger no_spare invocation next callers is_at
         in_sync (ap region_of has_none) refl
         (rw has_none (record {
           excused = excused;
           tries = omega;
-          paid = elim [ mapped_bytes ↦ omega may.1 | _ ↦ omega ];
+          paid = elim [ mapped_bytes ↦ omega (may.1, same_bytes size) | _ ↦ omega ];
         }))
         (continues error) refl
 
   abbrev pub unmapped : (removes : Bool) → Range → Process processor
   unmapped removes part = record now {
-    ledger = charged now.ledger (unmaps part);
+    ledger = charged processor.paging now.ledger (unmaps part);
     mapped = without_pages processor.paging removes part now.mapped;
     leaving = without_pages processor.paging removes part now.leaving;
   }
@@ -593,7 +604,7 @@ mod _ {processor : Processor} (given : Premises processor) (id : ThreadId) {now 
           it.awake made.1 in
       let paid =
         sets_spare given id last.books tags none ghost.kept last.found last.has_spare
-          (charged now.ledger (unmaps part))
+          (charged processor.paging now.ledger (unmaps part))
           (record { maps = last.books.few_failures.maps; both = last.books.few_failures.both })
           (elim [ unmappings ↦ omega not_main | _ ↦ omega ]) omega last.books.balances.has_spawned
           refl in

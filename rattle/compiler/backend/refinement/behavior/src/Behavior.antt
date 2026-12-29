@@ -51,11 +51,16 @@ pub record Snapshot : Type 0 where
 abbrev pub Behavior : Type 0
 Behavior = (time : ℕ) → Snapshot
 
-abbrev pub refusals_in : (has_size counts_spawn : ℕ → Bool) → List Event → ℕ
-refusals_in _ _ [] = 0
-refusals_in has_size counts_spawn (first ∷ rest) =
-    refusals_in has_size counts_spawn rest + elim first [
-      | map_refused size ↦ cond (ltb 0 (bytes_for size) && has_size (bytes_for size)) 1 0
+-- One, if the refusal of a map of this size counts.
+abbrev pub refused_map : (page_size : ℕ) (has_size : ℕ → Bool) (size : ℕ) → ℕ
+refused_map page_size has_size size =
+    let bytes = bytes_for page_size size in cond (ltb 0 bytes && has_size bytes) 1 0
+
+abbrev pub refusals_in : (page_size : ℕ) (has_size counts_spawn : ℕ → Bool) → List Event → ℕ
+refusals_in _ _ _ [] = 0
+refusals_in page_size has_size counts_spawn (first ∷ rest) =
+    refusals_in page_size has_size counts_spawn rest + elim first [
+      | map_refused size ↦ refused_map page_size has_size size
       | spawn_refused asked ↦ cond (counts_spawn asked) 1 0
       | _ ↦ 0
     ]
@@ -63,11 +68,12 @@ refusals_in has_size counts_spawn (first ∷ rest) =
 abbrev pub at_most : (most size : ℕ) → Bool
 at_most most size = leb size most
 
--- Which refused spawns need a reason. One that is too large to ask Linux for, with its overhead,
--- needs none.
+-- Which refused spawns need a reason. One that is too large to ask the kernel for, with its
+-- overhead, needs none.
 abbrev pub takes_at_most : RuntimeConfig → (most asked : ℕ) → Bool
 takes_at_most config most asked =
-    ltb 0 (bytes_for (asked + config.thread_overhead)) && at_most most (thread_size config asked)
+    ltb 0 (bytes_for config.page_size (asked + config.thread_overhead))
+    && at_most most (thread_size config asked)
 
 -- The executable may be partway through the next step of each thread that is awake.
 abbrev pub all_asks : RuntimeConfig → (sleeps : ThreadId → Bool) → List Thread → Resource → ℕ
@@ -134,11 +140,11 @@ mod _ (source : Source) where
       × MayAsk source.config (run.state time) (usage source.config run time) seen.ledger.asked
       -- For each map that MIR was refused, the executable was refused one of the same size.
       × ((has_size : ℕ → Bool)
-          → refusals_in has_size (λ _. false) (trace_of (run.state time))
+          → refusals_in source.config.page_size has_size (λ _. false) (trace_of (run.state time))
             ≤ seen.ledger.refused_maps has_size)
       -- For each spawn, it was refused a thread, or a further map no larger than the spawn may take.
       × ((most : ℕ)
-          → refusals_in (at_most most) (takes_at_most source.config most)
+          → refusals_in source.config.page_size (at_most most) (takes_at_most source.config most)
               (trace_of (run.state time))
             ≤ seen.ledger.refused_maps (at_most most) + seen.ledger.refused_threads)
 

@@ -15,9 +15,9 @@ from Rattle.object.types use Constant, Variable, Zeroed
 from Rattle.runtime_theory.specs.Lemmas.Memory.Lists use get_or-zeros
 from Rattle.runtime_theory.specs.Lemmas.Memory.Pointers use entries_at, filling_is_pointwise
 from Rattle.runtime_theory.specs.Lemmas.Memory.Statics use Each, MayHold, each_at
+from RattleBehavior.Behavior use IsSafe, as_loaded
+from RattleBehavior.Budget use RuntimeConfig
 from RattleBehavior.Proofs.Arrays use same_value
-from RattleDarwinInputs.Inputs use input_bounds_id, input_statics
-from RattleDarwinProcess.Behavior use DarwinRuntimeConfig, IsSafe, darwin_as_loaded
 from RattleDarwinProcess.Dyld use PageProt, prot_ro, prot_rw, slid_range
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use DarwinProcess, init_process, inputs_of_launch, sealed_read_only
@@ -33,6 +33,7 @@ from RattleLanguage.Syntax use Static
 from RattleLemmas.Proofs.Quantifiers use
     All-Contains, All-append, Contains-append_left, Contains-append_right
 from RattleLemmas.Quantifiers use All, AllZip
+from RattleLinuxInputs.Inputs use input_bounds_id, input_statics
 from RattleMachine.Statics use initial_memory, value_of_constant
 from RattleMemory.Memory use Block, Memory, has_address, is_pages
 from RattleMemory.Proofs.Memory use found_has
@@ -42,6 +43,7 @@ from RattleMini.Linker.Directory use Entry, Hints
 from RattleMiniArm64.Directory use offset_of, places, start_of
 from RattleMiniArm64.Linker use bytes_from_pieces, file_bytes, macho
 from RattleMiniArm64.Program use define, runtime_or_nothing
+from RattleMiniArm64Proof.Footprint use data_end, image_start
 from RattleMiniArm64Proof.InitialMemory use
     Blocks, Resident, Stored, actual_blocks, address_range, all_real, block_for, encode, initial,
     inputs, launched, off_errno, off_stack, program, static_at
@@ -49,9 +51,8 @@ from RattleMiniArm64Proof.InputBytes use Matches, inputs_match
 from RattleMiniArm64Proof.InputLoop use outside_bounds
 from RattleMiniArm64Proof.LaunchBytes use has_bytes
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, checked, core, data_end, data_table_byte, data_table_byte_none,
-    data_table_byte_some, entry, entry_contents, file, host, image_start, is_table_entry, of_static,
-    table_entry_datum, zero_byte
+    Loaded, base, checked, core, data_table_byte, data_table_byte_none, data_table_byte_some, entry,
+    entry_contents, file, host, is_table_entry, of_static, table_entry_datum, zero_byte
 from RattleMiniArm64Proof.MemoryMap use
     Mapped as MemoryMap, outside_errno, well_formed, without_errno
 from RattleMiniArm64Proof.Relocations use
@@ -316,8 +317,8 @@ mod _ (link : Loaded) where
     sealed a part =
         let range : (base link ≤ a) × (a < base link + start_of hints.sizes Data) =
           grind_qf only part in
-        let start = image_start link.dest (file link) link.launch link.valid in
-        let end = data_end link.dest (file link) link.launch link.valid in
+        let start = image_start (file link) link.launch link.dest link.valid in
+        let end = data_end (file link) link.launch link.dest link.valid in
         let sealed = sealed_read_only link.dest (file link) link.launch link.valid a part in
         (omega only (range, start), omega only (range, end), range.1, sealed.0, sealed.1)
 
@@ -642,11 +643,11 @@ mod _ (link : Loaded) where
 
   abbrev pub MainMemory : Type 0
   MainMemory =
-      (config : DarwinRuntimeConfig)
+      (config : RuntimeConfig)
       → IsSafe (launched link config)
       → let source = launched link config in
         (blocks : Blocks link (encode link)) × (initial_memory
-            (darwin_as_loaded source.config source.program) (place link)
+            (as_loaded source.config source.program) (place link)
           ≡ done (blocks.globals ++ blocks.arrays))
         × Agreement blocks
 
