@@ -4,23 +4,27 @@
 -- After a failed call, its wrapper asks for `errno` and turns it into a result. On the shared machine
 -- that is still part of the call, which returns once the wrapper has done so.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from RattleArm64.Acting use loads_at, patch_is_written, reads_of
+from RattleArm64.Decode use decode
 from RattleArm64.Keeping use effect_keeps
-from RattleArm64.Memory use performed
+from RattleArm64.Memory use patch_of, performed
 from RattleArm64.Processor use arm64
 from RattleArm64.Step use Effect, Registers, effect, fetch_word, loads, value_in
 from RattleArm64.Syntax use Instr, TrapKind, trap
-from RattleArm64.Words use read_congr, read_le
+from RattleArm64.Words use read_congr, read_le, read_write_le_same, write_le
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use LibSysSym, sym_error
 from RattleDarwinProcess.Follows.Calls use Enters, keeps_caller
-from RattleDarwinProcess.Follows.Frame use Amid, amid, at_other, at_own, goes_quietly, is_back
+from RattleDarwinProcess.Follows.Frame use
+    Amid, amid, at_other, at_own, goes_quietly, in_errno, is_back
 from RattleDarwinProcess.Follows.Instructions use same_code
-from RattleDarwinProcess.Follows.Links use Fails, FailsIn, GoesOn, Links, asks_errno, runs_on
+from RattleDarwinProcess.Follows.Links use
+    Fails, FailsIn, GoesOn, Links, asks_errno, runs_on, wrapper_reads
 from RattleDarwinProcess.Follows.Relation use
-    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_run, goes_on,
-    has_failed, is_present, stays_home
+    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_run, error_left,
+    goes_on, has_failed, is_present, stays_home
 from RattleDarwinProcess.Follows.Returning use has_landed, lands_tied, reaches
 from RattleDarwinProcess.Follows.Writing use
     has_spoiled, is_known_there, is_spoiled, keeps_errno, keeps_filled, spoiled, still_copying
@@ -32,15 +36,17 @@ from RattleFunction.Proofs.Blocks use by_test
 from RattleIntegers.Integer use negsuc
 from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Options use any
+from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Buffers use Buffered, assigned, no_patch, seen_by
+from RattleThreads.Buffers use Buffered, Holds, assigned, no_patch, seen_by
 from RattleThreads.Kernel use Transfer, in_ranges, transfers
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Label, Task, advancing, answered, copying, in_kernel, with_bytes, with_task
-from RattleThreads.Runs use ProcessSteps, is_advance_of, kernel_step, stays, steps_append
+from RattleThreads.Proofs.OwnSteps use OwnSteps, kernel_step, stays, steps_append
+from RattleThreads.Runs use is_advance_of
 from native.Bool use eqb
-from std.Bool use Bool, true
+from std.Bool use Bool, false, true
 from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some, some-injective
@@ -58,7 +64,27 @@ pub record Failed (link : Links) (p : DarwinProcess) (s : SharedProcess link) (i
   pub is_valid : is_valid_result row.result (negsuc error) ≡ true
   pub is_filled :
       (address : ℕ) → in_ranges it.filled address ≡ true → p.memory.ram address ≡ wanted address
-  pub tells : read_le 4 p.memory.ram (link.launch.errno_of before.tpidrro) ≡ suc error
+  pub tells : Holds p.memory.ram (patch_of (error_left link before error))
+
+reads_error :
+    {link : Links} {p : DarwinProcess} {s : SharedProcess link} {id : ThreadId} {before : Registers}
+    {row : DarwinRow} {it : Transfer} {wanted : ℕ → ℕ} {error : ℕ}
+    → Failed link p s id before row it wanted error
+    → read_le 4 p.memory.ram (link.launch.errno_of before.tpidrro) ≡ suc error
+reads_error {link} {p} {before = before} {row = row} {error = error} failed =
+    let cell = link.launch.errno_of before.tpidrro in
+    let small : suc error < 2 ^ 32 = grind_qf only failed.is_valid in
+    read_congr 4 cell p.memory.ram (write_le 4 (suc error) cell p.memory.ram) (λ i _.
+      by_option (patch_of (error_left link before error) (cell + i))
+        (λ none_there.
+          rw none_there at
+            (patch_is_written (error_left link before error) p.memory.ram (cell + i)))
+        λ n some_there.
+          failed.tells (cell + i) n some_there
+          ∙ rw some_there at
+              (patch_is_written (error_left link before error) p.memory.ram (cell + i)))
+    ∙ read_write_le_same 4 (suc error) cell p.memory.ram
+    ∙ omega only small
 
 mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
     {id : ThreadId} {before : Registers} {row : DarwinRow} {it : Transfer} {wanted : ℕ → ℕ}
@@ -83,7 +109,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
   pub record Continued (owed : ℕ) (after : Registers) : Type 0 where
     pub labels : List Label
     pub now : SharedProcess link
-    pub steps : ProcessSteps link.host s labels now
+    pub steps : OwnSteps link.host id s labels now
     pub still_owed : ℕ
     pub tied :
         Tied link
@@ -100,7 +126,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         keeps_caller {before = past_failure link.launch.table link.setup row before} {after = after}
           returned.0 in
       let last = in_kernel before (transfers it) (answered (negsuc error)) in
-      let has_answered : ProcessSteps link.host s _ (with_task s id last) =
+      let has_answered : OwnSteps link.host id s _ (with_task s id last) =
         kernel_step busy.agrees.both_go_on.1 failed.its (
           Shared.has_copied λ address inside.
             rw (busy.agrees.same_buffers id ∙ failed.empty) refl
@@ -167,10 +193,10 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         keeps_filled busy reached failed.its failed.empty failed.present failed.home failed.asked
           junk low_junk address inside
         ∙ failed.is_filled address inside;
-    tells =
+    tells = λ address n is.
         keeps_errno busy reached failed.its failed.empty failed.present failed.home failed.asked
-          junk low_junk
-        ∙ failed.tells;
+          junk low_junk address (in_errno link before error address is)
+        ∙ failed.tells address n is;
   }
 
 any_later : (test : Label → Bool) (first labels : List Label)
@@ -257,13 +283,13 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
   -- What follows once its step has changed no more than its own memory.
   follows_on :
       {changed : DarwinProcess} {now : SharedProcess link} {after : Registers} {labels : List Label}
-      → ProcessSteps link.host s labels now
+      → OwnSteps link.host id s labels now
       → Amid link left changed now id
       → Failed link changed now id failing.before failing.row failing.it failing.wanted
           failing.error
       → IsHome link (area_of link changed id) id after
       → FailsIn link failing.row failing.before failing.error (left id) after
-      → Followed link left s
+      → Followed link left s id
           (advancing id)
           (record changed { tasks = assigned changed.tasks id (ready after) })
   follows_on {after = after} {labels = first} steps busy failed home fails =
@@ -293,12 +319,39 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
   outside_code {word} fetched =
       link.launch.table.outside_island r.pc (link.code r.pc word fetched).1
 
+  same_found : {word : ℕ} {instr other : Instr}
+      → fetch_word link.host.image r.pc ≡ some word
+      → decode word ≡ some instr
+      → instruction_at link.launch.table p r.pc ≡ some other
+      → instr ≡ other
+  same_found {word} fetched decoded found =
+      let not_far = (link.code r.pc word fetched).1 in
+      some-injective _ _ (sym decoded ∙ rw (not_far, same_code tied.agrees fetched) at found)
+
+  pub reads_only : {instr : Instr} {parts : List Range} {gives : (values : List ℕ) → Registers}
+      → instruction_at link.launch.table p r.pc ≡ some instr
+      → effect instr r ≡ some (loads parts gives)
+      → (address : ℕ) → in_ranges parts address ≡ true
+      → wrapper_reads link.launch link.host failing.before address ≡ true
+  reads_only {instr} {parts} {gives} found is address here = elim goes [
+    | asks_errno at_errno _ _ ↦
+        by_test (in_range link.launch.table.island r.pc)
+          (λ inside. absurd (cc only (rw inside at found)))
+          λ outside. absurd (cc only (link.launch.table.outside_island r.pc outside, at_errno))
+    | runs_on word instr' parts' gives' fetched decoded is' allowed _ ↦
+        let same_effect : loads parts' gives' ≡ loads parts gives =
+          some-injective _ _
+            (sym is' ∙ ap (λ instr. effect instr r) (same_found fetched decoded found) ∙ is) in
+        loads_at (wrapper_reads link.launch link.host failing.before) (λ _. false) parts' address
+          allowed (ap (λ it. in_ranges (reads_of it) address) same_effect ∙ here)
+  ]
+
   -- It loads a constant or `errno`.
   pub runs_on_too : {instr : Instr} {it : Effect} {after : Registers} {memory : Buffered}
       → instruction_at link.launch.table p r.pc ≡ some instr
       → effect instr r ≡ some it
       → performed id it p.memory ≡ some (after, memory)
-      → Followed link left s
+      → Followed link left s id
           (advancing id)
           (record p { tasks = assigned p.tasks id (ready after); memory = memory })
   runs_on_too {instr} {it} {after} {memory} found is done = elim goes [
@@ -307,11 +360,9 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
           (λ inside. absurd (cc only (rw inside at found)))
           λ outside. absurd (cc only (link.launch.table.outside_island r.pc outside, at_errno))
     | runs_on word instr' parts gives fetched decoded is' _ goes_there ↦
-        let not_far = (link.code r.pc word fetched).1 in
-        let same_instr : instr' ≡ instr =
-          some-injective _ _ (sym decoded ∙ rw (not_far, same_code tied.agrees fetched) at found) in
         let same_effect : loads parts gives ≡ it =
-          some-injective _ _ (sym is' ∙ ap (λ instr. effect instr r) same_instr ∙ is) in
+          some-injective _ _
+            (sym is' ∙ ap (λ instr. effect instr r) (same_found fetched decoded found) ∙ is) in
         let done : (gives (map (value_in (seen_by p.memory id)) parts), p.memory)
             ≡ (after, memory) =
           some-injective _ _ (ap (λ it. performed id it p.memory) same_effect ∙ done) in
@@ -324,7 +375,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
           goes_there (seen_by p.memory id)
             (λ address loaded sealed. drained address ∙ tied.agrees.constant address loaded sealed)
             (read_congr 4 _ (seen_by p.memory id) p.memory.ram (λ i _. drained _)
-              ∙ failing.failed.tells) in
+              ∙ reads_error failing.failed) in
         let keeps =
           effect_keeps {instr = instr'} {r = r} is'
             (record { words = failing.home.words; same_pointer = refl })
@@ -334,7 +385,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
           stays_home link failing.home keeps.0.same_pointer keeps.0.words keeps.1 in
         subst
           (λ (it : Registers × Buffered).
-            Followed link left s (advancing id)
+            Followed link left s id (advancing id)
               (record p { tasks = assigned p.tasks id (ready it.0); memory = it.1 }))
           done (follows_on stays (amid tied id) failing.failed home fails)
   ]
@@ -345,7 +396,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       → after.x 0 ≡ link.launch.errno_of r.tpidrro
       → preserves_aapcs64 r after ≡ true
       → ((address : ℕ) → junk address < 256)
-      → Followed link left s (advancing id) (record p {
+      → Followed link left s id (advancing id) (record p {
         tasks = assigned p.tasks id (ready after);
         memory.ram = with_bytes (room_below r) junk p.memory.ram;
       })
@@ -362,7 +413,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         let same_room : room_below failing.before ≡ room_below r =
           ap (λ sp. range (sp - call_room) call_room) (sym same.0) in
         subst
-          (λ (room : Range). Followed link left s (advancing id) (record p {
+          (λ (room : Range). Followed link left s id (advancing id) (record p {
             tasks = assigned p.tasks id (ready after);
             memory.ram = with_bytes room junk p.memory.ram;
           }))
@@ -392,8 +443,5 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         by_test (in_range link.launch.table.island r.pc) (λ inside. cc only (rw inside at found))
           λ outside. cc only (link.launch.table.outside_island r.pc outside, at_errno)
     | runs_on word instr parts gives fetched decoded is _ _ ↦
-        let not_far = (link.code r.pc word fetched).1 in
-        let same_instr : instr ≡ trap kind code =
-          some-injective _ _ (sym decoded ∙ rw (not_far, same_code tied.agrees fetched) at found) in
-        cc only (rw same_instr at is)
+        cc only (rw (same_found fetched decoded found) at is)
   ]

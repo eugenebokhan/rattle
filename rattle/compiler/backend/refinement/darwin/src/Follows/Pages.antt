@@ -30,7 +30,7 @@ from RattleThreads.Buffers use assigned
 from RattleThreads.Kernel use Service, claims_stack, maps, unmaps
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use answered, charged, entered, in_kernel, working
-from RattleThreads.Runs use kernel_step, steps_append
+from RattleThreads.Proofs.OwnSteps use kernel_step, steps_append
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.Logic use inl, inr, ◌⊎◌

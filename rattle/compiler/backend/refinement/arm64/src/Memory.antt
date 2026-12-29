@@ -4,7 +4,8 @@
 -- The memory of many threads on ARMv8-A. A store waits in its thread's buffer. A plain one may reach
 -- memory before older ones to other bytes, and a release only after all of them. An acquire may read
 -- a store that still waits, as the architecture has it. It needn't wait for an older release, which
--- allows more than the architecture does.
+-- allows more than the architecture does. Loads run in order, which is the same as on hardware only if
+-- no other thread changes what a plain one is about to read.
 
 from RattleArm64.Step use
     Effect, Registers, Write, acquires, exchanged, exchanges, loads, releases, stores, value_in,

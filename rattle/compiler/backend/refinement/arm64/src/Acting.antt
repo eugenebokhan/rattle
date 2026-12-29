@@ -26,10 +26,12 @@ use RattleThreads.Buffers as Buffer
 from RattleThreads.Buffers use
     Action, Buffered, CanAct, Holds, IsPlain, IsWithin, Log, Patch, Permits, Store, after_action,
     assigned, lets_read, lets_write, no_patch, patched, replayed, seen_by
+from RattleThreads.Kernel use in_ranges
 from RattleThreads.Machine use
     Host, Label, MayBeAlone, MayRetire, Process, Task, acts, advancing, begins, by_user, executing,
     other_step, ready, retires
-from RattleThreads.Runs use IsSound, MayWrite, ProcessSteps, is_advance_of, one_more, stays
+from RattleThreads.Proofs.OwnSteps use OwnSteps, one_more, stays
+from RattleThreads.Runs use IsSound, MayWrite, is_advance_of
 from native.Bool use eqb, of_all_below
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], append-nil, append_assoc, map, ◌++◌, ◌∷◌
@@ -42,9 +44,6 @@ from std.Path use ap, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 -- What an access finds in memory, or leaves there.
 abbrev pub taken : (inside : ℕ → Bool) (bytes : ℕ → ℕ) → Patch
 taken inside bytes address = only_if (inside address) (bytes address)
-
-abbrev pub in_parts : List Range → (address : ℕ) → Bool
-in_parts parts address = any (λ part. in_range part address) parts
 
 pub taken_holds : (inside : ℕ → Bool) (bytes : ℕ → ℕ) → Holds bytes (taken inside bytes)
 taken_holds inside bytes address n is =
@@ -69,7 +68,7 @@ same_value part old new same =
     read_congr part.size part.start new old λ i low. same (part.start + i) (grind_qf only low)
 
 pub same_values : (parts : List Range) (old new : ℕ → ℕ)
-    → ((address : ℕ) → in_parts parts address ≡ true → new address ≡ old address)
+    → ((address : ℕ) → in_ranges parts address ≡ true → new address ≡ old address)
     → map (value_in new) parts ≡ map (value_in old) parts
 same_values [] _ _ _ = refl
 same_values (part ∷ parts) old new same =
@@ -111,7 +110,7 @@ patch_is_bytes it address n is =
         grind_qf only (rw here at is, low))
       λ apart. absurd (grind_qf only (rw apart at is))
 
-patch_within :
+pub patch_within :
     (it : Write) (address : ℕ) → is_some (patch_of it address) ≡ in_range (write_range it) address
 patch_within it address =
     by_test (in_range (write_range it) address) (λ here. rw here refl) λ apart. rw apart refl
@@ -137,9 +136,9 @@ all_read_at readable _ part address allowed here =
     let same : part.start + (address - part.start) ≡ address = grind_qf only here in
     cc only (same, may)
 
-loads_at : (readable writable : ℕ → Bool) (parts : List Range) (address : ℕ)
+pub loads_at : (readable writable : ℕ → Bool) (parts : List Range) (address : ℕ)
     → may_load (plain readable writable) parts ≡ true
-    → in_parts parts address ≡ true
+    → in_ranges parts address ≡ true
     → readable address ≡ true
 loads_at _ _ [] _ _ never = absurd (cc only never)
 loads_at readable writable (part ∷ parts) address allowed here =
@@ -159,11 +158,11 @@ mod _ (found : ℕ → ℕ) where
   within_part inside area small address here =
       small address (sym (taken_is_some inside found address) ∙ here)
 
-  may_do_loads : (rights : Rights) (parts : List Range)
+  pub may_do_loads : (rights : Rights) (parts : List Range)
       → may_load rights parts ≡ true
-      → IsPlain rights × Permits rights (Buffer.loads (taken (in_parts parts) found))
+      → IsPlain rights × Permits rights (Buffer.loads (taken (in_ranges parts) found))
   may_do_loads (plain readable writable) parts allowed = (tt,
-      (within_part (in_parts parts) readable
+      (within_part (in_ranges parts) readable
         λ address here. loads_at readable writable parts address allowed here,
       no_bytes writable))
   may_do_loads (atomic access) parts allowed =
@@ -235,7 +234,7 @@ pub record Went {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) 
   pub tasks : ThreadId → Task (arm64 abi)
   pub seen : Buffered
   pub steps :
-      ProcessSteps host s labels
+      OwnSteps host id s labels
         (record s { tasks = tasks; memory = seen; stable = assigned s.stable id s.mapped })
   pub advances : any (is_advance_of id) labels ≡ true
   pub own : tasks id ≡ ready after
@@ -244,6 +243,24 @@ pub record Went {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) 
   pub same_buffers : (other : ThreadId) → seen.buffers other ≡ memory.buffers other
   pub touches :
       (address : ℕ) → (memory.ram address ≡ s.memory.ram address) ⊎ MayWrite host s id address
+
+pub is_permitted :
+    {abi : Abi} {host : Host (arm64 abi)} {r : Registers} {word : ℕ} {instr : Instr} {it : Effect}
+    {stable : ℕ → Bool} {log : Log} {rights : Rights} {bytes : ℕ → ℕ}
+    → fetch_word host.image r.pc ≡ some word
+    → decode word ≡ some instr
+    → effect instr r ≡ some it
+    → MayBeAlone host stable r log rights bytes
+    → permits rights it ≡ true
+is_permitted {r = r} {instr = instr} {rights = rights} {bytes = bytes} fetched decoded is alone =
+    elim alone.may_run [
+      | inr (missing, _) ↦ absurd (cc only (missing, fetched))
+      | inl run ↦
+          let same : run.instr ≡ instr = cc only (run.fetched, fetched, run.decoded, decoded) in
+          let (own, found, allowed) =
+            effect_of rights run.instr (record { registers = r; bytes = bytes }) run.runs in
+          cc only (found, allowed, same, is)
+    ]
 
 mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : ThreadId)
     (alive : s.ended ≡ none) (r : Registers) {word : ℕ} {instr : Instr} {it : Effect}
@@ -262,18 +279,6 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
   abbrev Alone : Log → Rights → (ℕ → ℕ) → Type 0
   Alone log rights bytes = MayBeAlone host stable r log rights bytes
 
-  pub is_permitted : {log : Log} {rights : Rights} {bytes : ℕ → ℕ}
-      → Alone log rights bytes
-      → permits rights it ≡ true
-  is_permitted {rights = rights} {bytes = bytes} alone = elim alone.may_run [
-    | inr (missing, _) ↦ absurd (cc only (missing, fetched))
-    | inl run ↦
-        let same : run.instr ≡ instr = cc only (run.fetched, fetched, run.decoded, decoded) in
-        let (own, found, allowed) =
-          effect_of rights run.instr (record { registers = r; bytes = bytes }) run.runs in
-        cc only (found, allowed, same, is)
-  ]
-
   retired : {rights : Rights} {bytes left : ℕ → ℕ} {after : Registers}
       → permits rights it ≡ true
       → outcome it bytes ≡ record { registers = after; bytes = left }
@@ -284,7 +289,7 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
 
   mod _ (tasks : ThreadId → Task (arm64 abi)) (seen : Buffered) {log : Log}
       (own : tasks id ≡ executing r log) {labels : List Label}
-      (steps : ProcessSteps host s labels (at_state tasks seen)) where
+      (steps : OwnSteps host id s labels (at_state tasks seen)) where
     ends_with : (last : Action) (after : Registers) (memory : Buffered)
         → ((other : ThreadId) → ¬ (other ≡ id) → tasks other ≡ s.tasks other)
         → CanAct seen id last
@@ -303,10 +308,10 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
       labels = labels ++ [ advancing id ];
       tasks = assigned tasks id (ready after);
       seen = after_action seen id last;
-      steps = one_more id alive steps (
+      steps = one_more alive steps (
           by_user own (
             retires last after can λ rights bytes alone.
-              let allowed = is_permitted alone in
+              let allowed = is_permitted fetched decoded is alone in
               let (permitted, same) = does rights bytes alone allowed in
               (permitted, λ replays. retired allowed (same replays))));
       advances = any_last labels;
@@ -329,7 +334,7 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
       (tasks : ThreadId → Task (arm64 abi)) (seen : Buffered) (log : Log) (labels : List Label)
       → it ≡ stores all after
       → tasks id ≡ executing r log
-      → ProcessSteps host s labels (at_state tasks seen)
+      → OwnSteps host id s labels (at_state tasks seen)
       → ((other : ThreadId) → ¬ (other ≡ id) → tasks other ≡ s.tasks other)
       → ((rights : Rights) → may_store rights all ≡ true → may_store rights parts ≡ true)
       → ((bytes : ℕ → ℕ) → with_stores all bytes ≡ with_stores parts (replayed log bytes))
@@ -364,7 +369,7 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
       stores_go all later after memory (assigned tasks id (executing r (act ∷ log)))
         (after_action seen id act) (act ∷ log) (labels ++ [ other_step ]) is_stores
         (at_id (executing r (act ∷ log)))
-        (one_more id alive steps (
+        (one_more alive steps (
           by_user own (
             acts act
               (record {
@@ -373,7 +378,7 @@ mod _ {abi : Abi} (host : Host (arm64 abi)) (s : Process (arm64 abi)) (id : Thre
                 is_drained = λ never. absurd never;
               })
               λ rights bytes alone.
-                let allowed = is_permitted alone in
+                let allowed = is_permitted fetched decoded is alone in
                 may_do_store rights one later (allows rights (rw is_stores at allowed)))))
         (λ other differ.
           let apart : eqb other id ≡ false = grind_qf only differ in rw apart (others other differ))
@@ -447,7 +452,7 @@ reads_of _ = []
 
 pub reads_are_let : (rights : Rights) (it : Effect) (address : ℕ)
     → permits rights it ≡ true
-    → in_parts (reads_of it) address ≡ true
+    → in_ranges (reads_of it) address ≡ true
     → lets_read rights address ≡ true
 reads_are_let (plain readable writable) (loads parts _) address allowed here =
     loads_at readable writable parts address allowed here
@@ -463,7 +468,7 @@ reads_are_let rights (exchanges part _ _) address allowed here =
 reads_are_let _ (stores _ _) _ _ never = absurd (cc only never)
 reads_are_let _ (releases _ _) _ _ never = absurd (cc only never)
 
-through_same : (buffer : List Store) (one other : ℕ → ℕ) (address : ℕ)
+pub through_same : (buffer : List Store) (one other : ℕ → ℕ) (address : ℕ)
     → one address ≡ other address
     → Buffer.through buffer one address ≡ Buffer.through buffer other address
 through_same [] _ _ _ same = same
@@ -479,13 +484,13 @@ pub record DoneAlike (known : ℕ → Bool) (id : ThreadId) (it : Effect) (after
   pub same_ram : (address : ℕ) → known address ≡ true → new.ram address ≡ left.ram address
   pub same_buffers : (own : ThreadId) → left.buffers own ≡ new.buffers own
   pub kept :
-      (address : ℕ) → (new.ram address ≡ old.ram address) ⊎ (in_parts (reads_of it) address ≡ true)
+      (address : ℕ) → (new.ram address ≡ old.ram address) ⊎ (in_ranges (reads_of it) address ≡ true)
   pub keeps_others : (own : ThreadId) → ¬ (own ≡ id) → new.buffers own ≡ old.buffers own
 
 pub performed_alike :
     (known : ℕ → Bool) (id : ThreadId) (it : Effect) {after : Registers} {old new other : Buffered}
     → performed id it old ≡ some (after, new)
-    → ((address : ℕ) → in_parts (reads_of it) address ≡ true → known address ≡ true)
+    → ((address : ℕ) → in_ranges (reads_of it) address ≡ true → known address ≡ true)
     → ((address : ℕ) → known address ≡ true → old.ram address ≡ other.ram address)
     → ((own : ThreadId) → other.buffers own ≡ old.buffers own)
     → DoneAlike known id it after old new other
@@ -528,7 +533,7 @@ performed_alike known id it {after} {old} {new} {other} done reads_known same_ra
 
     by_effect : (it : Effect)
         → performed id it old ≡ some (after, new)
-        → ((address : ℕ) → in_parts (reads_of it) address ≡ true → known address ≡ true)
+        → ((address : ℕ) → in_ranges (reads_of it) address ≡ true → known address ≡ true)
         → DoneAlike known id it after old new other
     by_effect (loads parts gives) done reads_known = leads_to (loads parts gives) done (record {
       left = other;
@@ -613,10 +618,10 @@ performs {abi = abi} host s id alive r {instr = instr} it {after} {memory} fetch
         let apart : eqb other id ≡ false = grind_qf only differ in rw apart refl
 
     has_begun :
-        ProcessSteps host s
+        OwnSteps host id s
           [ other_step ]
           (record s { tasks = begun s id r; stable = assigned s.stable id s.mapped })
-    has_begun = one_more id alive stays (by_user own (begins serves))
+    has_begun = one_more alive stays (by_user own (begins serves))
 
     leads_to : {one : Registers} {left : Buffered}
         → ◌≡◌ {A = Option (Registers × Buffered)} (some (one, left)) (some (after, memory))
@@ -631,10 +636,10 @@ performs {abi = abi} host s id alive r {instr = instr} it {after} {memory} fetch
         → Went host s id after memory
     by_effect (loads parts gives) is done = leads_to done (
         ends_with host s id alive r fetched decoded is (begun s id r) s.memory is_begun has_begun
-          (Buffer.loads (taken (in_parts parts) (seen_by s.memory id)))
+          (Buffer.loads (taken (in_ranges parts) (seen_by s.memory id)))
           (gives (map (value_in (seen_by s.memory id)) parts)) s.memory begun_others
           (record {
-            finds = taken_holds (in_parts parts) (seen_by s.memory id);
+            finds = taken_holds (in_ranges parts) (seen_by s.memory id);
             writes_bytes = λ _ _ never. absurd (cc only never);
             is_drained = λ never. absurd never;
           })
@@ -642,7 +647,7 @@ performs {abi = abi} host s id alive r {instr = instr} it {after} {memory} fetch
             λ replays.
               let same =
                 same_values parts (seen_by s.memory id) bytes
-                  (holds_taken (in_parts parts) (seen_by s.memory id) bytes replays.0) in
+                  (holds_taken (in_ranges parts) (seen_by s.memory id) bytes replays.0) in
               rw same refl))
           (λ _. refl) (λ _. refl) λ _. inl refl)
     by_effect (acquires part gives) is done = leads_to done (
@@ -741,7 +746,7 @@ performs {abi = abi} host s id alive r {instr = instr} it {after} {memory} fetch
               × (host.is_loaded_writable address || s.mapped address ≡ true)
         alone_at address here =
             let (rights, bytes, alone, _, _, seen, _) = sound.instruction r [] is_begun in
-            let allowed = is_permitted host s id alive r fetched decoded is alone in
+            let allowed = is_permitted fetched decoded is alone in
             let (may_read, may_write) = update_lets rights part address allowed here in
             let same = seen address may_read ∙ now_seen address in
             (subst (λ n. n < 256) same (alone.has_bytes address),
@@ -795,7 +800,7 @@ performs {abi = abi} host s id alive r {instr = instr} it {after} {memory} fetch
           where
             retires_so : MayRetire host (assigned s.stable id s.mapped id) r [] act (gives old)
             retires_so rights bytes alone =
-                let allowed = is_permitted host s id alive r fetched decoded is alone in
+                let allowed = is_permitted fetched decoded is alone in
                 let (permitted, same) = does rights bytes alone allowed in
                 (permitted,
                   λ replays. retired host s id alive r fetched decoded is allowed (same replays))

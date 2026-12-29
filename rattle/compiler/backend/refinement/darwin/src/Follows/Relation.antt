@@ -4,9 +4,9 @@
 -- How a Darwin process and the shared machine's agree between two Darwin steps.
 
 from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleArm64.Memory use patch_of
 from RattleArm64.Processor use arm64
-from RattleArm64.Step use Registers
-from RattleArm64.Words use read_le
+from RattleArm64.Step use Registers, Write
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use LibSysSym, PageProt, prot_rw
@@ -20,11 +20,12 @@ from RattleIntegers.Integer use negsuc, pos
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use any, is_some
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Buffers use Store
+from RattleThreads.Buffers use Holds, Store
 from RattleThreads.Kernel use Transfer, in_lent, in_ranges, transfers
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Label, Process, Task, answered, asking, asleep, copying, in_kernel, stack_above
+from RattleThreads.Proofs.OwnSteps use OwnSteps
 from RattleThreads.Runs use IsSound, LooksLike, ProcessSteps, is_advance_of, is_landing_of
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
@@ -158,6 +159,14 @@ mod _ (link : Links) where
     pub found : link.launch.table.resolve before.pc ≡ some symbol
     pub waits_so : wait_call symbol before ≡ some it
 
+  -- What a failed call leaves in its thread's `errno`.
+  abbrev pub error_left : Registers → (error : ℕ) → Write
+  error_left before error = record {
+    address = link.launch.errno_of before.tpidrro;
+    size = 4;
+    value = suc error;
+  }
+
   -- One thread in both. The last two arguments of the first are how much of a failed call's wrapper it
   -- has yet to run, which is a bound until the call has failed.
   pub data Paired (area : Range) (ram : ℕ → ℕ) (buffer : List Store) (id : ThreadId)
@@ -195,7 +204,7 @@ mod _ (link : Links) where
         → is_valid_result row.result (negsuc error) ≡ true
         → FailsIn link row before error (suc left) r
         → ((address : ℕ) → in_ranges it.filled address ≡ true → ram address ≡ wanted address)
-        → read_le 4 ram (link.launch.errno_of before.tpidrro) ≡ suc error
+        → Holds ram (patch_of (error_left before error))
         → Paired area ram buffer id left
             (ready r)
             (in_kernel before (transfers it) (copying wanted (negsuc error)))
@@ -226,13 +235,13 @@ mod _ (link : Links) where
     goes_on : Tied left p s → Related left p s
     is_over : Over p s → Related left p s
 
-  -- The shared steps that follow one of Darwin's. A thread that advances does so there too, or is
-  -- closer to the end of its wrapper's work.
-  pub record Followed (left : ThreadId → ℕ) (s : SharedProcess) (label : Label)
+  -- The shared steps that follow one of Darwin's, by the same thread. A thread that advances does so
+  -- there too, or is closer to the end of its wrapper's work.
+  pub record Followed (left : ThreadId → ℕ) (s : SharedProcess) (actor : ThreadId) (label : Label)
       (next : DarwinProcess) : Type 0 where
     pub labels : List Label
     pub now : SharedProcess
-    pub steps : ProcessSteps link.host s labels now
+    pub steps : OwnSteps link.host actor s labels now
     pub still_left : ThreadId → ℕ
     pub related : Related still_left next now
     pub advances : (id : ThreadId)

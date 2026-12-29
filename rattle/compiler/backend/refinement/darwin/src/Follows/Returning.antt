@@ -30,7 +30,9 @@ use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Label, MayBeAlone, acts, advancing, answered, begins, by_user, executing, flushes, in_kernel,
     landing, other_step, resumes, retires, with_action, with_task
-from RattleThreads.Runs use MayWrite, ProcessSteps, is_pinned, one_more, stays, steps_append
+from RattleThreads.Proofs.OwnSteps use OwnSteps, are_steps, one_more, stays
+use RattleThreads.Runs as Runs
+from RattleThreads.Runs use MayWrite, is_pinned
 from native.Bool use eqb, leb
 from std.Bool use cond, false, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -58,11 +60,14 @@ can_store _ _ _ bytes = record {
 }
 
 mod _ {link : Links} where
-  pub reaches : {s now : SharedProcess link} {labels : List Label}
+  pub reaches : {s now : SharedProcess link} {id : ThreadId} {labels : List Label}
       → Reached link s
-      → ProcessSteps link.host s labels now
+      → OwnSteps link.host id s labels now
       → Reached link now
-  reaches reached steps = record { labels = _; steps = steps_append reached.steps steps }
+  reaches reached steps = record {
+    labels = _;
+    steps = Runs.steps_append reached.steps (are_steps steps);
+  }
 
   pub writable_page :
       {p : DarwinProcess} {s : SharedProcess link} (agrees : Agrees link p s) (address : ℕ)
@@ -116,10 +121,10 @@ mod _ {link : Links} where
       stable = assigned resumed.stable id resumed.mapped;
     }
 
-    has_begun : ProcessSteps link.host s [ other_step, other_step ] begun
+    has_begun : OwnSteps link.host id s [ other_step, other_step ] begun
     has_begun =
-        one_more id alive
-          (one_more id alive stays (
+        one_more alive
+          (one_more alive stays (
             by_user asked (
               resumes (
                 link.resumes (omega,
@@ -219,8 +224,8 @@ mod _ {link : Links} where
       written =
           with_task (with_action begun id (stores spoiled)) id (executing way [ stores spoiled ])
 
-      has_written : ProcessSteps link.host s [ other_step, other_step, other_step ] written
-      has_written = one_more id alive has_begun (
+      has_written : OwnSteps link.host id s [ other_step, other_step, other_step ] written
+      has_written = one_more alive has_begun (
           by_user (at_own resumed.tasks id _) (
             acts (stores spoiled) (can_store begun.memory id spoiled is_byte) λ rights seen alone.
               let may = (goes_back alone).1 in (may.1, permitted rights seen may)))
@@ -237,8 +242,8 @@ mod _ {link : Links} where
       retired = with_task (with_action written id (loads no_patch)) id (Shared.ready after)
 
       has_retired :
-          ProcessSteps link.host s [ other_step, other_step, other_step, advancing id ] retired
-      has_retired = one_more id alive has_written (
+          OwnSteps link.host id s [ other_step, other_step, other_step, advancing id ] retired
+      has_retired = one_more alive has_written (
           by_user (at_own (with_action begun id (stores spoiled)).tasks id _) (
             retires (loads no_patch) after (reads_nothing written.memory id) λ rights seen alone.
               let (missing, may) = goes_back alone in
@@ -261,10 +266,10 @@ mod _ {link : Links} where
       }
 
       pub has_landed :
-          ProcessSteps link.host s
+          OwnSteps link.host id s
             [ other_step, other_step, other_step, advancing id, landing id ]
             landed
-      has_landed = one_more id alive has_retired (
+      has_landed = one_more alive has_retired (
           flushes spoiled [] (
             at_own s.memory.buffers id _
             ∙ ap (λ older. older ++ [ spoiled ]) (busy.agrees.same_buffers id ∙ empty)))

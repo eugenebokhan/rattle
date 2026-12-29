@@ -18,7 +18,7 @@ from RattleDarwinProcess.MachO use
     matches_executable_bytes, read_file_byte, with_code_signature
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinProcess, DarwinRun, DarwinSteps, Defined, HasWxFreePerms, IsDarwinStart,
-    IsNeverKilled, init_process, snapshot
+    IsNeverKilled, IsUnraced, init_process, snapshot
 from RattleDenotation.Operations use call
 from RattleDenotation.Program use Program
 from RattleGuarantees.Guarantee use main_call
@@ -44,6 +44,7 @@ MayShow source seen = ∥ (
 pub record RunsAs (source : Source) (may_hang : HangingCalls) (launch : DarwinLaunch)
     (start : DarwinProcess) : Type 0 where
   pub is_defined : Defined launch start
+  pub is_unraced : (now : DarwinProcess) → DarwinSteps launch start now → IsUnraced launch now
   pub wx_free : (now : DarwinProcess) → DarwinSteps launch start now → HasWxFreePerms now
   -- The kernel keeps a table of descriptors, which starts as `launch.descriptors`.
   pub follows_table : (now : DarwinProcess)

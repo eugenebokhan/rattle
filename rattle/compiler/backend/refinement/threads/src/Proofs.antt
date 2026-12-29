@@ -19,4 +19,5 @@ pub mod Steps
 pub mod Endless
 pub mod SharingLaws
 pub mod Bytes
+pub mod OwnSteps
 pub mod Theorem

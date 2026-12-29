@@ -17,8 +17,10 @@ A model of user-space ARMv8-A (A64) for `apple_arm64`. The model is part of the 
 
 A thread [sees its own stores](src/Memory.antt) in order, including partial overlaps. A plain store may reach memory before older ones to other bytes, a release only after all of them. An acquire may read a store of its own thread that still waits. An atomic update waits until its thread's stores are in memory, and then reads and writes in one step. The [litmus tests](tests/src/Litmus.antt) check store buffering, message passing and that updates are atomic.
 
-[`Acting`](src/Acting.antt) proves that each instruction does what the machine of `RattleThreads` lets a thread do. The model has no exclusive loads and stores, which stage 0 never emits, and runs loads in order. [The Darwin page](../darwin/README.md#open-obligations) says what that leaves open.
+[`Acting`](src/Acting.antt) proves that each instruction does what the machine of `RattleThreads` lets a thread do. The model has no exclusive loads and stores, which stage 0 never emits.
 
 ## What is assumed
 
 Little-endian EL0, round-to-nearest-even with no trapping floating-point exceptions, and a read-only thread pointer in `TPIDRRO_EL0`. An instruction the model can't decode or execute has no step.
+
+The model runs loads in order, and hardware may run a plain one early or late, though not across an acquire before it or a barrier. We assume that no program can tell if its plain loads have no races, which is what Arm's memory model is designed to give to code that synchronizes with acquires, releases and atomic updates. Whoever uses the model has to show that there are none, as [the Darwin proof](../darwin/src/Follows/Racing.antt) does.

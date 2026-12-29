@@ -31,8 +31,8 @@ from RattleThreads.Kernel use Transfer, ends_process, ends_thread
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Task, advancing, by_user, entered, enters, in_kernel, leaves, other_step, with_task
-from RattleThreads.Runs use
-    HasStatus, LooksLike, is_stuck, kernel_step, one_more, stays, steps_append, then_steps
+from RattleThreads.Proofs.OwnSteps use kernel_step, one_more, stays, steps_append, then_steps
+from RattleThreads.Runs use HasStatus, LooksLike, is_stuck
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -105,14 +105,14 @@ mod _ {link : Links} where
         → s.tasks id ≡ Shared.ready r
         → link.host.kernel.service_at r ≡ some (ends_process status)
         → HasStatus (after_end id r status) status
-        → Followed link left s (advancing id) (record p { ended = some status })
+        → Followed link left s id (advancing id) (record p { ended = some status })
     ends_so {id} {r} status its serves shows =
         let alive = tied.agrees.both_go_on.1 in
         record {
           labels = [ advancing id, other_step ];
           now = after_end id r status;
           steps =
-              steps_append (then_steps id alive (by_user its (enters serves)) stays)
+              steps_append (then_steps alive (by_user its (enters serves)) stays)
                 (kernel_step alive (at_own s.tasks id _) Shared.ends);
           still_left = left;
           related = is_over (record {
@@ -132,8 +132,9 @@ mod _ {link : Links} where
           lands = λ _ never. absurd (cc only never);
         }
 
-    pub is_killed_too :
-        Followed link left s other_step (record p { ended = some (exited 137); was_killed = true })
+    pub is_killed_too : {id : ThreadId}
+        → Followed link left s id other_step
+            (record p { ended = some (exited 137); was_killed = true })
     is_killed_too = record {
       labels = [];
       now = s;
@@ -189,7 +190,7 @@ mod _ {link : Links} where
           (home : IsHome link (area_of link p id) id before) where
         pub exits_too :
             link.launch.table.resolve before.pc ≡ some sym_exit
-            → Followed link left s
+            → Followed link left s id
                 (advancing id)
                 (record p { ended = some (exited (before.x 0 % 256)) })
         exits_too found =
@@ -201,7 +202,7 @@ mod _ {link : Links} where
         pub traps_too : {kind : TrapKind} {code : ℕ}
             → p.tasks id ≡ ready before
             → instruction_at link.launch.table p before.pc ≡ some (trap kind code)
-            → Followed link left s (advancing id) (record p { ended = some (trap_status kind) })
+            → Followed link left s id (advancing id) (record p { ended = some (trap_status kind) })
         traps_too {kind} {code} own found =
             let (word, fetched, decoded) = in_image tied reached own its home found in
             let outside =
@@ -213,7 +214,9 @@ mod _ {link : Links} where
           where
             by_kind : (kind : TrapKind)
                 → link.host.kernel.service_at before ≡ trap_service (trap kind code)
-                → Followed link left s (advancing id) (record p { ended = some (trap_status kind) })
+                → Followed link left s id
+                    (advancing id)
+                    (record p { ended = some (trap_status kind) })
             by_kind udf serves = ends_so panicked its serves refl
             by_kind brk serves = ends_so overflowed its serves refl
 
@@ -223,7 +226,7 @@ mod _ {link : Links} where
             → p.tasks id ≡ ready before
             → Enters link.launch p id before sym_pthread_exit
             → ¬ (id ≡ 0)
-            → Followed link left s (advancing id) (record p {
+            → Followed link left s id (advancing id) (record p {
               tasks = assigned p.tasks id absent;
               perms = λ address.
                   cond (is_freed && in_range (p.areas id) address) prot_none (p.perms address);
@@ -232,7 +235,7 @@ mod _ {link : Links} where
           labels = [ advancing id, other_step ];
           now = _;
           steps =
-              one_more id alive
+              one_more alive
                 (has_entered tied reached its home calls.found refl calls.is_aligned asks refl)
                 (by_user (at_own s.tasks id _) leaves);
           still_left = assigned left id 0;

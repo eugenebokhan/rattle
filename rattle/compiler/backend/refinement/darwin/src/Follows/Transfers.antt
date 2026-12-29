@@ -25,8 +25,9 @@ from RattleThreads.Kernel use Transfer, finds_transfer, in_ranges, request_for, 
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     advancing, asking, by_user, entered, enters, holding, in_kernel, other_step, with_task
+from RattleThreads.Proofs.OwnSteps use OwnSteps, kernel_step, stays, steps_append, then_steps
 from RattleThreads.Proofs.Protocol use same_sent
-from RattleThreads.Runs use IsSound, ProcessSteps, kernel_step, stays, steps_append, then_steps
+from RattleThreads.Runs use IsSound
 from native.Bool use eqb, leb
 from std.Bool use false, not, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -76,7 +77,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
 
   -- The kernel finds the same transfer in both memories.
   pub asks_one :
-      (it : Transfer) × ProcessSteps link.host s [ advancing id ] (in_call it)
+      (it : Transfer) × OwnSteps link.host id s [ advancing id ] (in_call it)
       × (transfer_at row before p.memory.ram ≡ some it)
   asks_one = (found, entered_so,
       sound.is_found before found (transfer_at row before)
@@ -88,17 +89,17 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
           get_or (transfer_at row before (seen_by s.memory id))
             (record { name = ""; arguments = []; sent = []; unshown = 0; filled = []; lent = none })
 
-      entered_so : ProcessSteps link.host s [ advancing id ] (in_call found)
-      entered_so = then_steps id alive (by_user its (enters wrapper_calls.0)) stays
+      entered_so : OwnSteps link.host id s [ advancing id ] (in_call found)
+      entered_so = then_steps alive (by_user its (enters wrapper_calls.0)) stays
 
       sound : IsSound link.host (in_call found) id
       sound = is_sound link (reaches reached entered_so) alive id
 
   mod _ {it : Transfer} (finds : transfer_at row before p.memory.ram ≡ some it) where
-    has_asked : ProcessSteps link.host s [ advancing id ] (in_call it)
+    has_asked : OwnSteps link.host id s [ advancing id ] (in_call it)
     has_asked =
         let (found, entered_so, same) = asks_one in
-        subst (λ (it : Transfer). ProcessSteps link.host s [ advancing id ] (in_call it))
+        subst (λ (it : Transfer). OwnSteps link.host id s [ advancing id ] (in_call it))
           (some-injective _ _ (sym same ∙ finds)) entered_so
 
     abbrev sent : List (List ℕ)
@@ -110,7 +111,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         same_sent (seen_by s.memory id) p.memory.ram it.sent
           λ address among. sym (sees_same it sound address among)
 
-    pub asks_too : Followed link left s (advancing id) (record p {
+    pub asks_too : Followed link left s id (advancing id) (record p {
       tasks = assigned p.tasks id (awaiting row it (sent_from p.memory.ram it) before);
       trace = p.trace ++ [ requested id (request_for it (sent_from p.memory.ram it)) ];
     })
@@ -119,10 +120,10 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         let second = in_kernel before (transfers it) (holding sent) in
         let third = in_kernel before (transfers it) (asking sent) in
         let task = awaiting row it sent before in
-        let gathered : ProcessSteps link.host (in_call it) _ (with_task (in_call it) id second) =
+        let gathered : OwnSteps link.host id (in_call it) _ (with_task (in_call it) id second) =
           subst
             (λ (sent : List (List ℕ)).
-              ProcessSteps link.host (in_call it) [ other_step ]
+              OwnSteps link.host id (in_call it) [ other_step ]
                 (with_task (in_call it) id (in_kernel before (transfers it) (holding sent))))
             same_bytes (kernel_step alive (at_own s.tasks id first) Shared.gathers) in
         record {

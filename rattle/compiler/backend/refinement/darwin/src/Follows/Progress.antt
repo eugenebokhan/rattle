@@ -24,7 +24,7 @@ from RattleDarwinProcess.Follows.Calls use Enters, Worked, asks_for, has_aligned
 from RattleDarwinProcess.Follows.Failures use Failing, both_are_ready, goes
 from RattleDarwinProcess.Follows.Frame use amid, at_own
 from RattleDarwinProcess.Follows.Instructions use same_code, serves_code
-from RattleDarwinProcess.Follows.Links use Links, asks_errno, errno_cell, runs_on
+from RattleDarwinProcess.Follows.Links use Links, asks_errno, runs_on, wrapper_reads
 from RattleDarwinProcess.Follows.Pages use refuses_to_map, refuses_to_unmap
 from RattleDarwinProcess.Follows.Relation use
     IsHome, Reached, SharedProcess, Tied, area_of, is_known, is_sound, owns
@@ -60,9 +60,9 @@ from RattleThreads.Buffers use Buffered, lets_read, lets_write
 from RattleThreads.Kernel use Service, Transfer, pauses, request_for, transfers, wakes
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use advancing, begins, by_user, entered, in_kernel
-from RattleThreads.Runs use one_more, stays
+from RattleThreads.Proofs.OwnSteps use one_more, stays
 from native.Bool use all_below_of_forall, eqb, ltb, of_all_below
-from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.Bool use cond, false, true, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none, some
@@ -227,7 +227,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         link.launch.table.resolve r.pc ≡ none → link.host.kernel.service_at r ≡ none → CanStep
     runs_one outside serves =
         let alive = tied.agrees.both_go_on.1 in
-        let begun = one_more id alive stays (by_user its (begins serves)) in
+        let begun = one_more alive stays (by_user its (begins serves)) in
         let sound = is_sound link (reaches reached begun) alive id in
         let (rights, bytes, alone, _, _, _, _) = sound.instruction r [] (at_own s.tasks id _) in
         let stable = at_own s.stable id s.mapped in
@@ -509,10 +509,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         | runs_on word instr parts gives fetched decoded is allowed _ ↦
             let not_far = (link.code r.pc word fetched).1 in
             let permitted =
-              pages_let p.perms
-                (plain
-                  (λ a. link.host.is_loaded a || in_range (errno_cell link.launch before.tpidrro) a)
-                  λ _. false)
+              pages_let p.perms (plain (wrapper_reads link.launch link.host before) λ _. false)
                 (loads parts gives)
                 (λ address may.
                   by_test (link.host.is_loaded address)

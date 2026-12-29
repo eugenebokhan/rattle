@@ -1,0 +1,252 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- No thread changes what another's plain load is about to read (`IsUnraced`). The shared machine
+-- could let the load read first and the other thread step next. That reaches a state which is sound,
+-- so there the reader still sees what it has read.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleArm64.Acting use
+    is_permitted, may_do_loads, patch_within, reads_are_let, taken, taken_holds, through_same
+from RattleArm64.Decode use decode
+from RattleArm64.Memory use Lands, early, in_order, patch_of
+from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers, fetch_word, loads
+from RattleDarwinProcess.Follows.Failures use Failing, both_are_ready, reads_only
+from RattleDarwinProcess.Follows.Frame use at_other, at_other_twice, at_own
+from RattleDarwinProcess.Follows.Instructions use in_image, serves_nothing
+from RattleDarwinProcess.Follows.Links use Links
+from RattleDarwinProcess.Follows.Relation use
+    Agrees, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_run, both_sleep,
+    both_wait, error_left, goes_on, has_failed, is_known, is_over, is_sound, neither, was_woken
+from RattleDarwinProcess.Follows.Returning use reaches
+from RattleDarwinProcess.Follows.Steps use actor_of, step_follows
+from RattleDarwinProcess.Process use
+    DarwinProcess, DarwinStep, DarwinTask, IsUnraced, LoadsPlainly, breaks_pipe, ends_process,
+    ends_thread, has_ended, is_killed, lands, requests, returns, runs, sleeps, traps
+from RattleFunction.Proofs.Blocks use by_test
+from RattleIntegers.Integer use negsuc
+from RattleLanguage.Bytes use Range
+from RattleMachine.Proofs.Progress use by_option
+from RattleMemory.Memory use ThreadId
+use RattleThreads.Buffers as Buffer
+from RattleThreads.Buffers use Buffered, Holds, Patch, Store, assigned, patched, seen_by
+from RattleThreads.Kernel use Transfer, in_ranges, transfers
+use RattleThreads.Machine as Shared
+from RattleThreads.Machine use Label, acts, begins, by_user, copying, executing, in_kernel
+from RattleThreads.Proofs.OwnSteps use BesideOf, beside, one_more, stays, steps_beside
+from RattleThreads.Proofs.Solo.Buffer use through_leak
+from RattleThreads.Runs use is_advance_of
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A thread sees its own stores before they land.
+landing_shows_nothing : {memory : Buffered} {id : ThreadId} {is_oldest : Bool} {after : Buffered}
+    → Lands memory id is_oldest after
+    → (address : ℕ) → seen_by after id address ≡ seen_by memory id address
+landing_shows_nothing {memory} {id = id} (in_order oldest rest is) address =
+    rw (at_own memory.buffers id rest, is) refl
+landing_shows_nothing {memory} {id = id} (early older patch newer is apart) address =
+    rw (at_own memory.buffers id _, is)
+      (through_leak older patch newer false memory.ram (patched patch memory.ram) address refl
+        (apart address))
+
+mod _ {link : Links} where
+  own_step_shows_nothing :
+      {p next : DarwinProcess} {label : Label} (step : DarwinStep link.launch p label next)
+      → is_advance_of (actor_of step) label ≡ false
+      → next.ended ≡ none
+      → (address : ℕ)
+      → seen_by next.memory (actor_of step) address ≡ seen_by p.memory (actor_of step) address
+  own_step_shows_nothing (lands _ _ _ _ landed) _ _ address = landing_shows_nothing landed address
+  own_step_shows_nothing (has_ended _ _) _ _ _ = refl
+  own_step_shows_nothing (is_killed _) _ never _ = absurd (cc only never)
+  own_step_shows_nothing (runs _ _ _ _ _ _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (traps _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (returns _ _ _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (sleeps _ _ _ _ _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (requests _ _ _ _ _ _ _ _ _ _ _ _ _) never _ _ =
+      absurd (grind_qf only never)
+  own_step_shows_nothing (breaks_pipe _ _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (ends_thread _ _ _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+  own_step_shows_nothing (ends_process _ _ _ _ _) never _ _ = absurd (grind_qf only never)
+
+  sees_alike : {p : DarwinProcess} {s : SharedProcess link}
+      → Agrees link p s
+      → (id : ThreadId) (address : ℕ) → is_known link s.mapped address ≡ true
+      → seen_by p.memory id address ≡ seen_by s.memory id address
+  sees_alike {p} {s} agrees id address known = rw (agrees.same_buffers id) (
+      through_same (p.memory.buffers id) p.memory.ram s.memory.ram address
+        (agrees.same_ram address known))
+
+  -- A call that has failed is still copying its reply, and `errno` still has the error.
+  still_tells :
+      {area : Range} {ram : ℕ → ℕ} {buffer : List Store} {id : ThreadId} {left error : ℕ}
+      {task : DarwinTask} {shared : Shared.Task (arm64 link.abi)} {before : Registers}
+      {it : Transfer} {wanted : ℕ → ℕ}
+      → Paired link area ram buffer id left task shared
+      → shared ≡ in_kernel before (transfers it) (copying wanted (negsuc error))
+      → (buffer ≡ []) × Holds ram (patch_of (error_left link before error))
+  still_tells {error = error} {before = before}
+        (has_failed {before = own} {error = own_error} _ _ _ empty _ _ _ tells) same =
+      let same_before : own ≡ before = cc only same in
+      let same_error : own_error ≡ error = cc only same in
+      (empty, rw (same_before, same_error) at tells)
+  still_tells (neither _) never = absurd (cc only never)
+  still_tells (both_run _) never = absurd (cc only never)
+  still_tells (both_sleep _ _ _) never = absurd (cc only never)
+  still_tells (was_woken _ _ _) never = absurd (cc only never)
+  still_tells (both_wait _ _ _) never = absurd (cc only never)
+
+  mod _ {left : ThreadId → ℕ} {p next : DarwinProcess} {s : SharedProcess link} {label : Label}
+      (tied : Tied link left p s) (reached : Reached link s)
+      (step : DarwinStep link.launch p label next) (goes : next.ended ≡ none) {id : ThreadId}
+      {address : ℕ} (load : LoadsPlainly link.launch p id address)
+      (differ : ¬ (actor_of step ≡ id)) where
+    alive : s.ended ≡ none
+    alive = tied.agrees.both_go_on.1
+
+    is_born : id < s.task_count
+    is_born =
+        by_test (ltb id s.task_count) (λ yes. grind_qf only yes)
+          λ late.
+            let absent_there =
+              (tied.agrees.unborn id (grind_qf only (late, tied.agrees.same_count))).0 in
+            absurd (cc only (absent_there, load.is_ready))
+
+    -- What the shared machine does for the other thread's step.
+    went : Followed link left s (actor_of step) label next
+    went = step_follows tied reached step
+
+    tied_after : Tied link went.still_left next went.now
+    tied_after = elim went.related [
+      | goes_on tied ↦ tied
+      | is_over over ↦ absurd (cc only (rw goes at over.has_ended))
+    ]
+
+    mod _ (its : s.tasks id ≡ Shared.ready load.before)
+        (home : IsHome link (area_of link p id) id load.before) where
+      code :
+          (word : ℕ) × (fetch_word link.host.image load.before.pc ≡ some word)
+          × (decode word ≡ some load.instr)
+      code = in_image tied reached load.is_ready its home load.found
+
+      abbrev found : Patch
+      found = taken (in_ranges load.parts) (seen_by s.memory id)
+
+      abbrev has_read : Shared.Task (arm64 link.abi)
+      has_read = executing load.before [ Buffer.loads found ]
+
+      abbrev reading : BesideOf id (Shared.ready load.before) has_read s
+      reading = record {
+        now_tasks = assigned (assigned s.tasks id (executing load.before [])) id has_read;
+        now_stable = assigned s.stable id s.mapped;
+        is_old = its;
+        is_new = at_own (assigned s.tasks id _) id has_read;
+        is_born = is_born;
+        same_tasks = λ other apart. at_other_twice s.tasks id _ has_read other apart;
+        same_stable = λ other apart. at_other s.stable id other s.mapped apart;
+      }
+
+      reads_first : Reached link (beside id (Shared.ready load.before) has_read s reading)
+      reads_first = reaches reached (
+          one_more alive
+            (one_more alive stays (
+              by_user its (
+                begins
+                  (serves_nothing tied reached load.is_ready its home load.found load.is_load))))
+            (by_user (at_own s.tasks id _) (
+              acts (Buffer.loads found)
+                (record {
+                  finds = taken_holds (in_ranges load.parts) (seen_by s.memory id);
+                  writes_bytes = λ _ _ never. absurd (cc only never);
+                  is_drained = λ never. absurd never;
+                })
+                λ rights bytes alone.
+                  may_do_loads (seen_by s.memory id) rights load.parts
+                    (is_permitted code.1 code.2 load.is_load alone))))
+
+      still_sees : {there : SharedProcess link}
+          → Reached link there
+          → there.ended ≡ none
+          → there.tasks id ≡ has_read
+          → (is_known link there.mapped address ≡ true)
+            × (seen_by there.memory id address ≡ seen_by s.memory id address)
+      still_sees there alive_there is =
+          let (rights, bytes, alone, reads, _, sees, _) =
+            (is_sound link there alive_there id).instruction load.before [ Buffer.loads found ]
+              is in
+          let allowed = is_permitted code.1 code.2 load.is_load alone in
+          let let_there =
+            reads_are_let rights (loads load.parts load.gives) address allowed load.is_read in
+          ((reads address let_there).is_mapped,
+            sym (sees address let_there) ∙ alone.replays.0 address _ (rw load.is_read refl))
+
+      runner_unraced : seen_by next.memory id address ≡ seen_by p.memory id address
+      runner_unraced =
+          let (after, steps) = steps_beside differ (λ _. (refl, refl)) reading went.steps in
+          let first = still_sees reads_first alive reading.is_new in
+          let last =
+            still_sees (reaches reads_first steps) tied_after.agrees.both_go_on.1 after.is_new in
+          sees_alike tied_after.agrees id address last.0
+          ∙ last.1
+          ∙ sym (sees_alike tied.agrees id address first.0)
+
+    -- The wrapper of a failed call reads constants and `errno`, which is its thread's own.
+    wrapper_unraced :
+        Failing link p s id load.before (left id)
+        → seen_by next.memory id address ≡ seen_by p.memory id address
+    wrapper_unraced failing =
+        let failed = failing.failed in
+        let (after, _) =
+          steps_beside differ (λ _. (refl, refl))
+            (record {
+              now_tasks = s.tasks;
+              now_stable = s.stable;
+              is_old = failed.its;
+              is_new = failed.its;
+              is_born = is_born;
+              same_tasks = λ _ _. refl;
+              same_stable = λ _ _. refl;
+            })
+            went.steps in
+        let (empty, tells) = still_tells (tied_after.threads id) after.is_old in
+        let reads =
+          reads_only tied reached load.is_ready failing load.found load.is_load address
+            load.is_read in
+        rw (empty, failed.empty)
+          (by_test (link.host.is_loaded address && not (link.host.is_loaded_writable address))
+            (λ constant.
+              let loaded : link.host.is_loaded address ≡ true = grind_qf only constant in
+              let sealed : link.host.is_loaded_writable address ≡ false = grind_qf only constant in
+              tied_after.agrees.constant address loaded sealed
+              ∙ sym (tied.agrees.constant address loaded sealed))
+            λ varies.
+              let left_there = error_left link failing.before failing.error in
+              by_option (patch_of left_there address)
+                (λ none_there.
+                  let within = patch_within left_there address in
+                  absurd (grind_qf only (reads, varies, rw none_there at within)))
+                λ n some_there.
+                  tells address n some_there ∙ sym (failed.tells address n some_there))
+
+  pub is_unraced : {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedProcess link}
+      → Tied link left p s
+      → Reached link s
+      → IsUnraced link.launch p
+  is_unraced {p = p} tied reached id address label next load step quiet goes =
+      by_test (eqb (actor_of step) id)
+        (λ same.
+          let same : actor_of step ≡ id = grind_qf only same in
+          subst (λ id. seen_by next.memory id address ≡ seen_by p.memory id address) same
+            (own_step_shows_nothing step (rw same quiet) goes address))
+        λ apart.
+          let differ : ¬ (actor_of step ≡ id) = λ same. grind_qf only (apart, same) in
+          elim (both_are_ready tied load.is_ready) [
+            | inl (its, home) ↦ runner_unraced tied reached step goes load differ its home
+            | inr failing ↦ wrapper_unraced tied reached step goes load differ failing
+          ]

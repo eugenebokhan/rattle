@@ -55,7 +55,7 @@ from RattleMiniArm64Proof.Waiting use find_mod4
 from RattleThreads.Machine use Host
 from native.Bool use all_below_of_forall, eqb, ltb
 from native.List use get_elem?, get_or, length
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -77,8 +77,8 @@ is_short exit_r = omega
 is_short small_r = omega
 is_short zero_r = omega
 
-reads_errno : (is_loaded : ℕ → Bool) (cell : ℕ)
-    → may_load (plain (λ a. is_loaded a || in_range (range cell 4) a) λ _. false) [ range cell 4 ]
+reads_errno : (is_constant : ℕ → Bool) (cell : ℕ)
+    → may_load (plain (λ a. is_constant a || in_range (range cell 4) a) λ _. false) [ range cell 4 ]
       ≡ true
 reads_errno _ _ = grind_qf
 
@@ -377,7 +377,7 @@ mod _ (link : Loaded) (row : DarwinRow) (before : Registers) (error : ℕ) where
       runs_on word read [ range cell 4 ]
         (λ values. record (write_xzr false 0 (get_or values 0 0) r) { pc = pc + 4 })
         (rw here fetched) decodes (grind_qf only (here, low, size, there, fits))
-        (reads_errno at_first.is_loaded cell)
+        (reads_errno (λ a. at_first.is_loaded a && not (at_first.is_loaded_writable a)) cell)
         λ bytes _ holds.
           subst (λ value. Owes 1 (record (write_xzr false 0 value r) { pc = pc + 4 })) (sym holds)
             (subst

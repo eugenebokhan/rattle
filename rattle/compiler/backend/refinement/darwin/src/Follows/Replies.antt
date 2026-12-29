@@ -3,19 +3,20 @@
 
 -- What a wrapper's call receives, and how a successful one goes back.
 
-from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌<◌
+from RattleArm64.Acting use patch_is_written
 from RattleArm64.Processor use arm64
 from RattleArm64.Step use Registers
-from RattleArm64.Words use read_write_le_same, trunc, write_le_outside
-from RattleDarwin.Rows use DarwinRow, ResultKind
+from RattleArm64.Words use trunc, write_le_outside
+from RattleDarwin.Rows use DarwinRow
 from RattleDarwin.SystemCalls use darwin_calls, is_valid_result, to_system_call
 from RattleDarwinProcess.Follows.Calls use KeepsCaller, Worked, keeps_caller, leaves_errno
 from RattleDarwinProcess.Follows.Failures use Failed, spoils_failed, still_fails
 from RattleDarwinProcess.Follows.Frame use Amid, amid, at_other, at_own, goes_quietly
 from RattleDarwinProcess.Follows.Links use FailsIn, Links
 from RattleDarwinProcess.Follows.Relation use
-    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_wait, goes_on,
-    is_present, stays_home
+    Asked, Followed, IsHome, Paired, Reached, SharedProcess, Tied, area_of, both_wait, error_left,
+    goes_on, is_present, stays_home
 from RattleDarwinProcess.Follows.Returning use reaches
 from RattleDarwinProcess.Follows.Rows use allows_valid, is_named, is_small, keeps_name
 from RattleDarwinProcess.Follows.Writing use
@@ -35,18 +36,13 @@ use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     advancing, answered, asking, copying, in_kernel, landing, other_step, with_bytes, with_task
 from RattleThreads.Proofs.Bytes use steps_keep_bytes
-from RattleThreads.Runs use ProcessSteps, kernel_step, steps_append
+from RattleThreads.Proofs.OwnSteps use OwnSteps, kernel_step, steps_append
 from native.Bool use eqb
 from std.Bool use true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use none, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
-
-is_small_error : (kind : ResultKind) (error : ℕ)
-    → is_valid_result kind (negsuc error) ≡ true
-    → suc error < 2 ^ 32
-is_small_error _ _ valid = grind_qf only valid
 
 -- A thread that waits for a reply does so in both machines.
 pub record Waiting (link : Links) (left : ThreadId → ℕ) (p : DarwinProcess) (s : SharedProcess link)
@@ -120,7 +116,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
   abbrev answering : SharedProcess link
   answering = with_task (record s { trace = s.trace ++ [ replied id event ] }) id replying
 
-  has_replied : ProcessSteps link.host s [ other_step ] answering
+  has_replied : OwnSteps link.host id s [ other_step ] answering
   has_replied = kernel_step alive waiting.its (
       Shared.replies (to_system_call row) event.received event.result event
         (ap
@@ -186,7 +182,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
   pub copied : SharedProcess link
   copied = written still_busy there its waiting.empty reply within bytes
 
-  pub has_filled : ProcessSteps link.host s [ other_step, other_step, landing id ] copied
+  pub has_filled : OwnSteps link.host id s [ other_step, other_step, landing id ] copied
   unfolding copied
   has_filled =
       steps_append has_replied (has_written still_busy there its waiting.empty reply within bytes)
@@ -220,7 +216,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       → trunc (returned_bits row.result) (after.x 0) ≡ result_value row.result event.result
       → preserves_aapcs64 before after ≡ true
       → ((address : ℕ) → junk address < 256)
-      → Followed link left s
+      → Followed link left s id
           (advancing id)
           let next = failed link.launch before (suc error) filled in
             record next {
@@ -287,9 +283,9 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
             write_le_outside 4 (suc error) (link.launch.errno_of before.tpidrro) address
               filled.memory.ram (grind_qf only apart)
             ∙ has_reply address inside;
-        tells =
-            read_write_le_same 4 (suc error) (link.launch.errno_of before.tpidrro) filled.memory.ram
-            ∙ let small = is_small_error row.result error valid in omega only small;
+        tells = λ address n is.
+            sym (patch_is_written (error_left link before error) filled.memory.ram address)
+            ∙ rw is refl;
       }
 
       keeps : KeepsCaller before after

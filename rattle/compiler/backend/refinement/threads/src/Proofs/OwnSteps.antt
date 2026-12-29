@@ -1,0 +1,289 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of one thread, which go the same whatever another thread that is awake is doing.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from RattleFunction.Processor use Processor
+from RattleFunction.Proofs.Blocks use by_test
+from RattleLanguage.Bytes use in_range, range
+from RattleMemory.Memory use ThreadId
+from RattleThreads.Buffers use assigned
+from RattleThreads.Kernel use Service, whole_pages
+from RattleThreads.Machine use
+    Host, KernelStep, Label, MayBeAlone, Phase, Process, ProcessStep, Task, UserStep, abandons,
+    acts, begins, by_kernel, by_user, clobbers, clobbers_early, copies, ends, enters, executing,
+    flushes, flushes_early, gathers, grants_pages, grants_stack, grants_thread, has_advised,
+    has_copied, has_discarded, has_paused, has_set_up, has_told, has_yielded, in_kernel,
+    keeps_pages, leaves, moves_pages, other_step, ready, refuses_move, refuses_pages, refuses_stack,
+    refuses_thread, removes_pages, replies, reserves_pages, resumes, retires, retries, sends,
+    set_up, settles, skips_sleep, sleeps, sleeps_at, stack_above, starts_discard, stops_sleeping,
+    takes_advice, tells_size, uses_stack, wakes_some, with_task, withdraws, woken_up
+use RattleThreads.Runs as Runs
+from RattleThreads.Runs use ProcessSteps
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} (host : Host processor) (id : ThreadId) where
+  pub data OwnSteps : Process processor → List Label → Process processor → Type 0 where
+    stays : {now : Process processor} → OwnSteps now [] now
+    then_steps : {now next last : Process processor} {label : Label} {labels : List Label}
+        → now.ended ≡ none
+        → ProcessStep host now id label next
+        → OwnSteps next labels last
+        → OwnSteps now (label ∷ labels) last
+
+mod _ {processor : Processor} {host : Host processor} {id : ThreadId} where
+  pub are_steps : {now last : Process processor} {labels : List Label}
+      → OwnSteps host id now labels last
+      → ProcessSteps host now labels last
+  are_steps stays = Runs.stays
+  are_steps (then_steps alive step rest) = Runs.then_steps id alive step (are_steps rest)
+
+  pub steps_append : {a b c : Process processor} {first second : List Label}
+      → OwnSteps host id a first b
+      → OwnSteps host id b second c
+      → OwnSteps host id a (first ++ second) c
+  steps_append stays rest = rest
+  steps_append (then_steps alive step more) rest = then_steps alive step (steps_append more rest)
+
+  pub one_more : {first now next : Process processor} {labels : List Label} {label : Label}
+      → now.ended ≡ none
+      → OwnSteps host id first labels now
+      → ProcessStep host now id label next
+      → OwnSteps host id first (labels ++ [ label ]) next
+  one_more alive steps step = steps_append steps (then_steps alive step stays)
+
+  pub kernel_step :
+      {now next : Process processor} {registers : processor.Registers} {service : Service}
+      {phase after : Phase}
+      → now.ended ≡ none
+      → now.tasks id ≡ in_kernel registers service phase
+      → KernelStep host now id registers service phase after next
+      → OwnSteps host id now [ other_step ] (with_task next id (in_kernel registers service after))
+  kernel_step alive asked step = then_steps alive (by_kernel asked step) stays
+
+-- ## Beside another thread
+
+mod _ {processor : Processor} (id : ThreadId) (old new : Task processor) where
+  -- The tasks when this one is `new` where it was `old`.
+  pub record Beside (tasks : ThreadId → Task processor) (stable : ThreadId → ℕ → Bool)
+      (task_count : ℕ) : Type 0 where
+    pub now_tasks : ThreadId → Task processor
+    pub now_stable : ThreadId → ℕ → Bool
+    pub is_old : tasks id ≡ old
+    pub is_new : now_tasks id ≡ new
+    pub is_born : id < task_count
+    pub same_tasks : (other : ThreadId) → ¬ (other ≡ id) → now_tasks other ≡ tasks other
+    pub same_stable : (other : ThreadId) → ¬ (other ≡ id) → now_stable other ≡ stable other
+
+  abbrev pub BesideOf : Process processor → Type 0
+  BesideOf now = Beside now.tasks now.stable now.task_count
+
+  abbrev pub beside : (now : Process processor) → BesideOf now → Process processor
+  beside now view = record now { tasks = view.now_tasks; stable = view.now_stable }
+
+mod _ {processor : Processor} {host : Host processor} {id other : ThreadId}
+    {old new : Task processor} (differ : ¬ (other ≡ id))
+    (awake : (address : ℕ)
+      → (sleeps_at address old ≡ false) × (sleeps_at address new ≡ false)) where
+  -- Another thread's task changes, or a thread starts.
+  abbrev moves :
+      {tasks : ThreadId → Task processor} {stable : ThreadId → ℕ → Bool} {count later : ℕ}
+      (it : ThreadId) (task : Task processor)
+      → ¬ (it ≡ id)
+      → Beside id old new tasks stable count
+      → id < later
+      → Beside id old new (assigned tasks it task) stable later
+  moves it task apart view is_born = record {
+    now_tasks = assigned view.now_tasks it task;
+    now_stable = view.now_stable;
+    is_old = rw not_it view.is_old;
+    is_new = rw not_it view.is_new;
+    is_born = is_born;
+    same_tasks = λ one one_differs. ap (cond (eqb one it) task) (view.same_tasks one one_differs);
+    same_stable = view.same_stable;
+  }
+    where
+      not_it : eqb id it ≡ false
+      not_it = grind_qf only apart
+
+  -- Some pages are no longer there for any instruction that has begun.
+  abbrev keeps :
+      {tasks : ThreadId → Task processor} {stable : ThreadId → ℕ → Bool} {count : ℕ}
+      (within : ℕ → Bool)
+      → Beside id old new tasks stable count
+      → Beside id old new tasks (λ one address. within address && stable one address) count
+  keeps within view = record {
+    now_tasks = view.now_tasks;
+    now_stable = λ one address. within address && view.now_stable one address;
+    is_old = view.is_old;
+    is_new = view.is_new;
+    is_born = view.is_born;
+    same_tasks = view.same_tasks;
+    same_stable = λ one one_differs.
+        ap (λ stable address. within address && stable address) (view.same_stable one one_differs);
+  }
+
+  abbrev StepsBeside :
+      (now : Process processor) → BesideOf id old new now → Label → Process processor → Type 0
+  StepsBeside now view label next =
+      (after : BesideOf id old new next) × ProcessStep host (beside id old new now view) other label
+        (beside id old new next after)
+
+  user_step :
+      {now next : Process processor} {task : Task processor} {label : Label}
+      (view : BesideOf id old new now)
+      → now.tasks other ≡ task
+      → UserStep host now other task label next
+      → StepsBeside now view label next
+  user_step {now} view is_task (begins {start = first} serves) =
+      let moved = moves other (executing first []) differ view view.is_born in
+      (record {
+        now_tasks = moved.now_tasks;
+        now_stable = assigned view.now_stable other now.mapped;
+        is_old = moved.is_old;
+        is_new = moved.is_new;
+        is_born = view.is_born;
+        same_tasks = moved.same_tasks;
+        same_stable = λ one one_differs.
+            ap (cond (eqb one other) now.mapped) (view.same_stable one one_differs);
+      },
+        by_user (view.same_tasks other differ ∙ is_task) (begins serves))
+  user_step view is_task (acts {start = first} {log = done} action can does) =
+      (moves other (executing first (action ∷ done)) differ view view.is_born,
+        by_user (view.same_tasks other differ ∙ is_task) (
+          acts action can λ rights bytes alone. does rights bytes (
+            subst (λ stable. MayBeAlone host stable first done rights bytes)
+              (view.same_stable other differ) alone)))
+  user_step view is_task (retires {start = first} {log = done} last registers can may) =
+      (moves other (ready registers) differ view view.is_born,
+        by_user (view.same_tasks other differ ∙ is_task) (
+          retires last registers can λ rights bytes alone. may rights bytes (
+            subst (λ stable. MayBeAlone host stable first done rights bytes)
+              (view.same_stable other differ) alone)))
+  user_step view is_task (enters serves) = (moves other _ differ view view.is_born,
+      by_user (view.same_tasks other differ ∙ is_task) (enters serves))
+  user_step view is_task (resumes back) = (moves other _ differ view view.is_born,
+      by_user (view.same_tasks other differ ∙ is_task) (resumes back))
+  user_step view is_task leaves = (moves other _ differ view view.is_born,
+      by_user (view.same_tasks other differ ∙ is_task) leaves)
+
+  kernel_beside :
+      {now next : Process processor} {registers : processor.Registers} {service : Service}
+      {phase after : Phase} (view : BesideOf id old new now)
+      → KernelStep host now other registers service phase after next
+      → (kept : BesideOf id old new next) × KernelStep host
+          (beside id old new now view)
+          other registers service phase after
+          (beside id old new next kept)
+  kernel_beside view (removes_pages {part} result drained) =
+      (keeps (λ address. not (in_range (whole_pages processor.paging part) address)) view,
+        removes_pages result drained)
+  kernel_beside view (starts_discard {part} drained) =
+      (keeps (λ address. not (in_range (whole_pages processor.paging part) address)) view,
+        starts_discard drained)
+  kernel_beside view (moves_pages {part} {size} start aligned low high free) =
+      (keeps
+          (λ address. not (
+            in_range (whole_pages processor.paging part) address
+            && not (in_range (whole_pages processor.paging (range start size)) address)))
+          view,
+        moves_pages start aligned low high free)
+  kernel_beside view (grants_stack {probe} bytes free) =
+      (keeps (in_range (stack_above host probe)) view, grants_stack bytes free)
+  kernel_beside {now} view (grants_thread child number drained forks) =
+      (moves now.task_count (ready child) (λ same. omega only (same, view.is_born)) view
+          (omega only view.is_born),
+        grants_thread child number drained forks)
+  kernel_beside {now} view (wakes_some {address} is_woken result drained asleep enough) =
+      (record {
+        now_tasks = λ one. cond (is_woken one) (woken_up (view.now_tasks one)) (view.now_tasks one);
+        now_stable = view.now_stable;
+        is_old = rw not_woken view.is_old;
+        is_new = rw not_woken view.is_new;
+        is_born = view.is_born;
+        same_tasks = λ one one_differs.
+            ap (λ task. cond (is_woken one) (woken_up task) task) (view.same_tasks one one_differs);
+        same_stable = view.same_stable;
+      },
+        wakes_some is_woken result drained (λ one woke. sym (same_sleep one) ∙ asleep one woke)
+          (elim enough [ inl many ↦ inl many | inr every ↦ inr λ one. every one ∙ same_sleep one ]))
+    where
+      not_woken : is_woken id ≡ false
+      not_woken =
+          by_test (is_woken id)
+            (λ woke. absurd (cc only (rw view.is_old at (asleep id woke), (awake address).0)))
+            λ no_wake. no_wake
+
+      same_sleep : (one : ThreadId)
+          → sleeps_at address (now.tasks one) ≡ sleeps_at address (view.now_tasks one)
+      same_sleep one =
+          by_test (eqb one id)
+            (λ same.
+              let same : one ≡ id = grind_qf only same in
+              rw (same, view.is_old, view.is_new) (grind_qf only (awake address)))
+            λ apart.
+              ap (sleeps_at address) (sym (view.same_tasks one λ same. grind_qf only (apart, same)))
+  kernel_beside view reserves_pages = (view, reserves_pages)
+  kernel_beside view (grants_pages start aligned low high free) =
+      (view, grants_pages start aligned low high free)
+  kernel_beside view (refuses_pages error) = (view, refuses_pages error)
+  kernel_beside view (keeps_pages result drained) = (view, keeps_pages result drained)
+  kernel_beside view (refuses_move error) = (view, refuses_move error)
+  kernel_beside view takes_advice = (view, takes_advice)
+  kernel_beside view (has_advised result) = (view, has_advised result)
+  kernel_beside view (has_discarded result) = (view, has_discarded result)
+  kernel_beside view (refuses_thread error) = (view, refuses_thread error)
+  kernel_beside view set_up = (view, set_up)
+  kernel_beside view (has_set_up drained) = (view, has_set_up drained)
+  kernel_beside view (tells_size wanted is_answer) = (view, tells_size wanted is_answer)
+  kernel_beside view (has_told is_answer) = (view, has_told is_answer)
+  kernel_beside view refuses_stack = (view, refuses_stack)
+  kernel_beside view ends = (view, ends)
+  kernel_beside view (sleeps drained expected) = (view, sleeps drained expected)
+  kernel_beside view retries = (view, retries)
+  kernel_beside view settles = (view, settles)
+  kernel_beside view (skips_sleep result) = (view, skips_sleep result)
+  kernel_beside view (stops_sleeping result) = (view, stops_sleeping result)
+  kernel_beside view (has_yielded result) = (view, has_yielded result)
+  kernel_beside view (has_paused result) = (view, has_paused result)
+  kernel_beside view gathers = (view, gathers)
+  kernel_beside view (uses_stack piece can inside) = (view, uses_stack piece can inside)
+  kernel_beside view sends = (view, sends)
+  kernel_beside view (replies row received result event same has_row allowed small fits) =
+      (view, replies row received result event same has_row allowed small fits)
+  kernel_beside view (copies piece can inside) = (view, copies piece can inside)
+  kernel_beside view (has_copied copied) = (view, has_copied copied)
+  kernel_beside view abandons = (view, abandons)
+  kernel_beside view (clobbers piece can inside) = (view, clobbers piece can inside)
+  kernel_beside view withdraws = (view, withdraws)
+  kernel_beside view (clobbers_early piece can inside) = (view, clobbers_early piece can inside)
+
+  step_beside : {now next : Process processor} {label : Label} (view : BesideOf id old new now)
+      → ProcessStep host now other label next
+      → StepsBeside now view label next
+  step_beside view (by_user is_task step) = user_step view is_task step
+  step_beside view (by_kernel {registers} {service} {next} is_task step) =
+      let (kept, step) = kernel_beside view step in
+      (moves other (in_kernel registers service next) differ kept kept.is_born,
+        by_kernel (view.same_tasks other differ ∙ is_task) step)
+  step_beside view (flushes oldest rest is_buffer) = (view, flushes oldest rest is_buffer)
+  step_beside view (flushes_early older patch newer is_kept is_buffer apart) =
+      (view, flushes_early older patch newer is_kept is_buffer apart)
+
+  pub steps_beside :
+      {now last : Process processor} {labels : List Label} (view : BesideOf id old new now)
+      → OwnSteps host other now labels last
+      → (after : BesideOf id old new last) × OwnSteps host other
+          (beside id old new now view)
+          labels
+          (beside id old new last after)
+  steps_beside view stays = (view, stays)
+  steps_beside view (then_steps alive step rest) =
+      let (kept, step) = step_beside view step in
+      let (after, rest) = steps_beside kept rest in (after, then_steps alive step rest)

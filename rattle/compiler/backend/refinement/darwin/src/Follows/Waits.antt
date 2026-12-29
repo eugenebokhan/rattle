@@ -33,7 +33,7 @@ use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     advancing, answered, asleep, count_below, entered, in_kernel, sleeps_at, woken_up
 from RattleThreads.Proofs.Bytes use steps_keep_bytes
-from RattleThreads.Runs use ProcessSteps, kernel_step, stays, steps_append
+from RattleThreads.Proofs.OwnSteps use OwnSteps, kernel_step, stays, steps_append
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.List use List, []
@@ -152,7 +152,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
         → Enters link.launch p id before symbol
         → wait_call symbol before ≡ some it
         → read_le 4 p.memory.ram it.address ≡ trunc 32 it.expected
-        → Followed link left s
+        → Followed link left s id
             (advancing id)
             (record p { tasks = assigned p.tasks id (blocked it false before) })
     sleeps_too {symbol} {it} calls is same_word =
@@ -362,7 +362,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       → IsHome link (area_of link p id) id before
       → Sleeps link before it
       → p.memory.buffers id ≡ []
-      → ProcessSteps link.host s labels now
+      → OwnSteps link.host id s labels now
       → now.tasks id ≡ in_kernel before (wait_service it) (answered result)
       → Amid link left p now id
       → Worked link left s id before value p

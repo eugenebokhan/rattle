@@ -34,7 +34,7 @@ from RattleThreads.Buffers use Store, assigned
 from RattleThreads.Kernel use Service, pauses, sets_up, starts_thread
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use answered, charged, entered, in_kernel, with_bytes, working
-from RattleThreads.Runs use kernel_step, steps_append
+from RattleThreads.Proofs.OwnSteps use kernel_step, steps_append
 from native.Bool use all_below_of_forall, eqb, ltb
 from std.Bool use cond, false, true, ◌&&◌
 from std.List use List

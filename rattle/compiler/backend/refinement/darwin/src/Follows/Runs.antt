@@ -12,17 +12,18 @@ from RattleDarwinProcess.Executable use RunsAs
 from RattleDarwinProcess.Follows.Endings use looks_alike
 from RattleDarwinProcess.Follows.Links use Links, errno_cell
 from RattleDarwinProcess.Follows.Progress use can_go
+from RattleDarwinProcess.Follows.Racing use is_unraced
 from RattleDarwinProcess.Follows.Relation use
     Followed, Over, Paired, Reached, Related, SharedProcess, Tied, both_run, both_sleep, both_wait,
     goes_on, handle_cell, has_failed, is_over, neither, owns, was_woken
 from RattleDarwinProcess.Follows.Returning use reaches
-from RattleDarwinProcess.Follows.Steps use step_follows
+from RattleDarwinProcess.Follows.Steps use actor_of, step_follows
 from RattleDarwinProcess.Launch use first_registers
 use RattleDarwinProcess.Process as Darwin
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinProcess, DarwinRun, DarwinStep, DarwinSteps, DarwinTask, Defined,
-    IsNeverKilled, absent, first_is_wx_free, init_process, may_stay_darwin, snapshot, step_then,
-    steps_keep_wx
+    IsNeverKilled, IsUnraced, absent, first_is_wx_free, init_process, may_stay_darwin, snapshot,
+    step_then, steps_keep_wx
 from RattleFunction.Proofs.Blocks use by_test
 from RattleInstances.Behavior use Allows
 from RattleInstances.Declaring use plain_source
@@ -31,8 +32,10 @@ from RattleLanguage.Bytes use in_range
 from RattleLanguage.Options use any, is_some
 from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Buffers use Store
+from RattleThreads.Buffers use Store, seen_by
 from RattleThreads.Machine use Label, Task, other_step
+use RattleThreads.Proofs.OwnSteps as Own
+from RattleThreads.Proofs.OwnSteps use are_steps
 from RattleThreads.Runs use
     FairRun, IsShown, LooksLike, is_advance_of, is_landing_of, may_stay, stays
 from native.Bool use eqb, ltb, of_all_below
@@ -40,7 +43,7 @@ from native.List use length
 from std.Bool use false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 mod _ (link : Links) where
   abbrev pub first_darwin : DarwinProcess
@@ -152,9 +155,10 @@ mod _ (link : Links) where
   ended_stays (Darwin.ends_process _ _ alive _ _) over = absurd (cc only (rw alive at over))
   ended_stays (Darwin.is_killed alive) over = absurd (cc only (rw alive at over))
 
-  follows : {p next : DarwinProcess} {label : Label} (stage : Stage p)
-      → DarwinStep link.launch p label next
-      → Followed link stage.left stage.shared label next
+  follows :
+      {p next : DarwinProcess} {label : Label} (stage : Stage p)
+      (step : DarwinStep link.launch p label next)
+      → Followed link stage.left stage.shared (actor_of step) label next
   follows {p} {next} {label} stage step = elim stage.related [
     | goes_on tied ↦ step_follows tied stage.reached step
     | is_over over ↦
@@ -162,7 +166,7 @@ mod _ (link : Links) where
         record {
           labels = [];
           now = stage.shared;
-          steps = stays;
+          steps = Own.stays;
           still_left = stage.left;
           related = is_over (subst (λ it. Over link it stage.shared) (sym same) over);
           advances = λ _. inr (omega, λ never. absurd (cc only (rw quiet at never)));
@@ -206,6 +210,17 @@ mod _ (link : Links) where
               (steps_keep_table link.launch steps (first_keeps_table link.launch link.file)) empty
               awake
         | is_over over ↦ absurd (cc only (rw alive at over.has_ended))
+      ]
+
+  unraced :
+      (now : DarwinProcess) → DarwinSteps link.launch first_darwin now → IsUnraced link.launch now
+  unraced now steps id address label next load step quiet goes =
+      let stage = stage_after steps first_stage in
+      elim stage.related [
+        | goes_on tied ↦ is_unraced tied stage.reached id address label next load step quiet goes
+        | is_over over ↦
+            let (_, same) = ended_stays step over.has_ended in
+            ap (λ (now : DarwinProcess). seen_by now.memory id address) same
       ]
 
   pub shows : (now : DarwinProcess)
@@ -254,6 +269,7 @@ mod _ (link : Links) where
           → Followed link
               (at_time time).left
               (at_time time).shared
+              (actor_of (run.step time))
               (run.label time)
               (run.state (suc time))
       step_at time = follows (at_time time) (run.step time)
@@ -356,7 +372,7 @@ mod _ (link : Links) where
       shared_run = record {
         state = λ time. (at_time time).shared;
         labels = λ time. (step_at time).labels;
-        steps = λ time. (step_at time).steps;
+        steps = λ time. are_steps (step_at time).steps;
         to_threads = λ id now. has_turn id (suc (left_at id now)) now omega;
         to_stores = lands_later;
       }
@@ -373,6 +389,7 @@ mod _ (link : Links) where
       → (may_hang : HangingCalls) → RunsAs source may_hang link.launch first_darwin
   runs_as source is_plain may_hang = record {
     is_defined = defined;
+    is_unraced = unraced;
     wx_free = λ _ steps. steps_keep_wx link.launch steps (first_is_wx_free link.file link.launch);
     follows_table = λ _ steps.
         (steps_keep_table link.launch steps (first_keeps_table link.launch link.file)).runs;

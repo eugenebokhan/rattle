@@ -7,7 +7,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from RattleArm64.Decode use decode
 from RattleArm64.Memory use Lands, is_drained, performed
-from RattleArm64.Step use Effect, Registers, all_read, all_write, effect, exchanges, permits
+from RattleArm64.Step use Effect, Registers, all_read, all_write, effect, exchanges, loads, permits
 from RattleArm64.Syntax use Instr, TrapKind, brk, trap, udf
 from RattleArm64.Words use read_le, trunc, write_le
 from RattleBehavior.Behavior use
@@ -33,7 +33,7 @@ from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Options use any, bind, is_some, only_if
 from RattleLinuxDescriptors.Table use IsRunFrom
 from RattleMemory.Memory use ThreadId
-from RattleThreads.Buffers use Buffered, assigned
+from RattleThreads.Buffers use Buffered, assigned, seen_by
 from RattleThreads.Kernel use
     Transfer, filled_with, fits_buffers, in_ranges, maps, request_for, sent_from, starts_thread,
     unmaps, whole_pages
@@ -459,6 +459,28 @@ mod _ (launch : DarwinLaunch) where
 
   abbrev pub Defined : DarwinProcess → Type 0
   Defined start = (now : DarwinProcess) → DarwinSteps start now → DefinedAt now
+
+  -- A thread is about to read this byte with a plain load.
+  pub record LoadsPlainly (now : DarwinProcess) (id : ThreadId) (address : ℕ) : Type 0 where
+    pub before : Registers
+    pub instr : Instr
+    pub parts : List Range
+    pub gives : (values : List ℕ) → Registers
+    pub is_ready : now.tasks id ≡ ready before
+    pub found : instruction_at launch.table now before.pc ≡ some instr
+    pub is_load : effect instr before ≡ some (loads parts gives)
+    pub is_read : in_ranges parts address ≡ true
+
+  -- A processor may run a plain load early or late, but here loads run in order. That is the same as
+  -- long as no other thread can change what a plain load is about to read.
+  abbrev pub IsUnraced : DarwinProcess → Type 0
+  IsUnraced now =
+      (id : ThreadId) (address : ℕ) (label : Label) (next : DarwinProcess)
+      → LoadsPlainly now id address
+      → DarwinStep now label next
+      → is_advance_of id label ≡ false
+      → next.ended ≡ none
+      → seen_by next.memory id address ≡ seen_by now.memory id address
 
   pub record DarwinFairRun (may_hang : HangingCalls) {start : DarwinProcess} (run : DarwinRun start)
       : Type 0 where

@@ -36,7 +36,7 @@ Each applies the theorem to the signed file. It also runs the file's bytes in th
 
 **Launches.** They follow [XNU's stack layout](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c#L5484-L5604): null-terminated `argv` and `envp` vectors above SP, and the strings above those, perhaps after a gap. SP starts strictly below `argv`, because dyld has a frame of its own when it calls the entry code, and at least one page of the stack is left below it.
 
-**Memory.** A thread's stores wait in its buffer, as in [`RattleArm64`](../arm64/README.md). A call waits until they are in memory. A fair run lands every thread's oldest store in the end.
+**Memory.** A thread's stores wait in its buffer, as in [`RattleArm64`](../arm64/README.md). A call waits until they are in memory. A fair run lands every thread's oldest store in the end. Loads run in order here, while hardware may run a plain one early or late. [We assume](../arm64/README.md#what-is-assumed) that this shows only if another thread can change the bytes that such a load is about to read. `IsUnraced` says that none can: not with a store that lands or an atomic update, nor through the kernel or libSystem.
 
 **libSystem.** A call needs an aligned stack with 4,048 writable bytes below SP, and may overwrite them. It keeps what the calling convention saves, returns 64-bit registers, and a C `int` leaves the upper half of X0 undefined. A failed call writes `errno`, and may have filled its buffers.
 
@@ -50,16 +50,15 @@ Each applies the theorem to the signed file. It also runs the file's bytes in th
 
 ## What is proved
 
-[`runs_as`](src/Follows/Runs.antt) holds for every launch, every run and every thread. If the linker shows what `Links` asks for, then each thread that isn't asleep has a step, no page is both writable and executable, whatever the process shows is what its MIR may show, and every fair run is a fair run of the MIR. It goes through the machine of `RattleThreads`, which x86-64 also uses.
+[`runs_as`](src/Follows/Runs.antt) holds for every launch, every run and every thread. If the linker shows what `Links` asks for, then each thread that isn't asleep has a step, no thread races with a plain load, no page is both writable and executable, whatever the process shows is what its MIR may show, and every fair run is a fair run of the MIR. It goes through the machine of `RattleThreads`, which x86-64 also uses.
 
 [`executable_meets_claim`](src/Claim.antt) carries a verified program's contract over to its file. The [tests](tests/src/Zero.antt) apply it to `fn main() -> u8 { 0 }`, and show that the program can't compile to a file that starts with a store to null, a load from null, a store to code or an invalid instruction.
 
 ## Open obligations
 
-- [The memory model](../arm64/src/Memory.antt) lets a thread's plain stores reach memory out of order, but runs its loads in order. Hardware may also run a plain load early or late. That changes nothing in a program whose threads never conflict on a plain access, but the model has to say so: it should allow any behavior after such a conflict, and the proof should show that compiled code has none.
-- `Library` says what a compiled object file would have to meet, and takes its sections and exports as inputs. Stage 0 makes no object files, on x86-64 or here.
+`Library` says what a compiled object file would have to meet, and takes its sections and exports as inputs. Stage 0 makes no object files, on x86-64 or here.
 
-These stay, because they are facts about Apple's systems that no proof here can reach:
+What follows is trusted, because it is about Apple's systems, which no proof here can reach:
 
 - The kernel and dyld load a file as the model says, or not at all. AnTT doesn't check signatures, and doesn't see whether the system accepts one.
 - libSystem's functions do what `LibSystem` and `Process` say.

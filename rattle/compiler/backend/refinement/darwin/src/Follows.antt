@@ -20,4 +20,5 @@ pub mod Replies
 pub mod Endings
 pub mod Steps
 pub mod Progress
+pub mod Racing
 pub mod Runs

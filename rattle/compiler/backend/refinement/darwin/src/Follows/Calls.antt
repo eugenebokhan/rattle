@@ -31,8 +31,8 @@ use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Label, Task, UserStep, advancing, answered, begins, by_user, entered, enters, in_kernel,
     landing, other_step, with_bytes, with_task
-from RattleThreads.Runs use
-    IsSound, ProcessSteps, is_advance_of, one_more, stays, steps_append, then_steps
+from RattleThreads.Proofs.OwnSteps use OwnSteps, one_more, stays, steps_append, then_steps
+from RattleThreads.Runs use IsSound, is_advance_of
 from native.Bool use eqb, leb, of_all_below
 from std.Bool use Bool, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -85,7 +85,7 @@ mod _ (link : Links) where
       (before : Registers) (value : ℕ) (next : DarwinProcess) : Type 0 where
     pub labels : List Label
     pub now : SharedProcess link
-    pub steps : ProcessSteps link.host s labels now
+    pub steps : OwnSteps link.host id s labels now
     pub busy : Amid link left next now id
     pub service : Service
     pub result : ℤ
@@ -114,7 +114,7 @@ mod _ {link : Links} where
       → Worked link left s id before (after.x 0) next
       → preserves_aapcs64 before after ≡ true
       → ((address : ℕ) → junk address < 256)
-      → Followed link left s (advancing id) (record next {
+      → Followed link left s id (advancing id) (record next {
         tasks = assigned next.tasks id (ready after);
         memory.ram = with_bytes (room_below before) junk next.memory.ram;
       })
@@ -214,7 +214,7 @@ mod _ {link : Links} where
             let sound =
               is_sound link
                 (reaches reached
-                  (one_more id tied.agrees.both_go_on.1 stays (by_user its (begins none_there))))
+                  (one_more tied.agrees.both_go_on.1 stays (by_user its (begins none_there))))
                 tied.agrees.both_go_on.1 id in
             let (_, _, alone, _, _, _, _) = sound.instruction before [] (at_own s.tasks id _) in
             elim alone.may_run [
@@ -256,9 +256,9 @@ mod _ {link : Links} where
         → before.sp % 16 ≡ 0
         → own_service link.setup symbol before ≡ some service
         → found_in (seen_by s.memory id) service ≡ service
-        → ProcessSteps link.host s [ advancing id ] (kernel_state service)
+        → OwnSteps link.host id s [ advancing id ] (kernel_state service)
     has_entered no_row aligned asks plain =
-        then_steps id tied.agrees.both_go_on.1
+        then_steps tied.agrees.both_go_on.1
           (by_user its (
             subst
               (λ (it : Service).
@@ -283,7 +283,7 @@ mod _ {link : Links} where
         → before.sp % 16 ≡ 0
         → own_service link.setup symbol before ≡ some service
         → found_in (seen_by s.memory id) service ≡ service
-        → ProcessSteps link.host (kernel_state service) labels now
+        → OwnSteps link.host id (kernel_state service) labels now
         → now.tasks id ≡ in_kernel before service (answered result)
         → Amid link left next now id
         → is_present (next.tasks id) ≡ true

@@ -24,7 +24,7 @@ from RattleDarwinProcess.MachO use
     with_code_signature
 from RattleDarwinProcess.Process use
     DarwinFairRun, DarwinProcess, DarwinRun, DarwinSteps, Defined, HasWxFreePerms, IsDarwinStart,
-    alive_run_is_unkilled, snapshot
+    IsUnraced, alive_run_is_unkilled, snapshot
 from RattleDarwinProcess.Traces use
     HeldBeforeExit, before_exit, count_grows, count_in, no_exit_at_start, only_grows, same_parts
 from RattleDenotation.Operations use Builtin, abort, await_reply, on_world
@@ -72,6 +72,7 @@ pub record KeepsClaim {κ μ} (claim : Claim {κ, μ}) (seen : Snapshot) : Type 
 pub record RunsWell {κ μ} (source : Source) (claim : Claim {κ, μ}) (may_hang : HangingCalls)
     (launch : DarwinLaunch) (start : DarwinProcess) : Type (κ ⊔ μ) where
   pub is_defined : Defined launch start
+  pub is_unraced : (now : DarwinProcess) → DarwinSteps launch start now → IsUnraced launch now
   pub wx_free : (now : DarwinProcess) → DarwinSteps launch start now → HasWxFreePerms now
   -- The kernel keeps a table of descriptors, which starts as `launch.descriptors`.
   pub follows_table : (now : DarwinProcess)
@@ -384,6 +385,7 @@ mod _ {κ μ} (config : RuntimeConfig) (program : Program) (main : FunctionId) {
       → RunsWell source claim may_hang launch start
   runs_well {may_hang} start_unkilled on_darwin runs = record {
     is_defined = runs.is_defined;
+    is_unraced = runs.is_unraced;
     wx_free = runs.wx_free;
     follows_table = runs.follows_table;
     keeps = λ now reached.

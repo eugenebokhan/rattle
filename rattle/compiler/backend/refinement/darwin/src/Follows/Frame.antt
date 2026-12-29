@@ -3,15 +3,18 @@
 
 -- What one thread does leaves the others as they were.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from RattleArm64.Acting use patch_within
+from RattleArm64.Memory use patch_of
 from RattleArm64.Processor use arm64
+from RattleArm64.Step use Registers
 from RattleBehavior.Behavior use Ledger
 from RattleDarwinProcess.Dyld use PageProt, prot_none, prot_rw
 from RattleDarwinProcess.Follows.Links use Links, errno_cell
 from RattleDarwinProcess.Follows.Relation use
     Agrees, Paired, PairedIn, Reached, SharedProcess, Tied, area_of, both_run, both_sleep,
-    both_wait, claimed_stack, handle_cell, has_failed, is_known, is_present, is_sound, neither,
-    owns, was_woken
+    both_wait, claimed_stack, error_left, handle_cell, has_failed, is_known, is_present, is_sound,
+    neither, owns, was_woken
 from RattleDarwinProcess.Process use DarwinProcess, DarwinTask, absent
 from RattleDenotation.Platform use Event
 from RattleFunction.Proofs.Blocks use by_test
@@ -25,6 +28,7 @@ from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, []
 from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 pub by_thread : {A : Type 0} (id other : ThreadId) → (other ≡ id → A) → (¬ (other ≡ id) → A) → A
@@ -54,6 +58,12 @@ is_used writable free =
     grind_qf only (ap (λ (prot : PageProt). prot.readable) (sym free ∙ writable))
 
 mod _ (link : Links) where
+  pub in_errno : (before : Registers) (error : ℕ) {n : ℕ} (address : ℕ)
+      → patch_of (error_left link before error) address ≡ some n
+      → in_range (errno_cell link.launch before.tpidrro) address ≡ true
+  in_errno before error address is =
+      sym (patch_within (error_left link before error) address) ∙ rw is refl
+
   -- Where a thread's step can change memory, in a way that no other thread minds.
   pub data MayTouch (p : DarwinProcess) (s : SharedProcess link) (id : ThreadId) (address : ℕ)
       : Type 0 where
@@ -174,13 +184,14 @@ mod _ {link : Links} where
   paired_stays _ (both_sleep home sleeps empty) = both_sleep home sleeps empty
   paired_stays _ (was_woken home sleeps empty) = was_woken home sleeps empty
   paired_stays _ (both_wait home asked empty) = both_wait home asked empty
-  paired_stays same (has_failed {before = before} home runs asked empty valid fails filled error) =
-      let cell = link.launch.errno_of before.tpidrro in
-      let at : (i : ℕ) → i < 4 → _ ≡ _ =
-        λ i low. same (cell + i) (inr (grind_qf only (home.holds_errno, low))) in
+  paired_stays same
+        (has_failed {before = before} {error = error} home runs asked empty valid fails filled
+          tells) =
       has_failed home runs asked empty valid fails
         (λ address inside. same address (inl (grind_qf only inside)) ∙ filled address inside)
-        (grind_qf only (error, at 0 omega, at 1 omega, at 2 omega, at 3 omega))
+        λ address n is.
+          let here = in_errno link before error address is in
+          same address (inr (grind_qf only (home.holds_errno, here))) ∙ tells address n is
 
   -- A thread that is there is no unborn one.
   pub still_unborn :

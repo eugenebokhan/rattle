@@ -6,7 +6,6 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
 from RattleArm64.Step use Registers
-from RattleArm64.Words use read_congr, read_le
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwinProcess.Follows.Frame use
     Amid, at_other, at_own, by_thread, goes_quietly, its_buffer
@@ -29,7 +28,8 @@ from RattleThreads.Kernel use
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     copying, flushes, in_kernel, landing, other_step, with_action, with_bytes, with_task
-from RattleThreads.Runs use MayWrite, ProcessSteps, kernel_step, one_more
+from RattleThreads.Proofs.OwnSteps use OwnSteps, kernel_step, one_more
+from RattleThreads.Runs use MayWrite
 from native.Bool use eqb, ltb
 from native.List use get_or, length
 from std.Bool use false, true
@@ -116,9 +116,9 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       };
     }
 
-    pub has_written : ProcessSteps link.host s [ other_step, landing id ] written
+    pub has_written : OwnSteps link.host id s [ other_step, landing id ] written
     has_written =
-        one_more id busy.agrees.both_go_on.1
+        one_more busy.agrees.both_go_on.1
           (kernel_step busy.agrees.both_go_on.1 asked
             (Shared.copies piece (can_store s.memory id piece bytes) within))
           (flushes piece [] (
@@ -202,7 +202,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
     pub spoiled : SharedProcess link
     spoiled = written busy reached its empty spoils_room within_room junk_bytes
 
-    pub has_spoiled : ProcessSteps link.host s [ other_step, landing id ] spoiled
+    pub has_spoiled : OwnSteps link.host id s [ other_step, landing id ] spoiled
     unfolding spoiled
     has_spoiled = has_written busy reached its empty spoils_room within_room junk_bytes
 
@@ -227,16 +227,12 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
           (λ here. absurd (cc only (asked.apart address (sym (is_lent address) ∙ here), inside)))
           λ outside. rw outside refl
 
-    pub keeps_errno :
-        read_le 4 spoiled_ram (link.launch.errno_of before.tpidrro)
-        ≡ read_le 4 p.memory.ram (link.launch.errno_of before.tpidrro)
-    keeps_errno =
-        read_congr 4 (link.launch.errno_of before.tpidrro) spoiled_ram p.memory.ram λ i low.
-          let place = link.launch.errno_of before.tpidrro + i in
-          let here : in_range (errno_cell link.launch before.tpidrro) place ≡ true =
-            grind_qf only low in
-          by_test (in_range (room_below before) place)
-            (λ inside.
-              let apart = not_errno place (grind_qf only (sym (is_lent place) ∙ inside)) in
-              absurd (cc only (apart, here)))
-            λ outside. rw outside refl
+    pub keeps_errno : (address : ℕ)
+        → in_range (errno_cell link.launch before.tpidrro) address ≡ true
+        → spoiled_ram address ≡ p.memory.ram address
+    keeps_errno address here =
+        by_test (in_range (room_below before) address)
+          (λ inside.
+            let apart = not_errno address (grind_qf only (sym (is_lent address) ∙ inside)) in
+            absurd (cc only (apart, here)))
+          λ outside. rw outside refl

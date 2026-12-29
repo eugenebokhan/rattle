@@ -6,7 +6,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌
 use RattleArm64.Acting as Acting
 from RattleArm64.Acting use
-    Went, begun, in_parts, performed_alike, performed_keeps, performs, reads_are_let, reads_of
+    Went, begun, performed_alike, performed_keeps, performs, reads_are_let, reads_of
 from RattleArm64.Decode use decode
 from RattleArm64.Keeping use IsNext, effect_keeps
 from RattleArm64.Memory use Lands, early, in_order, performed
@@ -30,10 +30,12 @@ from RattleLanguage.Options use any, bind, is_some
 from RattleMachine.Proofs.Progress use by_option
 from RattleMemory.Memory use ThreadId
 from RattleThreads.Buffers use Buffered, Patch, Store, assigned, no_patch, patched
+from RattleThreads.Kernel use in_ranges
 use RattleThreads.Machine as Shared
 from RattleThreads.Machine use
     Label, ProcessStep, advancing, begins, by_user, flushes, flushes_early, landing, other_step
-from RattleThreads.Runs use is_advance_of, is_buffered, one_more, stays
+from RattleThreads.Proofs.OwnSteps use one_more, stays
+from RattleThreads.Runs use is_advance_of, is_buffered
 from native.Bool use eqb, leb
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], ◌++◌, ◌∷◌
@@ -100,8 +102,8 @@ mod _ {link : Links} where
     sound_once_begun :
         link.host.kernel.service_at before ≡ none → RattleThreads.Runs.IsSound link.host at_start id
     sound_once_begun serves =
-        is_sound link (reaches reached (one_more id alive stays (by_user its (begins serves))))
-          alive id
+        is_sound link (reaches reached (one_more alive stays (by_user its (begins serves)))) alive
+          id
 
     pub in_image :
         (word : ℕ) × (fetch_word link.host.image before.pc ≡ some word) × (decode word ≡ some instr)
@@ -120,10 +122,17 @@ mod _ {link : Links} where
               (link.code before.pc word fetched).1 in
             (word, fetched, rw (not_far, same_code tied.agrees fetched) at found)
 
+    -- The kernel does nothing about an instruction that has an effect.
+    pub serves_nothing :
+        {it : Effect} → effect instr before ≡ some it → link.host.kernel.service_at before ≡ none
+    serves_nothing is =
+        serves_code home.is_low.0 outside
+        ∙ rw (in_image.1, in_image.2) (no_trap {instr = instr} {r = before} is)
+
     pub runs_too : {it : Effect} {after : Registers} {memory : Buffered}
         → effect instr before ≡ some it
         → performed id it p.memory ≡ some (after, memory)
-        → Followed link left s
+        → Followed link left s id
             (advancing id)
             (record p { tasks = assigned p.tasks id (ready after); memory = memory })
     runs_too {it} {after} {memory} is done = record {
@@ -163,21 +172,18 @@ mod _ {link : Links} where
         fetched = in_image.1
 
         serves : link.host.kernel.service_at before ≡ none
-        serves =
-            serves_code home.is_low.0 outside
-            ∙ rw (fetched, in_image.2) (no_trap {instr = instr} {r = before} is)
+        serves = serves_nothing is
 
         sound : RattleThreads.Runs.IsSound link.host at_start id
         sound = sound_once_begun serves
 
         reads_known : (address : ℕ)
-            → in_parts (reads_of it) address ≡ true
+            → in_ranges (reads_of it) address ≡ true
             → is_known link s.mapped address ≡ true
         reads_known address here =
             let (rights, _, alone, _, _, _, _) =
               sound.instruction before [] (at_own s.tasks id _) in
-            let allowed =
-              Acting.is_permitted link.host s id alive before fetched in_image.2 is alone in
+            let allowed = Acting.is_permitted fetched in_image.2 is alone in
             let may = alone.can_read address (reads_are_let rights it address allowed here) in
             rw (at_own s.stable id s.mapped) at may
 
@@ -254,7 +260,9 @@ mod _ {link : Links} where
       → Tied link left p s
       → Reached link s
       → Lands p.memory id is_oldest memory
-      → Followed link left s (cond is_oldest (landing id) other_step) (record p { memory = memory })
+      → Followed link left s id
+          (cond is_oldest (landing id) other_step)
+          (record p { memory = memory })
   lands_too {left} {p} {s} {id} {memory = memory} tied reached lands = by_case lands
     where
       alive_now : s.ended ≡ none
@@ -288,7 +296,7 @@ mod _ {link : Links} where
             };
           })
           → ((other : ThreadId) → is_advance_of other label ≡ false)
-          → Followed link left s label (record p {
+          → Followed link left s id label (record p {
             memory = record {
               ram = patched patch p.memory.ram;
               buffers = assigned p.memory.buffers id queue;
@@ -297,7 +305,7 @@ mod _ {link : Links} where
       after_landing patch queue {label} buffered waits step quiet = record {
         labels = [ label ];
         now = _;
-        steps = one_more id alive_now stays step;
+        steps = one_more alive_now stays step;
         still_left = left;
         related = goes_on (record {
           agrees = busy.agrees;
@@ -354,7 +362,7 @@ mod _ {link : Links} where
 
       by_case : {is_oldest : Bool} {memory : Buffered}
           → Lands p.memory id is_oldest memory
-          → Followed link left s
+          → Followed link left s id
               (cond is_oldest (landing id) other_step)
               (record p { memory = memory })
       by_case (in_order oldest rest is) =

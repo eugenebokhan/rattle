@@ -29,7 +29,7 @@ from RattleMemory.Memory use ThreadId
 from RattleThreads.Machine use Host, Process, absent, ready, stack_above
 from RattleThreads.Proofs.Sharing.Invariant use HasBytes
 from RattleThreads.Runs use FollowsSource
-from std.Bool use false, true, ◌||◌
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map
 from std.Option use none, some
 from std.Path use ◌≡◌
@@ -37,8 +37,14 @@ from std.Path use ◌≡◌
 abbrev pub errno_cell : DarwinLaunch → (thread_pointer : ℕ) → Range
 errno_cell launch thread_pointer = range (launch.errno_of thread_pointer) 4
 
--- The next step of a wrapper whose call has failed. It reads only constants and `errno`, for which it
--- calls `___error`.
+-- What the wrapper of a failed call reads: constants, and its thread's `errno`.
+abbrev pub wrapper_reads :
+    (launch : DarwinLaunch) {abi : Abi} → Host (arm64 abi) → Registers → (address : ℕ) → Bool
+wrapper_reads launch host before address =
+    host.is_loaded address && not (host.is_loaded_writable address)
+    || in_range (errno_cell launch before.tpidrro) address
+
+-- The next step of a wrapper whose call has failed. It asks `___error` where `errno` is.
 pub data GoesOn (launch : DarwinLaunch) {abi : Abi} (host : Host (arm64 abi))
     (constant : (address : ℕ) → ℕ) (before : Registers) (error : ℕ) (r : Registers)
     (Then : Registers → Type 0) : Type 0 where
@@ -46,12 +52,7 @@ pub data GoesOn (launch : DarwinLaunch) {abi : Abi} (host : Host (arm64 abi))
       → fetch_word host.image r.pc ≡ some word
       → decode word ≡ some instr
       → effect instr r ≡ some (loads parts gives)
-      → permits
-          (plain
-            (λ a. host.is_loaded a || in_range (errno_cell launch before.tpidrro) a)
-            λ _. false)
-          (loads parts gives)
-        ≡ true
+      → permits (plain (wrapper_reads launch host before) λ _. false) (loads parts gives) ≡ true
       → ((bytes : ℕ → ℕ)
           → ((address : ℕ)
               → host.is_loaded address ≡ true

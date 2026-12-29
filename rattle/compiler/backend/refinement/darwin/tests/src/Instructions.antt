@@ -4,18 +4,23 @@
 -- Single instructions of a process, through its code, pages and store buffers.
 
 from Prim.Native.Nat use ℕ, ◌+◌
+from RattleArm64.Memory use in_order, waiting
+from RattleArm64.Step use Registers
+from RattleArm64.Syntax use a8, load_acquire
 from RattleArm64.Words use read_le
 from RattleDarwinProcess.Dyld use prot_ro
 from RattleDarwinProcess.Launch use first_registers, with_inputs
 from RattleDarwinProcess.Launchable use sample_table
-from RattleDarwinProcess.Process use DarwinProcess, init_process, ready
+from RattleDarwinProcess.Process use
+    DarwinProcess, IsUnraced, LoadsPlainly, init_process, lands, ready
 from RattleDarwinProcessTests.Files use test_exec_macho, test_image
 from RattleDarwinProcessTests.Launches use test_launch
 from RattleDarwinProcessTests.Running use Reached, advance, continue_from, instruction
 from RattleLanguage.Options use bind
+from RattleThreads.Buffers use assigned
 from native.Bool use eqb
 from native.List use length
-from std.Bool use cond
+from std.Bool use cond, true
 from std.List use [], flat_map, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use refl, ◌≡◌
@@ -24,14 +29,15 @@ abbrev cell : ℕ
 cell = test_exec_macho.data_seg.vmaddr
 
 -- It is about to run `word`, with the cell's address in X0, 7 in X1 and 19 in X2.
+abbrev at_cell : Registers
+at_cell = record (first_registers test_exec_macho test_launch) {
+  x = λ i. cond (eqb i 0) cell (cond (eqb i 1) 7 19);
+}
+
 abbrev running : (word : ℕ) → DarwinProcess
 running word =
     let file = record test_exec_macho { bytes = test_image word [ 0, 0, 0, 0 ] } in
-    record (init_process file test_launch) {
-      tasks = λ _. ready (record (first_registers file test_launch) {
-        x = λ i. cond (eqb i 0) cell (cond (eqb i 1) 7 19);
-      });
-    }
+    record (init_process file test_launch) { tasks = λ _. ready at_cell }
 
 -- X1 and X2 after it, how many stores wait, and the words at the cell and above it.
 abbrev Seen : Type 0
@@ -80,3 +86,34 @@ pub needs_every_byte :
     (seen (instruction test_launch guarded) ≡ none) × (after 0xf90003c1 ≡ none)
 unfolding sample_table with_inputs flat_map
 needs_every_byte = (refl, refl)
+
+-- Thread 0 is about to run `word`, and thread 1 has a store of 7 to the cell on its way.
+abbrev racing : (word : ℕ) → DarwinProcess
+racing word = record (running word) {
+  memory.buffers =
+      assigned (λ _. []) 1 [ waiting true (record { address = cell; size = 8; value = 7 }) ];
+}
+
+-- `ldr x1, [x0]` races with it. `ldar x1, [x0]` may be in the same place.
+pub plain_load_races : ¬ IsUnraced test_launch (racing 0xf9400001)
+unfolding sample_table with_inputs flat_map
+plain_load_races unraced = cc only (
+    unraced 0 cell _ _
+      (record {
+        before = _;
+        instr = _;
+        parts = _;
+        gives = _;
+        is_ready = refl;
+        found = refl;
+        is_load = refl;
+        is_read = refl;
+      })
+      (lands 1 true _ refl (in_order _ _ refl)) refl refl)
+
+pub acquire_is_no_plain_load : ¬ LoadsPlainly test_launch (racing 0xc8dffc01) 0 cell
+unfolding sample_table with_inputs flat_map
+acquire_is_no_plain_load load =
+    let same : load.before ≡ at_cell = cc only load.is_ready in
+    let instr : load.instr ≡ load_acquire a8 0 1 = cc only (rw same at load.found) in
+    cc only (rw (same, instr) at load.is_load)

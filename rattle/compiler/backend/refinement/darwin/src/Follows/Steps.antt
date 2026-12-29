@@ -23,6 +23,7 @@ from RattleDarwinProcess.Follows.Threads use
 from RattleDarwinProcess.Follows.Transfers use asks_too
 from RattleDarwinProcess.Follows.Waits use
     refuses_to_wait, skips, sleeps_too, stops_too, wakes_nobody_too, wakes_too
+from RattleDarwinProcess.Launch use DarwinLaunch
 from RattleDarwinProcess.LibSystem use preserves_aapcs64, returned_bits, room_below
 from RattleDarwinProcess.Process use
     Calls, DarwinProcess, DarwinStep, DarwinTask, Works, breaks_pipe, detaches, ends_process,
@@ -48,7 +49,7 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
       (preserved : preserves_aapcs64 before after ≡ true)
       (low_junk : (address : ℕ) → junk address < 256) where
     abbrev Returned : DarwinProcess → Type 0
-    Returned next = Followed link left s (advancing id) (record next {
+    Returned next = Followed link left s id (advancing id) (record next {
       tasks = assigned next.tasks id (ready after);
       memory.ram = with_bytes (room_below before) junk next.memory.ram;
     })
@@ -161,13 +162,28 @@ mod _ {link : Links} {left : ThreadId → ℕ} {p : DarwinProcess} {s : SharedPr
               (fails_too tied reached own event asked_so allowed fit junk fails
                 (ap (trunc (returned_bits row.result)) is ∙ same_value) preserved low_junk)
 
+-- The thread that a step is for, if any.
+abbrev pub actor_of : {launch : DarwinLaunch} {now next : DarwinProcess} {label : Label}
+    → DarwinStep launch now label next
+    → ThreadId
+actor_of (runs id _ _ _ _ _ _ _ _ _ _ _) = id
+actor_of (traps id _ _ _ _ _ _) = id
+actor_of (lands id _ _ _ _) = id
+actor_of (returns id _ _ _ _ _ _ _ _) = id
+actor_of (sleeps id _ _ _ _ _ _ _ _ _ _) = id
+actor_of (requests id _ _ _ _ _ _ _ _ _ _ _ _) = id
+actor_of (breaks_pipe id _ _ _ _ _ _ _) = id
+actor_of (ends_thread id _ _ _ _ _ _) = id
+actor_of (ends_process id _ _ _ _) = id
+actor_of (is_killed _) = 0
+actor_of (has_ended _ _) = 0
+
 pub step_follows :
     {link : Links} {left : ThreadId → ℕ} {p next : DarwinProcess} {s : SharedProcess link}
     {label : Label}
     → Tied link left p s
     → Reached link s
-    → DarwinStep link.launch p label next
-    → Followed link left s label next
+    → (step : DarwinStep link.launch p label next) → Followed link left s (actor_of step) label next
 step_follows tied reached (runs id before after instr it memory _ own found is _ done) =
     elim (both_are_ready tied own) [
       | inl (its, home) ↦ runs_too tied reached own its home found is done
