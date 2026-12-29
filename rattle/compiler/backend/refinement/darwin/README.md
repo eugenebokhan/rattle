@@ -43,7 +43,7 @@ The [stack check](../../../../bootstrap/arm64/proof/src/StackProbe.antt) subtrac
 
 The entry code then ignores `SIGPIPE`, as Linux's does. In the model, that signal may otherwise kill the process at any call it is waiting for, so without this step a write to a closed pipe would end the program instead of failing.
 
-The model assumes the three pthread calls succeed on entry and report the mapped stack bounds. It leaves libSystem’s own stack use unspecified.
+The model assumes the three pthread calls succeed on entry and report the mapped stack bounds. To the shared contract, asking for the current thread claims its stack, the other two calls concern only the thread itself, and ignoring `SIGPIPE` is the last thing that startup sets up.
 
 For a safe MIR program, [`initial`](../../../../bootstrap/arm64/proof/src/InitialMemory.antt) places the static variables at their linked addresses and the input arrays at their launch addresses. [`main_memory`](../../../../bootstrap/arm64/proof/src/StaticBytes.antt) proves that the blocks are disjoint, lie outside the call stack and have the permissions MIR needs. Every initialized byte agrees with RAM, including zero-filled storage and relocated pointers. Uninitialized bytes may have any value.
 
@@ -56,6 +56,8 @@ With enough stack space, [`runs_main`](../../../../bootstrap/arm64/proof/src/Mai
 For a ready thread in a live process, [`instruction_step`](src/Instructions.antt) requires a matching instruction fetch outside the library trampolines and Darwin permissions for the accesses the processor allows. With a drained buffer the thread can advance. Even with earlier stores pending, each `advancing` step by that thread matches a processor step using the bytes the thread sees. Atomic updates require both read and write permission. If an exclusive store discards its status in `WZR`, the [memory effect](tests/src/Lib.antt) distinguishes success from failure.
 
 [`execute`](../../../../bootstrap/arm64/proof/src/Main.antt) constructs one such path from the function proof’s `Executes` contract. It can flush pending stores in order first. The same module proves that a matching instruction or any permitted flush by that thread preserves executable bytes, import slots, stack bounds, the event trace and the resource ledger. It assumes no pending store targets a read-only byte and no page is both writable and executable. Startup establishes both facts.
+
+The launch model also trusts two facts about dyld and libpthread. Dyld has a frame of its own when it calls the entry code, so SP starts strictly below `argv`. The main thread's stack is apart from the 8 KiB below `TPIDRRO_EL0`, where libpthread keeps the stack that it gives a thread.
 
 The [launch model](src/Process.antt) follows [XNU’s stack layout](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c#L5484-L5604). It assumes adjacent null-terminated `argv` and `envp` vectors above SP, followed by a possibly separate block of consecutive argument and environment strings. `argv_word`, `envp_word` and `string_byte` prove what the process reads there. The smoke tests inspect all six bounds at `main` with both lists empty, either list empty, and both populated.
 

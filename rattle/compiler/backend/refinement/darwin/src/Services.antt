@@ -14,11 +14,12 @@ from RattleBehavior.Behavior use exited, overflowed, panicked
 from RattleDarwin.Rows use DarwinRow
 from RattleDarwin.SystemCalls use is_valid_result
 from RattleDarwinProcess.Dyld use
-    LibSysSym, TrampolineTable, stack_addr, stack_extent, sym_exit, sym_mmap, sym_munmap,
-    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, thread_self
+    LibSysSym, TrampolineTable, sym_exit, sym_mmap, sym_munmap, sym_pthread, sym_pthread_create,
+    sym_pthread_detach, sym_pthread_exit, sym_signal, thread_self
 from RattleDarwinProcess.LibSystem use
-    asked_by, holds_words, is_anonymous_map, map_failed, posix_row_of, preserves_aapcs64,
-    result_value, returned_bits, thread_value, wait_call, wake_call, wakes_every
+    asked_by, holds_words, is_anonymous_map, map_failed, own_stack_end, posix_row_of,
+    preserves_aapcs64, result_value, returned_bits, sig_ign, sigpipe, thread_value, wait_call,
+    wake_call, wakes_every
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleFunction.Processor use Image
 from RattleIntegers.Integer use negsuc, pos, ℤ
@@ -27,7 +28,7 @@ from RattleLanguage.Options use bind, only_if, ◌>>=◌
 from RattleThreads.Buffers use IsPlain, lets_write
 from RattleThreads.Kernel use
     Kernel, Service, Transfer, claims_stack, ends_process, ends_thread, finds_transfer, maps,
-    pauses, sets_up, starts_thread, unmaps, waits, wakes, yields
+    pauses, sets_up, starts_thread, unmaps, waits, wakes
 from native.Bool use eqb, leb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -44,29 +45,30 @@ transfer_at row r bytes =
 
 -- What stays fixed around the calls: Darwin's choices at launch, and two facts of the linked code.
 pub record Setup : Type 0 where
-  pub main_stack : Range
+  pub main_stack : Range  -- what the main thread may use, below what the launch put there
+  pub known_stack : Range  -- all of that thread's stack, as libpthread tells it
   pub handle_of : (thread_pointer : ℕ) → ℕ
   pub new_handle : ℕ  -- where `_pthread_create` leaves a thread's id, which nobody reads
   pub failure_size : DarwinRow → ℕ
 
--- Libpthread puts the stack that it gives a thread right below what TPIDRRO points to.
 abbrev pub is_on_own_stack : Registers → Bool
-is_on_own_stack r = in_range (range (r.tpidrro - 8192) 8192) r.sp
+is_on_own_stack r = in_range (own_stack_end r.tpidrro) r.sp
 
 abbrev pub passes_own : Setup → Registers → Bool
 passes_own setup r = eqb (r.x 0) (setup.handle_of r.tpidrro)
 
--- The entry code asks for its own stack before anything else. The first of its questions stands for
--- the claim of that stack, and the second for the settings that Linux needs and Darwin does not.
+-- The entry code first asks who it is, which stands for the claim of its stack. That it ignores a
+-- signal, which it does last, stands for the settings that a process needs before its first transfer.
 abbrev pub own_service : Setup → LibSysSym → Registers → Option Service
 own_service _ sym_mmap r =
     only_if (is_anonymous_map r && eqb (r.x 2) 3 && ltb 0 (r.x 1)) (maps (r.x 1))
 own_service _ sym_munmap r =
     only_if (eqb (r.x 0 % darwin_page_size) 0 && ltb 0 (r.x 1)) (unmaps (range (r.x 0) (r.x 1)))
-own_service _ (sym_pthread thread_self) r = some (cond (is_on_own_stack r) pauses yields)
-own_service setup (sym_pthread stack_addr) r =
-    only_if (passes_own setup r) (claims_stack (setup.main_stack.start - 4096))
-own_service setup (sym_pthread stack_extent) r = only_if (passes_own setup r) (sets_up (range 0 0))
+own_service setup (sym_pthread thread_self) r =
+    some (cond (is_on_own_stack r) pauses (claims_stack (setup.main_stack.start - 4096)))
+own_service setup (sym_pthread _) r = only_if (passes_own setup r) pauses
+own_service _ sym_signal r =
+    only_if (eqb (trunc 32 (r.x 0)) sigpipe && eqb (r.x 1) sig_ign) (sets_up (range 0 0))
 own_service setup sym_pthread_create r =
     only_if (eqb (r.x 0) setup.new_handle && eqb (r.x 1) 0 && eqb (r.x 2 % 4) 0) starts_thread
 own_service setup sym_pthread_detach r = only_if (is_on_own_stack r && passes_own setup r) pauses
@@ -86,10 +88,11 @@ trap_service _ = none
 abbrev pub OwnAnswer : Setup → LibSysSym → (before : Registers) (result : ℤ) (returned : ℕ) → Type 0
 OwnAnswer _ sym_mmap _ (pos start) returned = returned ≡ start
 OwnAnswer _ sym_mmap _ (negsuc _) returned = returned ≡ map_failed
-OwnAnswer setup (sym_pthread stack_addr) _ result returned =
-    (result ≡ negsuc 21) × (returned ≡ end_of setup.main_stack)
+OwnAnswer setup (sym_pthread thread_self) before result returned =
+    (is_on_own_stack before ≡ false → result ≡ negsuc 21)
+    × (returned ≡ setup.handle_of before.tpidrro)
 OwnAnswer setup (sym_pthread query) before _ returned =
-    returned ≡ thread_value query (setup.handle_of before.tpidrro) setup.main_stack
+    returned ≡ thread_value query (setup.handle_of before.tpidrro) setup.known_stack
 -- A C `int` leaves the upper half of X0 undefined.
 OwnAnswer _ sym_pthread_create _ (pos zero) _ = ⊥
 OwnAnswer _ sym_pthread_create _ (pos (suc _)) returned = trunc 32 returned ≡ 0

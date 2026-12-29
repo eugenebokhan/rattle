@@ -38,8 +38,8 @@ from RattleDarwinProcess.LibSystem use
     AbortCallEffect, ErrorCallEffect, ExitCallEffect, IgnorePipeEffect, MmapOutcome,
     MprotectOutcome, MunmapEffect, PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect,
     PthreadExitEffect, PthreadQueryEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
-    WaitCall, can_call_libsystem, is_anonymous_map, may_wait, posix_row_of, prepare_call, sigpipe,
-    valid_call_stack, wait_call, wake_call, wakes_every
+    WaitCall, can_call_libsystem, is_anonymous_map, may_wait, own_stack_end, posix_row_of,
+    prepare_call, sigpipe, valid_call_stack, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -90,10 +90,11 @@ abbrev vector_size : List (List ℕ) → ℕ
 vector_size strings = 8 * (length strings + 1)
 
 -- Both pointer vectors end in a null word. Apple-specific pointers and the
--- executable path can occupy the gap before the first argument string.
+-- executable path can occupy the gap before the first argument string. Below
+-- the first vector, dyld has a frame of its own when it calls the entry code.
 abbrev input_layout : DarwinLaunch → Bool
 input_layout launch =
-    leb launch.sp_init launch.argv_addr
+    ltb launch.sp_init launch.argv_addr
     && eqb (launch.argv_addr % 8) 0
     && eqb (launch.argv_addr + vector_size launch.args) launch.envp_addr
     && leb (launch.envp_addr + vector_size launch.env) launch.strings_addr
@@ -148,6 +149,7 @@ is_valid_launch dest f launch =
     && outside_image errno
     && not (overlap errno stack_r)
     && not (overlap errno guard_r)
+    && not (overlap (own_stack_end launch.tls_base) stack_r)
     && eqb (launch.errno_addr % 4) 0
     && leb (2 ^ 32) launch.errno_addr
     && leb (launch.errno_addr + 4) (2 ^ 47 - darwin_page_size)
@@ -346,14 +348,15 @@ mod _ (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
       → in_range (slid_range launch.slide f.text) a
           || in_range (slid_range launch.slide f.data_const) a
         ≡ true
-      → ((init_process f launch).perms a).writable ≡ false
+      → let perms = (init_process f launch).perms a in
+        (perms.readable ≡ true) × (perms.writable ≡ false)
   sealed_read_only a part =
       let text : in_range (slid_range launch.slide f.text) a ≡ true
           ⊎ in_range (slid_range launch.slide f.data_const) a ≡ true =
         grind_qf only part in
       elim text [
-        | std.Logic.inl here ↦ grind_qf only (here, valid)
-        | std.Logic.inr here ↦ grind_qf only (here, valid)
+        | std.Logic.inl here ↦ (grind_qf only (here, valid), grind_qf only (here, valid))
+        | std.Logic.inr here ↦ (grind_qf only (here, valid), grind_qf only (here, valid))
       ]
 
   pub loaded_byte : (off : ℕ)

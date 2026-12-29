@@ -12,6 +12,7 @@ from RattleArm64.Processor use in_image, not_outside
 from RattleArm64.Rights use SameOutside, Within, may_run_more, steps_as_few
 from RattleArm64.Step use Registers, fetch_word
 from RattleDarwinProcess.MachO use darwin_page_size
+from RattleDarwinProcess.Process use init_process
 from RattleDarwinProcess.Services use Setup, call_room, darwin_kernel, gone_back, on_the_way, spoils
 from RattleFunction.Processor use Cpu, Processor, Rights, plain
 from RattleFunction.Proofs.Blocks use by_test
@@ -23,7 +24,7 @@ from RattleMiniArm64.Directory use Sizes, in_pages_16k, marker_offset, start_of
 from RattleMiniArm64.Program use usual_config
 from RattleMiniArm64.Runtime use locals_bytes, stack_overhead
 from RattleMiniArm64Proof.Host use mini_abi
-from RattleMiniArm64Proof.Linker use Loaded, base, cpu, host
+from RattleMiniArm64Proof.Linker use Loaded, base, cpu, file, host
 from RattleMiniArm64Proof.Main use is_low
 from RattleMiniArm64Proof.Services use Carries, Finished, setting_with, whole_stack
 from RattleMiniArm64Proof.SystemCalls use failure_size
@@ -42,6 +43,7 @@ from std.Path use refl, ◌∙◌, ◌≡◌
 abbrev pub setup : Loaded → Setup
 setup link = record {
   main_stack = whole_stack link;
+  known_stack = (init_process (file link) link.launch).loaded.stack;
   handle_of = link.launch.handle_of;
   new_handle = base link + start_of link.hints.sizes Tables;
   failure_size = failure_size;

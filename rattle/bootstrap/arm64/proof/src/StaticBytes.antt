@@ -49,8 +49,9 @@ from RattleMiniArm64Proof.InputBytes use Matches, inputs_match
 from RattleMiniArm64Proof.InputLoop use outside_bounds
 from RattleMiniArm64Proof.LaunchBytes use has_bytes
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, checked, core, data_table_byte, data_table_byte_none, data_table_byte_some, entry,
-    entry_contents, file, host, is_table_entry, of_static, table_entry_datum, zero_byte
+    Loaded, base, checked, core, data_end, data_table_byte, data_table_byte_none,
+    data_table_byte_some, entry, entry_contents, file, host, image_start, is_table_entry, of_static,
+    table_entry_datum, zero_byte
 from RattleMiniArm64Proof.MemoryMap use
     Mapped as MemoryMap, outside_errno, well_formed, without_errno
 from RattleMiniArm64Proof.Relocations use
@@ -315,9 +316,10 @@ mod _ (link : Loaded) where
     sealed a part =
         let range : (base link ≤ a) × (a < base link + start_of hints.sizes Data) =
           grind_qf only part in
-        let read : (p.perms a).readable ≡ true = grind_qf only (part, link.valid) in
-        (grind_qf only (range, link.valid), grind_qf only (range, link.valid), range.1, read,
-          sealed_read_only link.dest (file link) link.launch link.valid a part)
+        let start = image_start link.dest (file link) link.launch link.valid in
+        let end = data_end link.dest (file link) link.launch link.valid in
+        let sealed = sealed_read_only link.dest (file link) link.launch link.valid a part in
+        (omega only (range, start), omega only (range, end), range.1, sealed.0, sealed.1)
 
     data_byte_bounds : (a : ℕ)
         → in_range (slid_range link.launch.slide (file link).data_seg) a ≡ true

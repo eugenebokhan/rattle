@@ -28,7 +28,7 @@ from RattleDarwinProcess.Process use
 from RattleFunction.Function use CallSite
 from RattleFunction.Processor use Image, Processor, function
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleLanguage.Layout use Layout
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
@@ -92,7 +92,7 @@ from native.Bool use eqb
 from native.List use get_elem?, get_or, length, length-append, length-replicate, replicate
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, ap₂, fun_ext, refl, subst, sym, ◌∙◌, ◌≡◌
 
@@ -622,10 +622,31 @@ pub record Loaded : Type 0 where
       → a < darwin_page_size + hints.sizes.text
       → get_or published a 0 ≡ get_or (bytes_from_pieces pieces) a 0
 
-data_end : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
+pub image_start : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
+    → is_valid_launch dest f launch ≡ true
+    → let base = launch.slide + f.text.vmaddr in
+      (darwin_page_size ≤ base) × (base % darwin_page_size ≡ 0)
+image_start _ _ _ valid = (grind_qf only valid, grind_qf only valid)
+
+pub data_end : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
     → is_valid_launch dest f launch ≡ true
     → launch.slide + f.data_seg.vmaddr + f.data_seg.vmsize ≤ 2 ^ 47 - darwin_page_size
 data_end _ _ _ valid = grind_qf only valid
+
+-- Each segment lies on one side of all of the main thread's stack.
+abbrev IsOffStack : MachOFile → DarwinLaunch → (segment : Range) → Type 0
+IsOffStack f launch segment =
+    (end_of segment ≤ (init_process f launch).loaded.stack.start)
+    ⊎ (launch.stack_top ≤ segment.start)
+
+pub segments_off_stack : (dest : Destination) (f : MachOFile) (launch : DarwinLaunch)
+    → is_valid_launch dest f launch ≡ true
+    → IsOffStack f launch (slid_range launch.slide f.text)
+      × IsOffStack f launch (slid_range launch.slide f.data_const)
+      × IsOffStack f launch (slid_range launch.slide f.data_seg)
+      × (init_process f launch).loaded.stack.start < launch.stack_top
+segments_off_stack _ _ _ valid =
+    (grind_qf only valid, grind_qf only valid, grind_qf only valid, grind_qf only valid)
 
 -- Only descriptors and tables in Data are exposed as immutable relocated bytes.
 abbrev pub is_table_entry : Item → Bool

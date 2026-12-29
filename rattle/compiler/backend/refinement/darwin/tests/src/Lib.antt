@@ -620,7 +620,7 @@ test_launch = record {
   argv_addr = 0x170007ff0;
   envp_addr = 0x170007ff8;
   strings_addr = 0x170008000;
-  sp_init = 0x170007ff0;
+  sp_init = 0x170007fe0;
   table = test_table;
   open_fds = λ _. false;
   ignores_pipe = false;
@@ -661,11 +661,12 @@ input_arrays = (refl, refl, refl, refl, refl, refl, refl, refl)
 pub rejects_invalid_inputs :
     let valid = is_valid_launch Destination.device test_exec_macho in
     (valid (record with_args { envp_addr = 1 }) ≡ false)
-    × (valid (record with_args { sp_init = with_args.argv_addr + 16 }) ≡ false)
+    × (valid (record with_args { sp_init = with_args.argv_addr }) ≡ false)
+    × (valid (record with_args { tls_base = with_args.stack_top + 4096 }) ≡ false)
     × (valid (record with_args { strings_addr = with_args.envp_addr + 8 }) ≡ false)
     × (valid (record with_args { strings_addr = with_args.stack_top - 6 }) ≡ false)
 unfolding test_table flat_map matches_executable_bytes
-rejects_invalid_inputs = (refl, refl, refl, refl)
+rejects_invalid_inputs = (refl, refl, refl, refl, refl)
 
 -- A valid LC_MAIN asking for two pages cannot launch on the one-page stack.
 pub rejects_small_stack :

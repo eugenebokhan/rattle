@@ -633,7 +633,7 @@ smoke_launch scenario =
       -- Exercise equality in the startup stack check on a full run.
       sp_init = elim scenario [
         | valid_dup ↦ base_launch.stack_top - main_stack_size + stack_size + reserve
-        | _ ↦ base_launch.stack_top - 128
+        | _ ↦ base_launch.stack_top - 144
       ];
       open_fds = λ fd. elim scenario [
         | closed_stdout ↦ eqb fd 0 || eqb fd 2

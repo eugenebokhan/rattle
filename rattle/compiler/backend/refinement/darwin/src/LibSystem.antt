@@ -301,6 +301,11 @@ thread_value thread_self handle _ = handle
 thread_value stack_addr _ stack = end_of stack
 thread_value stack_extent _ stack = stack.size
 
+-- Libpthread puts the stack that it gives a thread right below what TPIDRRO points to. The main
+-- thread's stack is elsewhere.
+abbrev pub own_stack_end : (thread_pointer : ℕ) → Range
+own_stack_end thread_pointer = range (thread_pointer - 8192) 8192
+
 pub record PthreadQueryEffect (query : PthreadQuery) (before after : Registers) (handle : ℕ)
     (stack : Range) : Type 0 where
   pub abi : preserves_aapcs64 before after ≡ true

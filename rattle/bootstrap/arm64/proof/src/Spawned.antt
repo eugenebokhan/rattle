@@ -477,7 +477,7 @@ mod _ (link : Loaded) (others : Build (cpu link)) (address size : ℕ)
                       let (asks, resumes) =
                         pausing is outside settled.kept settled.tpidrro made_detach refl
                           (λ r on_own x0 own.
-                            rw (on_own, x0, answer, same_area, own) (grind_qf only tt))
+                            rw (on_own, x0, answer.1, same_area, own) (grind_qf only tt))
                           λ last _ _ settled_last placed_last _ _.
                             calls {n = n} outside settled_last (told_stays settled_last told)
                               is_described is_public placed_last in

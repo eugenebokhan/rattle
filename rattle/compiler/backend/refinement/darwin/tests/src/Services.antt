@@ -13,7 +13,7 @@ from RattleDarwin.SystemCalls use darwin_row
 from RattleDarwinProcess.Dyld use
     LibSysSym, stack_addr, stack_extent, sym_exit, sym_mmap, sym_os_sync_wait,
     sym_os_sync_wait_timeout, sym_os_sync_wake_all, sym_os_sync_wake_any, sym_pthread,
-    sym_pthread_create, sym_pthread_detach, sym_pthread_exit, thread_self
+    sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_signal, thread_self
 from RattleDarwinProcess.LibSystem use efault, eintr, einval, enomem, preserves_aapcs64, wait_errors
 from RattleDarwinProcess.Services use
     OwnAnswer, Setup, call_room, gone_back, own_service, spoils, transfer_at, trap_service
@@ -22,7 +22,7 @@ from RattleLanguage.Bytes use range
 from RattleLanguage.Options use bind
 from RattleThreads.Kernel use
     Service, Transfer, claims_stack, ends_process, ends_thread, maps, pauses, sets_up,
-    starts_thread, waits, wakes, yields
+    starts_thread, waits, wakes
 from RattleThreads.Operands use path_size
 from native.Bool use eqb
 from native.List use get_or
@@ -106,7 +106,8 @@ accept_needs_enough_room = refl
 
 abbrev setup : Setup
 setup = record {
-  main_stack = range 0x104000 0x800000;
+  main_stack = range 0x104000 0x7f0000;
+  known_stack = range 0x104000 0x800000;
   handle_of = λ thread_pointer. thread_pointer + 77;
   new_handle = 0x60000;
   failure_size = λ _. 0;
@@ -121,11 +122,21 @@ asks_as_new symbol words = own_service setup symbol (record (passing words) { tp
 pub own_calls :
     (asks sym_mmap [ 0, 5, 3, 0x1002, 2 ^ 64 - 1, 0 ] ≡ some (maps 5))
     × (asks sym_mmap [ 0, 5, 7, 0x1002, 2 ^ 64 - 1, 0 ] ≡ none)
-    × (asks (sym_pthread stack_addr) [ 77 ] ≡ some (claims_stack 0x103000))
+    × (asks (sym_pthread thread_self) [] ≡ some (claims_stack 0x103000))
+    × (asks (sym_pthread stack_addr) [ 77 ] ≡ some pauses)
     × (asks (sym_pthread stack_addr) [ 78 ] ≡ none)
-    × (asks (sym_pthread stack_extent) [ 77 ] ≡ some (sets_up (range 0 0)))
+    × (asks sym_signal [ 2 ^ 32 + 13, 1 ] ≡ some (sets_up (range 0 0)))
+    × (asks sym_signal [ 13, 0 ] ≡ none)
+    × (asks sym_signal [ 15, 1 ] ≡ none)
     × (asks sym_exit [ 298 ] ≡ some (ends_process (exited 42)))
-own_calls = (refl, refl, refl, refl, refl, refl)
+own_calls = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The stack that libpthread tells of also holds what the launch put there.
+pub tells_of_the_whole_stack :
+    OwnAnswer setup (sym_pthread stack_addr) (passing [ 77 ]) (pos 0) 0x904000
+    × OwnAnswer setup (sym_pthread stack_extent) (passing [ 77 ]) (pos 0) 0x800000
+    × ¬ OwnAnswer setup (sym_pthread thread_self) (passing []) (negsuc 13) 77
+tells_of_the_whole_stack = (refl, refl, λ it. grind_qf only (it.0 refl))
 
 pub sleeping_calls :
     (asks sym_os_sync_wait_timeout [ 0x9000, 2 ^ 32 + 7, 4, 0, 32, 100 ]
@@ -139,14 +150,13 @@ sleeping_calls = (refl, refl, refl, refl)
 pub thread_calls :
     (asks sym_pthread_create [ 0x60000, 0, 0x4000, 5 ] ≡ some starts_thread)
     × (asks sym_pthread_create [ 0x60008, 0, 0x4000, 5 ] ≡ none)
-    × (asks (sym_pthread thread_self) [] ≡ some yields)
     × (asks_as_new (sym_pthread thread_self) [] ≡ some pauses)
     × (asks_as_new sym_pthread_detach [ 0x9000 + 77 ] ≡ some pauses)
     × (asks_as_new sym_pthread_detach [ 77 ] ≡ none)
     × (asks sym_pthread_detach [ 77 ] ≡ none)
     × (asks_as_new sym_pthread_exit [ 0 ] ≡ some ends_thread)
     × (asks sym_pthread_exit [ 0 ] ≡ none)
-thread_calls = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+thread_calls = (refl, refl, refl, refl, refl, refl, refl, refl)
 
 -- The upper half of a C `int` says nothing about whether a thread started.
 pub only_the_int_counts :
