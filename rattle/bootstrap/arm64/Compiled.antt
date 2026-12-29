@@ -13,7 +13,7 @@ from RattleFunction.Function use Implements
 from RattleMiniArm64.Directory use end_of_image, file_end
 from RattleMiniArm64.Linker use bytes_from_pieces
 from RattleMiniArm64.MachO use payload
-from RattleMiniArm64Proof.Entering use linked_implements, supported
+from RattleMiniArm64Proof.Entering use linked_implements
 from RattleMiniArm64Proof.Execution use Begins, from_entry
 from RattleMiniArm64Proof.Linker use Built, Loaded, cpu, executable, host
 from RattleMiniArm64Proof.Main use runs_main
@@ -57,28 +57,6 @@ mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch
   abbrev main_program : Loaded
   main_program = quieted program
 
-  covers_bodies : (loaded : LoadedData main_program)
-      → supported main_program (has_tables main_program loaded) ≡ true
-  unfolding RattleMini.Control.plan_for RattleMini.Control.size_for RattleMini.Control.storage_at
-      RattleMini.Objects.alignment RattleMini.Objects.element RattleMini.Objects.advance
-      RattleMini.Objects.field RattleMini.Operands.write RattleMini.Objects.move
-      RattleMini.Control.homes_from RattleMini.Control.plan_with RattleMini.Control.in_group
-      RattleMini.Control.in_groups RattleMini.Simple.simple RattleMini.Simple.evaluate
-      RattleMini.Operands.local RattleMini.Statements.Scalars.computed RattleMini.Operands.read
-      RattleMini.Objects.get RattleMini.Objects.set RattleMini.Objects.size
-      RattleMini.Layouts.extent RattleMini.Layouts.find_field RattleMini.Layouts.arrangement
-      RattleMini.Settled.settled RattleMini.Layouts.level RattleMini.Simple.run_intrinsic
-      RattleMini.Operands.place RattleMini.Operands.read_word RattleMini.Operands.item_address
-      RattleMini.Linker.Directory.places RattleMini.Linker.Directory.look_up
-      RattleMini.Linker.Directory.hash RattleMini.Linker.Directory.same_item
-      RattleMini.Linker.Directory.compare_items Rattle.base.specs.Item.child_id
-      RattleMini.Operands.unless_among RattleMini.Operands.source RattleMini.Operands.type_of
-      RattleMini.Operands.table RattleMini.Operands.callee_pointer RattleMini.Operands.callee_code
-      RattleMini.Objects.build RattleMini.Objects.write_fields RattleMini.Objects.set_tag
-      RattleMini.Objects.fill_array RattleMini.Objects.get_variant RattleMini.Objects.runs
-      RattleMini.Objects.look_up
-  covers_bodies _ = refl
-
   abbrev pub Contract : Type 1
   Contract =
       LoadedData program
@@ -97,9 +75,10 @@ mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch
       let started = startup program moved in
       let main_loaded = data_loaded main_program preserved in
       let memory = main_memory main_program main_loaded in
+      let setting = (host main_program).setting in
       let implements =
-        linked_implements main_program (has_tables main_program main_loaded)
-          (covers_bodies main_loaded) in
+        linked_implements main_program (has_tables main_program main_loaded) setting.stack
+          setting.thread_pointer in
       (loaded, listed, moved, started, memory, implements,
         from_entry main_program refl
           (runs_main main_program (enters_main program started) memory implements))

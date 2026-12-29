@@ -1,0 +1,111 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The linker gives the thread locals no more room than MIR says that they need.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.link.specs.Internal.Sections use section_of
+from Rattle.link.specs.Lemmas.Lists use All-map_iff
+from Rattle.link.specs.Link use is_thread_local, locals_footprint, slot_size, suits
+from Rattle.link.types use ThreadLocals
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use Start, contents-Contents as Kinds
+from Rattle.runtime_theory.specs.Lemmas.Memory.Locals use FitsRoom, needed_size
+from RattleBehavior.Locals use LocalsNeed
+from RattleLemmas.Quantifiers use AllPairs
+from RattleMini.Item use Item, local_item, routine_item
+from RattleMini.Linker.Directory use Entry, places
+from RattleMini.Symbols use symbol_at
+from RattleMiniArm64.Directory use offset_of
+from RattleMiniArm64.Linker use macho
+from RattleMiniArm64.Program use define, runtime_or_nothing
+from RattleMiniArm64Proof.Linker use Loaded, checked
+from RattleMiniProof.Data.Statics use local_fits
+from RattleMiniProof.Link.Claim use definition_for
+from RattleMiniProof.Link.Entries use entries_in
+from RattleMiniProof.Link.Items use locals_fill, sum_of_map
+from RattleMiniProof.Link.Origins use has_symbol, origin
+from RattleMiniProof.Link.Program use AllPairs-map
+from RattleMiniProof.Link.Slots use IsFine
+from native.List use get_or
+from std.Bool use cond, true
+from std.List use List, map
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+is_local :
+    (contents : Contents) → ThreadLocals ≡ section_of contents → is_thread_local contents ≡ true
+is_local (Kinds.ThreadLocal _ _) _ = refl
+is_local (Kinds.Constant _) never = absurd (grind_qf only never)
+is_local _ never = absurd (cc only never)
+
+only_locals : (item : Item) (offset : ℕ) (contents : Contents)
+    → is_thread_local contents ≡ true
+    → suits (symbol_at item offset) contents ≡ true
+    → (id : ℕ) × (item ≡ local_item id)
+only_locals (local_item id) _ _ _ _ = (id, refl)
+only_locals (routine_item Start) _ (Kinds.ThreadLocal _ _) _ never = absurd (cc only never)
+only_locals _ _ (Kinds.ThreadLocal _ _) _ never = absurd (grind_qf only never)
+only_locals _ _ _ never _ = absurd (cc only never)
+
+mod _ (link : Loaded) where
+  abbrev runtime : Unit {0} → List Definition
+  runtime = runtime_or_nothing link.source link.ids link.hints
+
+  abbrev make : Item → (offset : ℕ) → Option Contents
+  make = define link.source link.ids (places link.hints)
+
+  abbrev definition : Entry → Definition
+  definition = definition_for link.hints runtime make
+
+  abbrev locals : List Definition
+  locals = map definition (entries_in link.hints ThreadLocals)
+
+  fits : (at : Entry)
+      → IsFine link.hints runtime make (macho link.hints) ThreadLocals at
+      → FitsRoom link.source.declarations (definition at)
+  unfolding define
+  fits at fine =
+      let named = has_symbol link.hints runtime make at (definition at) fine.is_defined in
+      let is_one = is_local (definition at).contents fine.in_section in
+      let (id, is) =
+        only_locals at.item at.offset (definition at).contents is_one
+          (rw named at fine.suits_symbol) in
+      let from = origin link.hints runtime make at (definition at) fine.is_defined in
+      elim from [
+        | inl (taken, _) ↦ absurd (cc only (rw is at taken))
+        | inr (_, contents, made, same) ↦
+            local_fits link.source.declarations id (definition at)
+              (named ∙ ap (λ item. symbol_at item at.offset) is)
+              ((rw is at made) ∙ ap (λ (it : Definition). some it.contents) same)
+      ]
+
+  differ : AllPairs (λ a b. symbol_of a ≢ symbol_of b) locals
+  differ =
+      let run = (checked link).locals in
+      AllPairs-map (λ a b. symbol_of a ≢ symbol_of b) definition
+        (entries_in link.hints ThreadLocals)
+        λ i j d before inside same.
+          let one = run.are_fine i d (omega only (before, inside)) in
+          let two = run.are_fine j d inside in
+          let equal = sym one.starts ∙ ap (offset_of link.hints) same ∙ two.starts in
+          absurd (omega only (equal, run.in_order.ascend i j d before inside))
+
+  -- What the budget of a run charges each thread for them.
+  pub locals_need :
+      (size : ℕ) × LocalsNeed link.source.declarations size
+      × (size ≤ link.hints.sizes.locals + 1)
+      × ((link.hints.sizes.locals ≡ 0) ⊎ (link.hints.sizes.locals < size))
+  locals_need =
+      let run = (checked link).locals in
+      let entries = entries_in link.hints ThreadLocals in
+      let (size, needed, at_most, enough) = needed_size link.source.declarations locals differ (
+        (All-map_iff (FitsRoom link.source.declarations) definition entries).1
+          λ k d inside. fits (get_or entries k d) (run.are_fine k d inside)) in
+      let counted : locals_footprint locals ≡ link.hints.sizes.locals = omega only (run.fills,
+        locals_fill link.hints runtime make (macho link.hints) entries run.are_fine,
+        sum_of_map (λ (d : Definition). cond (is_thread_local d.contents) (slot_size d.contents) 0)
+          definition entries) in
+      (size, needed, omega only (at_most, counted), grind_qf only (enough, counted))

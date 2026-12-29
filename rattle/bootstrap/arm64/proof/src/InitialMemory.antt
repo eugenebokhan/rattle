@@ -46,6 +46,7 @@ from RattleMini.Item use static_item
 from RattleMiniArm64.Directory use places
 from RattleMiniArm64Proof.InputBounds use Inputs, loaded_inputs, strings, vectors_end
 from RattleMiniArm64Proof.Linker use Loaded, base, core, file, host, of_static, static_location
+from RattleMiniArm64Proof.LocalRoom use locals_need
 from RattleMiniArm64Proof.Statics use
     Emitted, contents, disjoint, in_image, in_program, own, place, statics
 from RattleMiniArm64Proof.TargetBridge use as_x86, layout_of_as_x86
@@ -88,7 +89,7 @@ mod _ (link : Loaded) where
 
   abbrev pub launched : RuntimeConfig → Source
   launched defaults =
-      darwin_launched l link.hints.sizes.locals
+      darwin_launched l (locals_need link).0
         (darwin_source_of defaults (host link).setting.program link.source.main)
 
   abbrev pub program : Program

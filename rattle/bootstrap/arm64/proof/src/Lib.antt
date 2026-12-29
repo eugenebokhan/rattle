@@ -5,6 +5,8 @@ pub mod TargetBridge
 pub mod Placed
 pub mod Footprint
 pub mod Linker
+pub mod Linked
+pub mod LocalRoom
 pub mod Tables
 pub mod OneRun
 pub mod RelocationLoop

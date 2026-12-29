@@ -29,7 +29,7 @@ from RattleFunction.Simulation use
 from RattleIntegers.Integer use pos
 from RattleLanguage.Layout use Layout
 from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp, expose, find_exposed, find_static
-from RattleLanguage.Options use bind, is_some, only_if
+from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
     Local, StaticId, assign, expose_provenance, intrinsic, local_types, static_pointer,
@@ -56,7 +56,6 @@ from RattleMiniArm64Proof.Simple use
     faulted, finish, on_arm64, reads, refreshed, scene, selection, set_local
 from RattleMiniArm64Proof.TargetBridge use ctx_as_x86, evaluate_as_x86, mini_evaluate_as_x86
 from RattleMiniProof.Activation.Assigning use object_of
-from RattleMiniProof.Control.Atomics.Spelling use some_found
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, value as value_of
 from RattleMiniProof.Objects.Scalars use gives_of_denotes
@@ -231,7 +230,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                   (rw located (omega only this.is_entry.is_call.passes.has_thread_pointer)))
 
     thread_action : (id : StaticId) (offset : ℕ)
-        → is_some this.links.thread_locals ≡ true
         → this.host.places (local_item id) ≡ some offset
         → set (object_of home) (of_word (binary add thread_pointer (address_of (local_item id))))
           ≡ some command
@@ -243,9 +241,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
               finish_with this.prepared.context (local_types this.prepared.f) locals target v
               >>= rest)
             h pc cpu
-    thread_action _ _ _ _ _ h cpu _ none _ = rw (fault-bind _) (faulted this scope goal h pc cpu)
-    thread_action id offset available located compiled h cpu ready (some act) has =
-        let (links, _) = some_found this.links.thread_locals available in
+    thread_action _ _ _ _ h cpu _ none _ = rw (fault-bind _) (faulted this scope goal h pc cpu)
+    thread_action id offset located compiled h cpu ready (some act) has =
         let d = this.prepared.context.declarations in
         let declared = d.thread_locals id in
         let (item, chosen, more) =
@@ -264,7 +261,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             request rest_of in
         let valid = local_layout d id item env layout exists instantiated typed in
         let linked =
-          links id offset layout located (rw (← this.prepared.same_declarations) valid) in
+          this.links.thread_locals id offset layout located
+            (rw (← this.prepared.same_declarations) valid) in
         let cont = finish_with this.prepared.context (local_types this.prepared.f) locals target in
         rw (← some-injective _ act operation,
             node-bind
@@ -274,16 +272,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           (thread_address id offset layout located linked compiled h cpu ready)
 
   pub static_runs : (scope : Scope this) (target : Local) (id : StaticId) (command : Command)
-      → is_some this.links.statics ≡ true
       → simple this.prepared.context this.prepared.plan this.host.places
           (assign target (static_pointer id))
         ≡ some command
       → IsDoneBy this scope (assign target (static_pointer id)) command
   unfolding evaluate item_address
-  static_runs scope target id command available compiled goal locals h pc cpu rest ready next cur
-        thread mem frames touched current at =
+  static_runs scope target id command compiled goal locals h pc cpu rest ready next cur thread mem
+        frames touched current at =
       assumes λ valid.
-        let (links, _) = some_found this.links.statics available in
         let (home, listed, code) = selection this target (static_pointer id) command compiled in
         let (word, where_at, sets) =
           bind_found
@@ -295,7 +291,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
         let cont = finish_with this.prepared.context (local_types this.prepared.f) locals target in
         let run =
           statics {scope = scope} {goal = goal} {locals = locals} {pc = pc} listed
-            {command = command} rest next id offset located (links id offset located)
+            {command = command} rest next id offset located (this.links.statics id offset located)
             (rw (← some-injective _ _ same) at sets) h cpu ready wf in
         run cur
           (rw (bind_assoc _ cont rest,
@@ -339,14 +335,12 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           λ _ _. refl)
 
   pub thread_local_runs : (scope : Scope this) (target : Local) (id : StaticId) (command : Command)
-      → is_some this.links.thread_locals ≡ true
       → simple this.prepared.context this.prepared.plan this.host.places
           (assign target (thread_local_pointer id))
         ≡ some command
       → IsDoneBy this scope (assign target (thread_local_pointer id)) command
   unfolding evaluate item_address
-  thread_local_runs scope target id command available compiled goal locals h pc cpu rest ready
-        next =
+  thread_local_runs scope target id command compiled goal locals h pc cpu rest ready next =
       let (home, listed, code) = selection this target (thread_local_pointer id) command compiled in
       let (word, where_at, sets) =
         bind_found
@@ -356,7 +350,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
       let cont = finish_with this.prepared.context (local_types this.prepared.f) locals target in
       let action = evaluate_mir this.prepared.context locals (thread_local_pointer id) in
       rw (bind_assoc (run_action action) cont rest) (
-        thread_action {scope = scope} {locals = locals} listed rest next id offset available located
+        thread_action {scope = scope} {locals = locals} listed rest next id offset located
           (rw (← some-injective _ _ same) at sets) h cpu ready action refl)
 
   pub expose_runs :

@@ -31,7 +31,7 @@ from RattleDarwinProcess.Process use
 from RattleFunction.Function use CallSite
 from RattleFunction.Processor use Image, Processor, function
 from RattleFunction.Proofs.Blocks use by_test
-from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Bytes use Range, in_range, range
 from RattleLanguage.Layout use Layout
 from RattleLanguage.Options use bind, only_if
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
@@ -1017,18 +1017,22 @@ mod _ (link : Loaded) where
       let address : base + offset + i ≡ base + (offset + i) = omega in
       rw address (zero_byte (offset + i) (omega only slot.1) (omega only (slot.2, inside)))
 
-  abbrev pub links : Linkage host
-  links = record {
-    functions = some λ _ _ found _. rw found;
-    routines = some runtime_linked;
-    statics = some static_location;
-    thread_locals = some local_address;
-    tables = none;
+  -- Every thread runs the same code, with its own stack and thread pointer.
+  abbrev pub on_stack : (stack : Range) (thread_pointer : ℕ) → Host base
+  on_stack stack thread_pointer = record host {
+    setting = record host.setting { stack = stack; thread_pointer = thread_pointer };
   }
 
-  abbrev pub with_tables :
-      HasTables host.setting.program.declarations image base (places link.hints) → Linkage host
-  with_tables tables = record links { tables = some tables }
+  abbrev pub links : (stack : Range) (thread_pointer : ℕ)
+      → HasTables host.setting.program.declarations image base (places link.hints)
+      → Linkage (on_stack stack thread_pointer)
+  links _ _ tables = record {
+    functions = λ _ _ found _. rw found;
+    routines = runtime_linked;
+    statics = static_location;
+    thread_locals = local_address;
+    tables = tables;
+  }
 
   abbrev pub core : RuntimeText link.source link.ids link.hints link.dest checked
   core = runtime_text link.source link.ids link.hints link.dest checked link.pieces link.built

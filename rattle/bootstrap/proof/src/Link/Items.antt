@@ -65,7 +65,7 @@ only_data_points (Constant value) differs = is_empty value.pointers (
 only_data_points (Variable _) differs = absurd (differs refl)
 only_data_points _ _ = refl
 
-sum_of_map : {A B : Type 0} (weight : B → ℕ) (f : A → B) (xs : List A)
+pub sum_of_map : {A B : Type 0} (weight : B → ℕ) (f : A → B) (xs : List A)
     → sum_by weight (map f xs) ≡ sum_by (λ x. weight (f x)) xs
 sum_of_map _ _ [] = refl
 sum_of_map weight f (x ∷ xs) = omega only (sum_of_map weight f xs,
@@ -201,6 +201,22 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
   is_local (Constant _) never = absurd (grind_qf only never)
   is_local _ never = absurd (cc only never)
 
+  pub locals_fill : (layout : SlotLayout) (entries : List Entry)
+      → All (IsFine hints runtime define layout ThreadLocals) entries
+      → sum_by local_room entries ≡ sum_by (slot_at hints runtime define) entries
+  locals_fill layout entries each =
+      let same = λ (k : ℕ) (d : Entry) (inside : k < length entries).
+        let fine = each k d inside in
+        let is : local_room (get_or entries k d)
+            ≡ slot_at hints runtime define (get_or entries k d) =
+          is_local _ fine.in_section ∙ grind_qf only fine.suits_it in
+        is in
+      omega only
+        (sum_is_less local_room (slot_at hints runtime define) entries
+            λ k d inside. omega only (same k d inside),
+          sum_is_less (slot_at hints runtime define) local_room entries
+            λ k d inside. omega only (same k d inside))
+
   has_no_locals : (section : Section) (entries : List Entry)
       → section ≢ ThreadLocals
       → All (IsFine hints runtime define (elf hints) section) entries
@@ -284,12 +300,6 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
     pub locals_are_counted : locals_footprint definitions ≡ hints.sizes.locals
     locals_are_counted =
         let both = sum_by-append local_room in
-        let exact = λ (k : ℕ) (d : Entry) (inside : k < length (entries_in hints ThreadLocals)).
-          let fine = it.locals.are_fine k d inside in
-          let same : local_room (get_or (entries_in hints ThreadLocals) k d)
-              ≡ slot_at hints runtime define (get_or (entries_in hints ThreadLocals) k d) =
-            is_local _ fine.in_section ∙ grind_qf only fine.suits_it in
-          same in
         omega only (it.locals.fills,
           sum_of_map
             (λ (d : Definition). cond (is_thread_local d.contents) (slot_size d.contents) 0)
@@ -301,7 +311,4 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
           has_no_locals Text _ (λ never. cc only never) it.is_text.0.are_fine,
           has_no_locals Data _ (λ never. cc only never) it.are_variables.0.are_fine,
           has_no_locals Bss _ (λ never. cc only never) it.bss.are_fine,
-          sum_is_less local_room (slot_at hints runtime define) (entries_in hints ThreadLocals)
-            λ k d inside. omega only (exact k d inside),
-          sum_is_less (slot_at hints runtime define) local_room (entries_in hints ThreadLocals)
-            λ k d inside. omega only (exact k d inside))
+          locals_fill (elf hints) (entries_in hints ThreadLocals) it.locals.are_fine)

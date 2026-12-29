@@ -36,7 +36,8 @@ from RattleDarwinProcess.Dyld use
     sym_os_sync_wake_any, sym_posix_row, sym_pthread, sym_pthread_create, sym_pthread_detach,
     sym_pthread_exit, sym_signal, sym_tlv_bootstrap, sym_ulock_wait, sym_ulock_wait2,
     sym_ulock_wake, thread_self
-from RattleDarwinProcess.Executable use IsCompiledFrom, LoadedSlicesPreserved, darwin_launched
+from RattleDarwinProcess.Executable use
+    IsCompiledFrom, LoadedSlicesPreserved, darwin_config_at, darwin_launched
 from RattleDarwinProcess.Instructions use Action, RunsInstruction, action, cpu_at, instruction_step
 from RattleDarwinProcess.LibSystem use
     MmapOutcome, PosixCallEffect, UlockWakeOutcome, accepts_thread, can_call_libsystem, int_failed,
@@ -629,6 +630,12 @@ test_launch = record {
 pub test_launch_is_valid : is_valid_launch Destination.device test_exec_macho test_launch ≡ true
 unfolding test_table flat_map matches_executable_bytes
 test_launch_is_valid = refl
+
+-- A small main stack doesn't lower what other threads get by default.
+keeps_default_stack : (defaults : RuntimeConfig)
+    → (darwin_config_at (record test_launch { stack_size = 1 }) 0 defaults).stack_size
+      ≡ defaults.stack_size
+keeps_default_stack _ = refl
 
 -- The two vectors are consecutive. The strings need not follow them immediately.
 abbrev with_args : DarwinLaunch

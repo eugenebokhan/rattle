@@ -148,7 +148,7 @@ mod _ (link : Loaded) (config : RuntimeConfig) where
     ];
   }
 
-  is_laid_out : IsLaidOut build
+  pub is_laid_out : IsLaidOut build
   is_laid_out = record {
     has_locals = (omega, omega, omega);
     has_align = (omega, refl);

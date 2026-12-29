@@ -30,7 +30,7 @@ from RattleMiniArm64Proof.A64.State use WordsWellFormed
 from RattleMiniProof.Host use HasTables, item_for, no_cache, signature_for
 from std.Bool use Bool, true
 from std.List use List, [], ◌∷◌
-from std.Option use Option, some
+from std.Option use some
 from std.Path use ◌≡◌
 
 -- Stage 0 passes six words in X0–X5 and uses X8 for an indirect result.
@@ -156,20 +156,16 @@ RuntimeLinked {image_base} host =
     → host.places (routine_item symbol) ≡ some offset
     → host.setting.image.entry routine ≡ some (image_base + offset)
 
--- These are facts about the loaded image, supplied only for the references
--- used by a function. Thread-local offsets are relative to X28.
+-- Facts about the loaded image. Thread-local offsets are relative to X28.
 pub record Linkage {image_base : ℕ} (host : Host image_base) : Type 0 where
-  pub functions : Option (DirectCallsLinked host)
-  pub routines : Option (RuntimeLinked host)
-  pub statics : Option (
-      (id : StaticId) (offset : ℕ)
+  pub functions : DirectCallsLinked host
+  pub routines : RuntimeLinked host
+  pub statics : (id : StaticId) (offset : ℕ)
       → host.places (static_item id) ≡ some offset
-      → host.setting.image.static_address id ≡ image_base + offset)
-  pub thread_locals : Option (
-      (id : StaticId) (offset : ℕ) (layout : Layout)
+      → host.setting.image.static_address id ≡ image_base + offset
+  pub thread_locals : (id : StaticId) (offset : ℕ) (layout : Layout)
       → host.places (local_item id) ≡ some offset
       → layout_of_local host.setting.program.declarations id ≡ some layout
       → host.setting.image.thread_local_offset id layout.size layout.align
-        ≡ some (image_base + offset))
-  pub tables :
-      Option (HasTables host.setting.program.declarations host.setting.image image_base host.places)
+        ≡ some (image_base + offset)
+  pub tables : HasTables host.setting.program.declarations host.setting.image image_base host.places

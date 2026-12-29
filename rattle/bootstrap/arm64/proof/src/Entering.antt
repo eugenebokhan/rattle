@@ -7,7 +7,6 @@ from Prim.Native.Nat use min, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌
 from Rattle.assembler.specs.Instructions use Bits64
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
-from Rattle.object.types use symbol-Runtime as Runtime
 from Rattle.x64_refinement.specs.Convention use
     Holds, Signature, by_address, bytes_from, in_word, next_word, signature_by, type_of, word_bytes,
     word_passing
@@ -28,7 +27,7 @@ from RattleFunction.Frames use frames_after
 from RattleFunction.Function use
     BothMoved, CallSite, CallsThen, Implements, IsExit, IsOwnEntry, Simulation, routine_of
 from RattleFunction.Operations use at_builtin, resumed
-from RattleFunction.Processor use Cpu, function, overflow, program_in
+from RattleFunction.Processor use Cpu, function, program_in
 from RattleFunction.Proofs.Blocks use by_test
 from RattleFunction.Proofs.Compose use reaches_then
 from RattleFunction.Proofs.Frame use frame_after_writes, frame_at_start, is_spill
@@ -36,20 +35,18 @@ from RattleFunction.Simulation use
     Reaches, State, aborts, after_instruction, arrives, assumes, by_step, faults, plain_rights
 from RattleInstances.Program use or_instance
 from RattleInstances.Thread use ThreadStep, reserves
-from RattleLanguage.Options use all, bind, is_some, only_if
+from RattleLanguage.Bytes use Range
+from RattleLanguage.Options use all, bind
 from RattleLanguage.Proofs.Bytes use same_type_iff
 from RattleLanguage.Proofs.Options use bind_found, index_in_bounds
 from RattleLanguage.Syntax use Function, FunctionId, local_types, stack_overflow, type_overflow
 from RattleLanguage.Types use same_type
-from RattleLanguage.Value use Callee, Value
-from RattleLemmas.Proofs.Quantifiers use All-Contains, All_of_all
+from RattleLanguage.Value use Value
 from RattleMachine.Machine use runs_out
 from RattleMachine.Thread use Caller, Computation, at_node
 from RattleMini.Code use is_valid, nothing, size_of, ◌++◌
-from RattleMini.Control use plan_for
 from RattleMini.Frames use Home, first_home, image_depth, result_depth, spare_depth, temporary_bytes
-from RattleMini.Item use function_item
-from RattleMini.Linker.Directory use Entry, places
+from RattleMini.Linker.Directory use places
 from RattleMini.Statements.Calls use incoming, is_word, or_invalid, receive, receive_all
 use RattleMini.Words as Words
 from RattleMini.Words use Command, Word, below, skip, ◌⨾◌
@@ -61,7 +58,7 @@ from RattleMiniArm64.Statements.Calls use
     link_frame, open_frame, prologue, r_lr, r_xr, spill_registers, stack_guard, stub
 from RattleMiniArm64Proof.A64.State use WordsWellFormed, all_write_of_in, wf_after_keep_gpr
 from RattleMiniArm64Proof.Commands use size_of_command_code_mod4
-from RattleMiniArm64Proof.Control use RunsBody, Stop, body_runs, resume, supports_body
+from RattleMiniArm64Proof.Control use RunsBody, Stop, body_runs, resume
 from RattleMiniArm64Proof.Decode use rt_add_sub_imm
 from RattleMiniArm64Proof.Host use
     HasArgumentArm64, HasArgumentsArm64, Host, IsStartArm64, Linkage, arguments_end_arm64, mini_abi,
@@ -71,7 +68,7 @@ from RattleMiniArm64Proof.Invariant use
     PreparedFunction, Ready, command_finishes, compiled_body, encoding_in, entry_cpu, frame_pointer,
     initial_scope, is_ordered, is_temporary, stack_pointer, the_start
 from RattleMiniArm64Proof.Linker use
-    Loaded, base, cpu, function_entry, function_placed, host, image, runtime_linked, with_tables
+    Loaded, base, cpu, function_entry, function_placed, host, image, links, on_stack
 from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, first_arm64, size_of_emit_mod4, size_of_emit_valid, size_of_join_mod4,
     size_of_store_below_mod4, split_arm64, valid_code
@@ -79,7 +76,7 @@ from RattleMiniArm64Proof.Returning use finish
 from RattleMiniArm64Proof.Simple use
     access, after_assignment, bounds, faulted, home_is, home_size, on_arm64, scene
 from RattleMiniArm64Proof.Stack use
-    Guarded, OverflowLinked, guard_aligned, guard_runs, image_aligned, relative_address, stub_runs
+    Guarded, guard_aligned, guard_runs, image_aligned, relative_address, stub_runs
 from RattleMiniArm64Proof.Step use
     Runs, mov_reg_runs, reaches_moves, runs_nothing, same_meta_trans, step_det, store_below_runs,
     write_le_eq_stored
@@ -89,8 +86,6 @@ from RattleMiniProof.Control.Entering.Slots use
     argument_at, passing_of, same_count, taken_at, takes_all, typed_at, word_is_small
 from RattleMiniProof.Host use HasTables, signature_for
 from RattleMiniProof.Invariant use Heap
-from RattleMiniProof.Link.Directory use placed_is_listed
-from RattleMiniProof.Link.Entries use all_entries
 from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, value as value_of
 from RattleMiniProof.Machine.Placed use past, past-join, size_of-nothing
 from RattleMiniProof.Machine.Scene use Is
@@ -103,7 +98,7 @@ from RattleTrees.Tree use ◌>>=◌
 from native.Bool use eqb, ltb
 from native.List use get_elem?, length
 from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.Bool use Bool, cond, false, true
 from std.List use List, []
 from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some, some-injective
@@ -1092,13 +1087,13 @@ mod _ {image_base : ℕ} (host : Host image_base) (site : CallSite)
 
   end_at_overflow : {goal : State machine → Type 0}
       → IsOwnEntry machine host.setting site start
-      → OverflowLinked host
+      → Linkage host
       → (offset : ℕ) (cur : State machine) → cur.thread ≡ start.thread
       → cur.cpu.registers.pc ≡ image_base + offset
       → AtArm64 host.setting.image (stub host.places offset) (image_base + offset)
       → Reaches machine host.setting goal cur
-  end_at_overflow entry linked offset cur thread pc placed =
-      stub_runs host offset _ cur refl linked placed pc
+  end_at_overflow entry links offset cur thread pc placed =
+      stub_runs host offset _ cur refl links.routines placed pc
         λ last same at. aborts at (inr (inl (ap runs_out (same ∙ thread) ∙ waiting entry)))
 
   -- A stretch of execution ends on return, at a loop back edge or before a call.
@@ -1133,21 +1128,13 @@ mod _ {image_base : ℕ} (host : Host image_base) (site : CallSite)
 
   pub stub_simulates : (offset : ℕ)
       → IsOwnEntry machine host.setting site start
-      → OverflowLinked host
+      → Linkage host
       → start.cpu.registers.pc ≡ image_base + offset
       → AtArm64 host.setting.image (stub host.places offset) (image_base + offset)
       → Simulation machine host.setting start done
   stub_simulates offset entry linked pc placed =
       simulation done (λ _ arrived. inl arrived)
         (end_at_overflow entry linked offset start refl pc placed)
-
--- Only callers need evidence for the entries they use.
-abbrev pub SupportedFunction : {image_base : ℕ} {host : Host image_base} {callee : Callee}
-    → PreparedFunction host callee
-    → Type 0
-SupportedFunction {host} prepared =
-    (links : Linkage host) × (supports_body prepared.context prepared.plan links prepared.f.body
-      ≡ true)
 
 -- Recover the layout from the function at the entry address.
 pub compiled_simulates :
@@ -1162,15 +1149,13 @@ pub compiled_simulates :
       IsOwnEntry (arm64 (mini_abi host)) host.setting site start
       → start.cpu.registers.pc ≡ image_base + offset
       → site.way ≡ 1
-      → OverflowLinked host
-      → SupportedFunction prepared
+      → Linkage host
       → Simulation
           (arm64 (mini_abi host))
           host.setting start
           (IsExit (arm64 (mini_abi host)) host.setting site start)
 unfolding prologue open_frame
-compiled_simulates {image_base} host site offset start placed entered pc way linked
-      (links, supported) =
+compiled_simulates {image_base} host site offset start placed entered pc way links =
     let code = (compiled_body host site.callee offset placed).2 in
     let regs = start.cpu.registers in
     let limit = regs.x r_limit + 16 + prepared.plan.size + temporary_bytes in
@@ -1179,14 +1164,14 @@ compiled_simulates {image_base} host site offset start placed entered pc way lin
         (λ short.
           guard_runs host prepared.plan offset start start.cpu refl entered.is_call.passes.words
             prepared.is_planned.is_ordered.3 (first_arm64 (first_arm64 (first_arm64 code))) pc
-            (λ _. end_at_overflow host site start entered linked)
+            (λ _. end_at_overflow host site start entered links)
             λ fits. absurd (grind_qf only (short, fits)))
         λ fits. assumes λ valid. starts host site start prepared entered λ result steps.
           let facts : Facts = (valid.0, result, grind_qf only fits) in
           let this = active facts in
           lift facts _ (
-            check_arguments this (image_base + offset)
-              (executes this offset code (body_runs this supported)) _ refl refl refl refl refl pc))
+            check_arguments this (image_base + offset) (executes this offset code (body_runs this))
+              _ refl refl refl refl refl pc))
   where
     prepared : PreparedFunction host site.callee
     prepared = (compiled_body host site.callee offset placed).0
@@ -1249,8 +1234,7 @@ compiled_simulates {image_base} host site offset start placed entered pc way lin
             ]))
           (resume (active facts) now pause) (omega only) (omega only))
 
--- The linker supplies the entry address and bytes. The statement restriction only
--- applies to bodies that passed the compiler’s validity check.
+-- The linker supplies the entry address and bytes.
 pub record LinkedEntry {image_base : ℕ} (host : Host image_base) (site : CallSite) (pc : ℕ)
     : Type 0 where
   pub offset : ℕ
@@ -1262,25 +1246,16 @@ pub record LinkedEntry {image_base : ℕ} (host : Host image_base) (site : CallS
         (function_code host.setting.program.declarations host.places host.setting.program.functions
           site.callee offset)
         (image_base + offset)
-  pub supported :
-      is_valid (
-          compiled host.setting.program.declarations host.places
-            (host.setting.program.functions site.callee.id)
-            site.callee offset)
-        ≡ true
-      → (prepared : PreparedFunction host site.callee)
-      → plan_for prepared.context prepared.f ≡ some prepared.plan
-      → SupportedFunction prepared
 
 pub implements : {image_base : ℕ} (host : Host image_base) (id : FunctionId)
-    → OverflowLinked host
+    → Linkage host
     → ((site : CallSite) (pc : ℕ)
         → site.callee.id ≡ id
         → host.setting.image.entry (routine_of site) ≡ some pc
         → LinkedEntry host site pc)
     → Implements (arm64 (mini_abi host)) host.setting id
 unfolding function_code or_stub
-implements {image_base} host id overflow_linked at site start same entry =
+implements {image_base} host id links at site start same entry =
     let linked = at site start.cpu.registers.pc same entry.is_call.is_at in
     let own : IsOwnEntry (arm64 (mini_abi host)) host.setting site start = record {
       has_entered =
@@ -1304,60 +1279,31 @@ implements {image_base} host id overflow_linked at site start same entry =
           is_valid code ≡ valid
           → Simulation proc host.setting start (IsExit proc host.setting site start)) [
             | true ↦ λ valid.
-                let placed = rw valid at linked.placed in
-                let (prepared, planned, _) = compiled_body host site.callee linked.offset placed in
-                compiled_simulates host site linked.offset start placed own linked.address
-                  linked.by_words overflow_linked (linked.supported valid prepared planned)
+                compiled_simulates host site linked.offset start (rw valid at linked.placed) own
+                  linked.address linked.by_words links
             | false ↦ λ invalid.
-                stub_simulates host site start linked.offset own overflow_linked linked.address
+                stub_simulates host site start linked.offset own links linked.address
                   (rw invalid at linked.placed)
           ]
       refl
 
--- Check the statement restriction for the functions the directory actually names.
--- If compilation failed, the checked linker emitted the overflow stub instead.
-mod _ (link : Loaded)
-    (tables : HasTables
-      (host link).setting.program.declarations
-      (image link)
-      (base link)
-      (places link.hints)) where
-  abbrev accepts : Entry → Bool
-  accepts (record { item = function_item callee; offset = offset }) =
-      let found = link.source.functions callee.id in
-      let code = compiled link.source.declarations (places link.hints) found callee offset in
-      is_some (
-        bind found λ f. bind (context_of link.source.declarations f callee.generic_args) λ context.
-          bind (plan_for context f)
-            λ plan. only_if (supports_body context plan (with_tables link tables) f.body) tt)
-      || not (is_valid code)
-  accepts _ = true
-
-  abbrev pub supported : Bool
-  supported = all accepts (all_entries link.hints)
-
-  pub linked_implements :
-      supported ≡ true → (id : FunctionId) → Implements (cpu link) (host link).setting id
-  linked_implements ok id =
-      let all_ok = All_of_all accepts (all_entries link.hints) ok in
-      implements (host link) id
-        (λ target placed. runtime_linked link overflow Runtime.Overflow target refl placed)
-        λ site pc _ found.
-          let (offset, at, way, listed) =
-            function_entry link site.callee site.result_type site.way pc found in
-          let item = function_item site.callee in
-          let accepted =
-            All-Contains (λ e. accepts e ≡ true) (all_entries link.hints)
-              (record { item = item; offset = offset }) all_ok
-              (placed_is_listed link.hints item offset listed) in
-          record {
-            offset = offset;
-            address = at;
-            by_words = way;
-            no_instances = refl;
-            placed = function_placed link site.callee offset listed;
-            supported = λ valid prepared planned.
-                let check =
-                  rw (valid, prepared.has_function, prepared.has_context, planned) at accepted in
-                (with_tables link tables, grind_qf only check);
-          }
+pub linked_implements : (link : Loaded)
+    → HasTables
+        (host link).setting.program.declarations
+        (image link)
+        (base link)
+        (places link.hints)
+    → (stack : Range) (thread_pointer : ℕ) (id : FunctionId)
+    → Implements (cpu link) (on_stack link stack thread_pointer).setting id
+linked_implements link tables stack thread_pointer id =
+    implements (on_stack link stack thread_pointer) id (links link stack thread_pointer tables)
+      λ site pc _ found.
+        let (offset, at, way, listed) =
+          function_entry link site.callee site.result_type site.way pc found in
+        record {
+          offset = offset;
+          address = at;
+          by_words = way;
+          no_instances = refl;
+          placed = function_placed link site.callee offset listed;
+        }

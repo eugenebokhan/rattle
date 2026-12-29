@@ -33,7 +33,7 @@ from RattleMiniArm64.Statements.Calls use
 from RattleMiniArm64Proof.A64 use size_of_mov64_fixed_mod4
 from RattleMiniArm64Proof.A64.State use WordsWellFormed, wf_after_set_gpr
 from RattleMiniArm64Proof.Decode use rt_add_sub_ext64, rt_add_sub_imm, rt_add_sub_shift64, rt_movz
-from RattleMiniArm64Proof.Host use Host, mini_abi
+from RattleMiniArm64Proof.Host use Host, RuntimeLinked, mini_abi
 from RattleMiniArm64Proof.Invariant use compiled_body
 from RattleMiniArm64Proof.Linker use
     Loaded, Present, base, core, function_placed, host, image, loaded_at, runtime_linked
@@ -240,15 +240,9 @@ mod _ {image_base : ℕ} (host : Host image_base) where
                   tp = grind_qf only (eq3, r2, eq1);
                 })
 
-  abbrev pub OverflowLinked : Type 0
-  OverflowLinked =
-      (target : ℕ)
-      → host.places (routine_item Runtime.Overflow) ≡ some target
-      → host.setting.image.entry overflow ≡ some (image_base + target)
-
   pub stub_runs : {goal : State cpu → Type 0} (start pc : ℕ) (cur : State cpu)
       → pc ≡ image_base + start
-      → OverflowLinked
+      → RuntimeLinked host
       → AtArm64 host.setting.image (stub host.places start) pc
       → cur.cpu.registers.pc ≡ pc
       → ((last : State cpu)
@@ -272,7 +266,7 @@ mod _ {image_base : ℕ} (host : Host image_base) where
           step_det {Holds = Reaches _ _ _} branch branch _ mid after jump
             (λ w enc. rw (← some-injective _ w enc) (omega, refl)) (λ _ f. f) ok pc_mid
             (next (after_instruction cpu host.setting mid after) meta.thread
-              (linked target located))
+              (linked overflow Runtime.Overflow target refl located))
 
   pub guard_runs :
       {goal : State cpu → Type 0} (plan : Plan) (offset : ℕ) (cur : State cpu)

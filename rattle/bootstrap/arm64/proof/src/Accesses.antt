@@ -28,7 +28,7 @@ from RattleLanguage.Bytes use Bytes, in_range, range
 from RattleLanguage.Layout use Layout, layout_of, shape_of
 from RattleLanguage.Layout.Shapes use Shape, read_variant
 use RattleLanguage.MemoryOp as Mem
-from RattleLanguage.Options use bind, is_some
+from RattleLanguage.Options use bind
 from RattleLanguage.Proofs.Options use bind_found
 from RattleLanguage.Syntax use
     Local, Operand, Place, TraitId, Ty, address_of, assign, constant, copy, known, load,
@@ -63,7 +63,6 @@ from RattleMiniProof.Activation.Accesses use
     written_range
 from RattleMiniProof.Activation.Assigning use object_of
 from RattleMiniProof.Arithmetic use literal_denotes
-from RattleMiniProof.Control.Atomics.Spelling use some_found
 from RattleMiniProof.Encodings.Laws use holds_of_decode
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use AllIn, CanCompute, value as word_value
@@ -766,17 +765,15 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   pub read_constant_runs :
       (scope : Scope this) (target : Local) (term : ℕ) (trait : TraitId) (index : ℕ)
       (command : Command)
-      → is_some this.links.statics ≡ true
       → simple this.prepared.context this.prepared.plan this.host.places
           (read_constant target (known term) trait index)
         ≡ some command
       → IsDoneBy this scope (read_constant target (known term) trait index) command
   unfolding simple item_address CanCompute word_value local
-  read_constant_runs scope target term trait index command available compiled goal locals h pc cpu
-        rest ready next cur thread mem frames touched current at =
+  read_constant_runs scope target term trait index command compiled goal locals h pc cpu rest ready
+        next cur thread mem frames touched current at =
       assumes λ valid.
         let wf : IsWellFormed this.host.setting h.memory cpu.bytes = rw (mem, current) at valid.0 in
-        let (links, _) = some_found this.links.statics available in
         let stmt = read_constant target (known term) trait index in
         let stmt_c : simple c this.prepared.plan this.host.places stmt ≡ some command =
           simple_as_x86 this.prepared.context (on_arm64 this) this.prepared.plan this.host.places
@@ -827,7 +824,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                     found_s in
                 let (offset, located_s, same_w) =
                   bind_found (this.host.places (static_item id)) _ is_item in
-                let linked = links id offset located_s in
+                let linked = this.links.statics id offset located_s in
                 let follow = λ (p : Pointer). run_action (Mir.load_from c own p) >>= caller in
                 rw (bind_assoc _ _ caller, trigger-bind _ follow)
                   (memory_step this {scope = scope} h (Mem.find_static id) follow tt tt

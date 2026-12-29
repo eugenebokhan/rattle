@@ -11,7 +11,7 @@ from RattleBehavior.Locals use LocalsNeed
 from RattleDarwin.SystemCalls use darwin_calls
 from RattleDarwinProcess.Dyld use LoadedMachO, bind_got_slots, load_segment_bytes
 from RattleDarwinProcess.MachO use
-    CodeSignature, Destination, HasNoWritableCode, MachOFile, Segment64, align_up_16k,
+    CodeSignature, Destination, HasNoWritableCode, MachOFile, Segment64,
     codesign_preserves_valid_exec, codesign_preserves_wx, darwin_page_size, is_valid_executable,
     matches_executable_bytes, read_file_byte, with_code_signature
 from RattleDarwinProcess.Process use
@@ -53,9 +53,9 @@ pub record RunsAs (source : Source) (may_hang : HangingCalls) (start : DarwinPro
 
 -- ## Launch configuration
 
+-- A launch sizes only the main thread's stack, so the build's default holds for the others.
 abbrev pub darwin_config_at : DarwinLaunch → (locals_size : ℕ) → RuntimeConfig → RuntimeConfig
 darwin_config_at launch locals_size defaults = record defaults {
-  stack_size = align_up_16k launch.stack_size;
   thread_overhead =
       bytes_for darwin_page_size defaults.thread_overhead + bytes_for darwin_page_size locals_size;
   page_size = darwin_page_size;

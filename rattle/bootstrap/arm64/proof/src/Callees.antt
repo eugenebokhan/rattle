@@ -55,7 +55,6 @@ from RattleMiniArm64Proof.Invariant use
 from RattleMiniArm64Proof.Simple use
     faulted, finish, on_arm64, read_word_agrees, read_word_is, scene, selection, set_local
 from RattleMiniArm64Proof.TargetBridge use read_as_x86
-from RattleMiniProof.Control.Atomics.Spelling use some_found
 from RattleMiniProof.Host use HasTables, HasWord, IsAt
 from RattleMiniProof.Invariant use Heap
 from RattleMiniProof.Machine.Meaning use CanCompute, value as value_of
@@ -179,13 +178,10 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
   abbrev c : Context
   c = this.prepared.context
 
-  pub tables_of :
-      is_some this.links.tables ≡ true
-      → HasTables c.declarations this.host.setting.image image_base this.host.places
-  tables_of has =
-      let (tbl, _) = some_found this.links.tables has in
+  pub tables_of : HasTables c.declarations this.host.setting.image image_base this.host.places
+  tables_of =
       subst⁻¹ (λ d. HasTables d this.host.setting.image image_base this.host.places)
-        this.prepared.same_declarations tbl
+        this.prepared.same_declarations this.links.tables
 
   pub item_found : (item : Item) (word : Word)
       → item_address c this.prepared.plan this.host.places item ≡ some word
@@ -638,14 +634,13 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           (on_arm64 this) (word_gives s 8 word n _ omega it omega)
 
     pub size_from_runs : (of : GenericArg) (command : Command)
-        → is_some this.links.tables ≡ true
         → simple c this.prepared.plan this.host.places (assign target (Syntax.size_from of))
           ≡ some command
         → IsDoneBy this scope (assign target (Syntax.size_from of)) command
     unfolding evaluate
-    size_from_runs of command has_tbl compiled goal locals h pc cpu rest ready next cur thread mem
-          frames touched current at =
-        let tables = tables_of has_tbl in
+    size_from_runs of command compiled goal locals h pc cpu rest ready next cur thread mem frames
+          touched current at =
+        let tables = tables_of in
         let (home, listed, code) = selection this target (Syntax.size_from of) command compiled in
         let (word, has_word, is_set) =
           bind_found (table c this.prepared.plan this.host.places of) _ code in
@@ -675,15 +670,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             thread mem frames touched current at
 
     pub align_from_runs : (of : GenericArg) (command : Command)
-        → is_some this.links.tables ≡ true
         → simple c this.prepared.plan this.host.places (assign target (Syntax.align_from of))
           ≡ some command
         → IsDoneBy this scope (assign target (Syntax.align_from of)) command
     unfolding evaluate
-    align_from_runs of command has_tbl compiled goal locals h pc cpu rest ready next cur thread mem
-          frames touched current at =
+    align_from_runs of command compiled goal locals h pc cpu rest ready next cur thread mem frames
+          touched current at =
         RattleFunction.Simulation.assumes λ valid.
-          let tables = tables_of has_tbl in
+          let tables = tables_of in
           let (home, listed, code) =
             selection this target (Syntax.align_from of) command compiled in
           let (word, has_word, is_set) =
@@ -711,15 +705,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             thread mem frames touched current at
 
     pub is_same_runs : (a b : GenericArg) (command : Command)
-        → is_some this.links.tables ≡ true
         → simple c this.prepared.plan this.host.places (assign target (Syntax.is_same a b))
           ≡ some command
         → IsDoneBy this scope (assign target (Syntax.is_same a b)) command
     unfolding evaluate
-    is_same_runs a b command has_tbl compiled goal locals h pc cpu rest ready next cur thread mem
-          frames touched current at =
+    is_same_runs a b command compiled goal locals h pc cpu rest ready next cur thread mem frames
+          touched current at =
         RattleFunction.Simulation.assumes λ valid.
-          let tables = tables_of has_tbl in
+          let tables = tables_of in
           let (home, listed, code) = selection this target (Syntax.is_same a b) command compiled in
           let (first, has_first, later) =
             bind_found (table c this.prepared.plan this.host.places a) _ code in
@@ -772,16 +765,15 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             thread mem frames touched current at
 
     pub function_pointer_runs : (name : FunctionRef) (command : Command)
-        → is_some this.links.tables ≡ true
         → simple c this.prepared.plan this.host.places
             (assign target (Syntax.function_pointer name))
           ≡ some command
         → IsDoneBy this scope (assign target (Syntax.function_pointer name)) command
     unfolding evaluate
-    function_pointer_runs name command has_tbl compiled goal locals h pc cpu rest ready next cur
-          thread mem frames touched current at =
+    function_pointer_runs name command compiled goal locals h pc cpu rest ready next cur thread mem
+          frames touched current at =
         RattleFunction.Simulation.assumes λ valid.
-          let tables = tables_of has_tbl in
+          let tables = tables_of in
           let (home, listed, code) =
             selection this target (Syntax.function_pointer name) command compiled in
           let (word, has_word, is_set) =
@@ -808,15 +800,14 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
             run_it cur thread mem frames touched current at
 
     pub table_pointer_runs : (term : TermIndex) (command : Command)
-        → is_some this.links.tables ≡ true
         → simple c this.prepared.plan this.host.places (assign target (Syntax.table_pointer term))
           ≡ some command
         → IsDoneBy this scope (assign target (Syntax.table_pointer term)) command
     unfolding evaluate
-    table_pointer_runs term command has_tbl compiled goal locals h pc cpu rest ready next cur thread
-          mem frames touched current at =
+    table_pointer_runs term command compiled goal locals h pc cpu rest ready next cur thread mem
+          frames touched current at =
         RattleFunction.Simulation.assumes λ valid.
-          let tables = tables_of has_tbl in
+          let tables = tables_of in
           let (home, listed, code) =
             selection this target (Syntax.table_pointer term) command compiled in
           let (word, has_word, is_set) =

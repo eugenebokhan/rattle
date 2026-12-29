@@ -56,14 +56,14 @@ size_of_ignore_mod4 sizes =
     omega (size_of-join, size_of_emit_mod4, size_of_named_mod4 sizes "_signal" refl)
 
 mod _ (link : Loaded) (config : RuntimeConfig) where
-  abbrev source : Source
+  abbrev pub source : Source
   source = launched link config
 
   -- Stage 0 makes no copies of generic functions.
   abbrev pub declared : Declared.Source
   declared = plain_source source
 
-  abbrev host_at_first : Host (cpu link)
+  abbrev pub host_at_first : Host (cpu link)
   host_at_first = first_host link source
 
   -- The stack is always in the same place, and stage 0 has no table caches.

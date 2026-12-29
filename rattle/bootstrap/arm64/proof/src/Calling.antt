@@ -26,7 +26,7 @@ from RattleFunction.Simulation use
 from RattleInstances.Program use enter
 from RattleInstances.Thread use ThreadStep, calls
 from RattleLanguage.Bytes use end_of, range
-from RattleLanguage.Options use bind, is_some, only_if, traverse
+from RattleLanguage.Options use bind, only_if, traverse
 from RattleLanguage.Proofs.Options use bind_found, only_if_found
 use RattleLanguage.Syntax as Syntax
 from RattleLanguage.Syntax use GenericArg, Local, Operand, Ty, constant, copy, local_types
@@ -850,7 +850,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
         (linked : DirectCallsLinked this.host) (name : Syntax.FunctionRef) (word : Word)
         (callee : Callee) (home : Home) (operands : List Operand) (laid : Laid)
         (values : List Value)
-        → is_some this.links.tables ≡ true
         → this.prepared.plan.home target ≡ some home
         → callee_code this.prepared.context this.prepared.plan this.host.places name ≡ some word
         → read_callee this.prepared.context locals name ≡ some callee
@@ -864,8 +863,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           AtArm64 this.host.setting.image code pc
           → ToCall code
               (trigger (inr (call callee values home.type)) >>= caller_for locals target rest)
-    prepare_word linked name word callee home operands laid values has_tbl listed selected is_read
-          built reads placed cur thread mem frames touched current at =
+    prepare_word linked name word callee home operands laid values listed selected is_read built
+          reads placed cur thread mem frames touched current at =
         let places = this.host.places in
         let plan = this.prepared.plan in
         let first = command_code places laid.command in
@@ -879,7 +878,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
         let request = call callee values home.type in
         let called =
           rw (trigger-bind (inr request) caller, root-node (op (inr request) caller)) at thread in
-        let tables = tables_of this has_tbl in
+        let tables = tables_of this in
         lay_runs {goal = goal} {scope = scope} {locals = locals} h operands scope.top laid values
           built (omega only) reads pc cur mem touched
           (subst⁻¹ (Ready this scope locals h.memory) current ready) first_code (rw current at)
@@ -908,7 +907,6 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
     pub call_runs :
         (name : Syntax.FunctionRef) (operands : List Operand) (exits : List ℕ) (position : ℕ)
         → DirectCallsLinked this.host
-        → is_some this.links.tables ≡ true
         → let statement = Syntax.call target name operands in
           let code =
             compile_statement this.host.places this.prepared.context this.prepared.plan
@@ -918,8 +916,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
               run_statement this.prepared.context (local_types this.prepared.f) statement locals
               >>= rest)
     unfolding compile_statement call_statement function_call
-    call_runs name operands exits position linked has_tbl placed cur thread mem frames touched
-          current at =
+    call_runs name operands exits position linked placed cur thread mem frames touched current at =
         assumes λ valid.
           let c = this.prepared.context in
           let plan = this.prepared.plan in
@@ -937,7 +934,7 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
           let actual : body ≡ code = some-injective _ code final in
           let wf_h : IsWellFormed this.host.setting h.memory cpu.bytes =
             rw (mem, current) at valid.0 in
-          let tables = tables_of this has_tbl in
+          let tables = tables_of this in
           let (_, not_deep, _) =
             code_found this {h = h} ready wf_h linked tables name word selected in
           let result_ok : bind (get_elem? (local_types this.prepared.f) target) (concrete c)
@@ -970,8 +967,8 @@ mod _ {image_base : ℕ} (this : Activation image_base) where
                           rw (pure-bind values (after_reads callee), result_ok,
                               pure-bind home.type (apply_to callee values),
                               bind_assoc (trigger (inr (call callee values home.type))) finish rest)
-                            (prepare_word linked name word callee home operands laid values has_tbl
-                              listed selected is_read built has_vals (rw (← actual) at code_at))
+                            (prepare_word linked name word callee home operands laid values listed
+                              selected is_read built has_vals (rw (← actual) at code_at))
                     ]
                 eq in
           let when_callee : (found : Option Callee)
