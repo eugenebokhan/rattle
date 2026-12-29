@@ -7,7 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌<◌
 from RattleBehavior.Behavior use as_loaded
 from RattleDenotation.Context use Context, type_layout
 from RattleDenotation.Program use Program
-from RattleFunction.Agreement use block_is, has_byte, is_real, own_part
+from RattleFunction.Agreement use has_byte, is_real, own_part
 from RattleFunction.Cache use no_updates
 from RattleFunction.Processor use Processor, Setting
 from RattleFunction.Proofs.Blocks use by_test, unknown_block, when_done
@@ -34,8 +34,8 @@ from RattleThreads.Proofs.Sharing.Aside use same_value
 from RattleThreads.Proofs.Sharing.Births use
     replaced_each, replaced_has, unknown_has_nothing, unowned
 from RattleThreads.Proofs.Sharing.Blocks use
-    agree_at, append_replaces, becomes_itself, block_at, block_cases, block_is_at, block_past,
-    is_unbroken, own_part_at, own_view, some_has
+    agree_at, append_replaces, becomes_itself, block_at, block_cases, block_past, is_unbroken,
+    own_part_at, own_view, some_has
 from RattleThreads.Proofs.Sharing.Invariant use Shared, shared_with
 from RattleThreads.Proofs.Sharing.Space use
     IsRegionOf, LiesAs, Map, Space, both_true, executable, is_empty_mapping, is_outside, is_sane,
@@ -190,17 +190,6 @@ mod _ (program : Program) (placement : Placement program.declarations.target) wh
               disjoint = λ a _ address has _.
                   absurd (unknown_has_nothing _ address (block_past [] a omega) has);
             })
-
-  pub initially_disjoint : (memory : Memory)
-      → initial_memory program placement ≡ done memory
-      → (a b address : ℕ)
-      → block_is (has_byte address) memory a && block_is (has_byte address) memory b ≡ true
-      → a ≡ b
-  initially_disjoint memory loaded a b address both =
-      let initial = when_done OnlyStatics _ loaded initially in
-      let (one, two) = both_true _ _ both in
-      initial.disjoint a b address (sym (block_is_at (has_byte address) memory a refl) ∙ one)
-        (sym (block_is_at (has_byte address) memory b refl) ∙ two)
 
   pub initially_unowned : (setting : Setting) (memory : Memory)
       → initial_memory program placement ≡ done memory

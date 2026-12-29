@@ -191,10 +191,6 @@ abbrev pub is_unbroken : (holes : List Range) → Bool
 is_unbroken [] = true
 is_unbroken (_ ∷ _) = false
 
-pub unbroken_is_empty : (holes : List Range) → is_unbroken holes ≡ true → holes ≡ []
-unbroken_is_empty [] _ = refl
-unbroken_is_empty (_ ∷ _) never = absurd (false≢true never)
-
 -- ## The interface's relations, a block at a time
 
 abbrev pub own_view : Setting → Block → Option Block
