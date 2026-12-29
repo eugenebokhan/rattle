@@ -300,6 +300,10 @@ same_table_step _ _ tb _ (DarwinStep.call_posix_request tid s row b req e task_r
 same_table_step _ _ _ _
       (DarwinStep.call_posix_reply tid spec pending er b af nm ex e task_r eqr all eff) =
     DarwinStep.call_posix_reply tid spec pending er b af nm ex e task_r eqr all eff
+same_table_step _ _ _ _ (DarwinStep.pipe_breaks tid spec pending er b e task_r heard) =
+    DarwinStep.pipe_breaks tid spec pending er b e task_r heard
+same_table_step _ _ tb _ (DarwinStep.call_signal tid b af e task_r res can eff) =
+    DarwinStep.call_signal tid b af e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) can eff
 same_table_step _ _ tb _ (DarwinStep.call_exit tid s b code e task_r res ie can eff) =
     DarwinStep.call_exit tid s b code e task_r (ap (λ t. t.resolve b.pc) (sym tb) ∙ res) ie can eff
 same_table_step _ _ tb _ (DarwinStep.call_abort tid b e task_r res can eff) =
@@ -330,6 +334,8 @@ step_keeps_loaded (DarwinStep.wake_ulock_woken _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_posix_request _ _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) = refl
+step_keeps_loaded (DarwinStep.pipe_breaks _ _ _ _ _ _ _ _) = refl
+step_keeps_loaded (DarwinStep.call_signal _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_exit _ _ _ _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.call_abort _ _ _ _ _ _ _) = refl
 step_keeps_loaded (DarwinStep.external_kill _) = refl

@@ -750,7 +750,10 @@ mod _ (file : MachOFile) (main_offset : ℕ) where
   mod _ (scenario : Scenario) where
     abbrev pub startup : Option (Reached (init_process file (smoke_launch scenario)))
     startup =
-        continue_from (query_stack file (smoke_launch scenario)) (run_main (at_main address) 24)
+        -- With enough stack, the last of its calls ignores SIGPIPE.
+        continue_from
+          (continue_from (query_stack file (smoke_launch scenario)) (run_calls [ runtime_call ]))
+          (run_main (at_main address) 24)
 
     abbrev result : Outcome
     result = returned (Value.int u8 (pos (status scenario)))
@@ -823,7 +826,7 @@ pub only_made_calls_are_bound : bound_names test_calls ≡ [ "_mmap", "_munmap",
     "_os_sync_wait_on_address", "_os_sync_wait_on_address_with_timeout",
     "_os_sync_wake_by_address_any", "_os_sync_wake_by_address_all", "___error", "__exit",
     "_pthread_self", "_pthread_get_stackaddr_np", "_pthread_get_stacksize_np", "_pthread_create",
-    "_pthread_detach", "_pthread_exit", "_write" ]
+    "_pthread_detach", "_pthread_exit", "_signal", "_write" ]
 unfolding Rattle.base.specs.Item.child_id
 only_made_calls_are_bound = refl
 

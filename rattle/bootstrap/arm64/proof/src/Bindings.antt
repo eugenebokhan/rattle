@@ -29,9 +29,9 @@ from RattleMiniArm64Proof.Placed use
     AtArm64, ends_low_arm64, moved_arm64, size_of_mov64_fixed, split_arm64
 from RattleMiniArm64Proof.RelocationLoop use resume
 from RattleMiniArm64Proof.Startup use Active, constant, single
-from native.Bool use all_below_of_forall, leb
+from native.Bool use all_below_of_forall, eqb, leb
 from native.List use get_elem?
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl
 from std.Option use some, some-injective
@@ -161,10 +161,7 @@ mod _ (f : MachOFile) (l : DarwinLaunch) where
         × (s.pc ≡ l.table.addr_of symbol)
         × (s.x 30 ≡ pc + 28)
         × (s.sp ≡ r.sp)
-        × (s.x 0 ≡ r.x 0)
-        × (s.x 22 ≡ r.x 22)
-        × (s.x 23 ≡ r.x 23)
-        × (s.x 24 ≡ r.x 24)
+        × ((i : ℕ) → eqb i 16 || eqb i 17 || eqb i 30 ≡ false → s.x i ≡ r.x i)
         × ((i : ℕ) → r.x i < 2 ^ 64 → s.x i < 2 ^ 64)
         × Reachable (resume p r) (resume p s)
   unfolding emit RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
@@ -202,7 +199,7 @@ mod _ (f : MachOFile) (l : DarwinLaunch) where
       let out = record (write_xzr true 30 (pc + 28) r3) { pc = target } in
       let goal = resume p out in
       let run = single dest f l valid backed p active goal in
-      (out, omega only used, refl, grind_qf only room, refl, refl, refl, refl, refl,
+      (out, omega only used, refl, grind_qf only room, refl, λ i other. grind_qf only other,
         λ i small. grind_qf only small,
         constant dest f l valid backed p active goal 17 offset pc r omega mov here (
           run add (pc + 16) r1 r2 (moved_arm64 (omega only used) add_at)

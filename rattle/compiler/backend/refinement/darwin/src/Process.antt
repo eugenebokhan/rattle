@@ -32,13 +32,14 @@ from RattleDarwinProcess.Dyld use
     dyld_load_preserves_wx, imports_resolve, is_valid_slide, is_wx_prot, load_macho, load_segments,
     main_registers, outside_bindings, outside_got, prot_none, prot_ro, prot_rw, prot_rx, slid_range,
     sym_abort, sym_error, sym_exit, sym_main_return_exit, sym_mmap, sym_mprotect, sym_munmap,
-    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_tlv_bootstrap
+    sym_pthread, sym_pthread_create, sym_pthread_detach, sym_pthread_exit, sym_signal,
+    sym_tlv_bootstrap
 from RattleDarwinProcess.LibSystem use
-    AbortCallEffect, ErrorCallEffect, ExitCallEffect, MmapOutcome, MprotectOutcome, MunmapEffect,
-    PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect, PthreadExitEffect,
-    PthreadQueryEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome, WaitCall,
-    can_call_libsystem, is_anonymous_map, may_wait, posix_row_of, prepare_call, valid_call_stack,
-    wait_call, wake_call, wakes_every
+    AbortCallEffect, ErrorCallEffect, ExitCallEffect, IgnorePipeEffect, MmapOutcome,
+    MprotectOutcome, MunmapEffect, PosixCallEffect, PthreadCreateOutcome, PthreadDetachEffect,
+    PthreadExitEffect, PthreadQueryEffect, TlvCallEffect, UlockWaitOutcome, UlockWakeOutcome,
+    WaitCall, can_call_libsystem, is_anonymous_map, may_wait, posix_row_of, prepare_call, sigpipe,
+    valid_call_stack, wait_call, wake_call, wakes_every
 from RattleDarwinProcess.MachO use
     Destination, MachOFile, align_up_16k, byte_bound, darwin_page_size, get_byte,
     is_valid_executable, read_file_byte, word as file_word
@@ -80,6 +81,7 @@ pub record DarwinLaunch : Type 0 where
   pub table : TrampolineTable
   pub handle_of : (thread_pointer : ℕ) → ℕ  -- libpthread keeps a thread's id with what that points to
   pub open_fds : ℕ → Bool
+  pub ignores_pipe : Bool  -- as its parent may have asked
 
 abbrev pub inputs_of_launch : DarwinLaunch → Inputs
 inputs_of_launch launch = record { arguments = launch.args; environment = launch.env }
@@ -172,6 +174,7 @@ pub record DarwinProcess : Type 0 where
   pub ended : Option Status
   pub was_killed : Bool
   pub open_fds : ℕ → Bool
+  pub ignores_pipe : Bool  -- the signal that a write to a closed pipe raises
 
 abbrev pub is_asleep_at : (address : ℕ) → DarwinTask → Bool
 is_asleep_at address (blocked_ulock it false _) = eqb it.address address
@@ -237,6 +240,7 @@ init_process f launch =
       ended = none;
       was_killed = false;
       open_fds = launch.open_fds;
+      ignores_pipe = launch.ignores_pipe;
     }
 
 abbrev pub IsDarwinStart : Destination → MachOFile → DarwinLaunch → DarwinProcess → Type 0
@@ -792,6 +796,22 @@ pub data DarwinStep (p : DarwinProcess) : DarwinLabel → DarwinProcess → Type
         mem = next_mem;
         trace = p.trace ++ [ replied tid ex ];
       })
+  -- `SIGPIPE` kills a process that does not ignore it, and any call may write to a closed pipe.
+  pipe_breaks :
+      (tid : ThreadId) (spec : DarwinRow) (pending : OpenCall) (errno_addr : ℕ) (before : Registers)
+      → p.ended ≡ none
+      → p.tasks tid ≡ awaiting_posix spec pending errno_addr before
+      → p.ignores_pipe ≡ false
+      → DarwinStep p (advancing tid) (record p { ended = some (exited (128 + sigpipe)) })
+  call_signal : (tid : ThreadId) (before after : Registers)
+      → p.ended ≡ none
+      → p.tasks tid ≡ ready before
+      → p.loaded.table.resolve before.pc ≡ some sym_signal
+      → can_call_libsystem before p.mem tid (p.envs tid).stack ≡ true
+      → IgnorePipeEffect before after
+      → DarwinStep p
+          (advancing tid)
+          (record p { tasks = set_task tid (ready after) p.tasks; ignores_pipe = true })
   -- Process exit (`_exit` or returning from `_main` into `sym_main_return_exit`).
   call_exit : (tid : ThreadId) (sym : LibSysSym) (before : Registers) (code : ℕ)
       → p.ended ≡ none
@@ -994,6 +1014,8 @@ step_preserves_wx (wake_ulock_woken _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_ulock_wake _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_request _ _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_posix_reply _ _ _ _ _ _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (pipe_breaks _ _ _ _ _ _ _ _) wx = wx
+step_preserves_wx (call_signal _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_exit _ _ _ _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (call_abort _ _ _ _ _ _ _) wx = wx
 step_preserves_wx (external_kill _) wx = wx
@@ -1037,6 +1059,8 @@ step_keeps_unkilled (wake_ulock_woken _ _ _ _ _ _ e _ _) ih _ = ih e
 step_keeps_unkilled (call_ulock_wake _ _ _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_request _ _ _ _ _ e _ _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_posix_reply _ _ _ _ _ _ _ _ e _ _ _ _) ih _ = ih e
+step_keeps_unkilled (pipe_breaks _ _ _ _ _ _ _ _) _ never = absurd (cc only never)
+step_keeps_unkilled (call_signal _ _ _ e _ _ _ _) ih _ = ih e
 step_keeps_unkilled (call_exit _ _ _ _ e _ _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (call_abort _ _ e _ _ _ _) _ never = absurd (cc only never)
 step_keeps_unkilled (external_kill _) _ never = absurd (cc only never)

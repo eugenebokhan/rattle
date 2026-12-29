@@ -508,6 +508,9 @@ mod _ (p : DarwinProcess) where
       (live, at_binding task bound)
   action (DarwinStep.call_posix_reply _ _ _ _ _ _ _ _ live task _ _ _) =
       (live, (λ no. cc only (task, no), λ _ _ _ at _ _ _ _. absurd (cc only (at, task))))
+  action (DarwinStep.pipe_breaks _ _ _ _ _ live task _) =
+      (live, (λ no. cc only (task, no), λ _ _ _ at _ _ _ _. absurd (cc only (at, task))))
+  action (DarwinStep.call_signal _ _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.call_exit _ _ _ _ live task bound _ _ _) = (live, at_binding task bound)
   action (DarwinStep.call_abort _ _ live task bound _ _) = (live, at_binding task bound)
   action (DarwinStep.external_kill live) = (live, refl)

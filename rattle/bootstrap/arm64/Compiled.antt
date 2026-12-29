@@ -18,7 +18,8 @@ from RattleMiniArm64Proof.Execution use Begins, from_entry
 from RattleMiniArm64Proof.Linker use Built, Loaded, cpu, executable, host
 from RattleMiniArm64Proof.Main use runs_main
 from RattleMiniArm64Proof.Relocations use
-    LoadedData, Relocates, Starts, Table, data_loaded, relocates, same_byte, startup, table_loaded
+    LoadedData, Relocates, Starts, Table, data_loaded, enters_main, quieted, relocates, same_byte,
+    startup, table_loaded
 from RattleMiniArm64Proof.StaticBytes use MainMemory, main_memory
 from RattleMiniArm64Proof.Tables use has_tables
 from std.Bool use false, true
@@ -52,8 +53,12 @@ mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch
           (omega only hi);
   }
 
-  covers_bodies : (loaded : LoadedData program)
-      → supported program (has_tables program loaded) ≡ true
+  -- Main runs once the process ignores SIGPIPE.
+  abbrev main_program : Loaded
+  main_program = quieted program
+
+  covers_bodies : (loaded : LoadedData main_program)
+      → supported main_program (has_tables main_program loaded) ≡ true
   unfolding RattleMini.Control.plan_for RattleMini.Control.size_for RattleMini.Control.storage_at
       RattleMini.Objects.alignment RattleMini.Objects.element RattleMini.Objects.advance
       RattleMini.Objects.field RattleMini.Operands.write RattleMini.Objects.move
@@ -80,9 +85,9 @@ mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch
       × Table program
       × Relocates program
       × Starts program
-      × MainMemory program
-      × ((id : ℕ) → Implements (cpu program) (host program).setting id)
-      × Begins program refl
+      × MainMemory main_program
+      × ((id : ℕ) → Implements (cpu main_program) (host main_program).setting id)
+      × Begins main_program refl launch
 
   pub compiled : Contract
   compiled =
@@ -90,8 +95,11 @@ mod _ (dest : Destination) (pieces : List (List ℕ)) (bytes : List ℕ) (launch
       let listed = table_loaded program loaded in
       let moved = relocates program listed in
       let started = startup program moved in
-      let memory = main_memory program loaded in
+      let main_loaded = data_loaded main_program preserved in
+      let memory = main_memory main_program main_loaded in
       let implements =
-        linked_implements program (has_tables program loaded) (covers_bodies loaded) in
+        linked_implements main_program (has_tables main_program main_loaded)
+          (covers_bodies main_loaded) in
       (loaded, listed, moved, started, memory, implements,
-        from_entry program refl (runs_main program started memory implements))
+        from_entry main_program refl
+          (runs_main main_program (enters_main program started) memory implements))

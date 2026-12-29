@@ -239,5 +239,7 @@ expect_exit 42 > "$work/normal"
 expect_exit 1 >&-
 expect_exit 2 100</dev/null > "$work/fcntl"
 expect_exit 3 9999</dev/null > "$work/dup"
+# Nobody reads this pipe once `true` has ended. SIGPIPE would give 141.
+{ sleep 1; expect_exit 1; } | true
 for output in normal fcntl dup; do cmp "$work/expected" "$work/$output"; done
-echo "smoke: ARM64_STAGE0_OK, status 42. Closed stdout, busy fd 100 and open fd 9999 exited 1, 2 and 3."
+echo "smoke: ARM64_STAGE0_OK, status 42. Closed stdout and an unread pipe exited 1. Busy fd 100 and open fd 9999 exited 2 and 3."

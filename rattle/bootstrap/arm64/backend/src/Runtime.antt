@@ -177,6 +177,13 @@ stack_probe sizes stack_size =
     ++ call_got_x22 sizes "_pthread_get_stacksize_np"
     ++ check_limit stack_size
 
+-- `_signal(SIGPIPE, SIG_IGN)`, so that a write to a closed pipe fails instead of ending the process.
+abbrev pub ignore_pipe : Sizes → Code
+ignore_pipe sizes =
+    emit (mov_wide true movz 0 13 0)
+    ++ emit (mov_wide true movz 0 1 1)
+    ++ call_got_x22 sizes "_signal"
+
 abbrev pub enter_main : Sizes → (main_off : ℕ) → Code
 enter_main sizes main_off =
     -- Main-thread local addresses already include the image base.
@@ -191,6 +198,7 @@ after_relocation sizes main_off bounds_off stack_size =
     mov64_fixed 23 bounds_off
     ++ input_bounds
     ++ stack_probe sizes stack_size
+    ++ ignore_pipe sizes
     ++ enter_main sizes main_off
 
 -- ---- Entry point (`_start`)

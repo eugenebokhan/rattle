@@ -1,7 +1,7 @@
 -- Copyright 2026 Anthropic PBC
 -- SPDX-License-Identifier: Apache-2.0
 
--- Check the thread's stack bounds before calling main.
+-- Check the thread's stack bounds and ignore SIGPIPE before calling main.
 
 from Prim.Native.Nat use bit_or-bitwise, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Prim.Native.String use String
@@ -12,19 +12,19 @@ from RattleArm64.Syntax use
 from RattleArm64.Words use cs, lsl, sub_with_borrow, uxtx
 from RattleBehavior.Behavior use overflowed
 from RattleDarwinProcess.Dyld use
-    PthreadQuery, lookup_libsys_name, stack_addr, stack_extent, sym_pthread, thread_self
+    PthreadQuery, lookup_libsys_name, stack_addr, stack_extent, sym_pthread, sym_signal, thread_self
 from RattleDarwinProcess.LibSystem use accepts_thread, thread_value
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use
-    DarwinProcess, DarwinStep, Reachable, advancing, image_of_process, init_process, ready,
-    set_task, stays, step_then
+    DarwinLaunch, DarwinProcess, DarwinStep, Reachable, advancing, image_of_process, init_process,
+    ready, set_task, stays, step_then
 from RattleFunction.Proofs.Blocks use by_test
 from RattleLanguage.Bytes use end_of
 from RattleMini.Code use Code, size_of, ◌++◌
 from RattleMiniArm64.Code use add_imm, emit, mov64, mov_reg, sub_imm
 from RattleMiniArm64.Directory use Sizes, calls_made
 from RattleMiniArm64.MachO use bound_imports, import_names, stack_size
-from RattleMiniArm64.Runtime use call_got_x22, check_limit, reserve, stack_probe
+from RattleMiniArm64.Runtime use call_got_x22, check_limit, ignore_pipe, reserve, stack_probe
 from RattleMiniArm64Proof.A64.State use WordsWellFormed, words_hold
 from RattleMiniArm64Proof.Bindings use aligned, dispatch, via, visible
 from RattleMiniArm64Proof.Decode use rt_add_sub_ext64, rt_add_sub_shift64
@@ -43,6 +43,14 @@ pub multiple : (sizes : Sizes) → size_of (stack_probe sizes stack_size) % 4 �
 unfolding call_got_x22 emit add_imm mov64 sub_imm RattleMini.Code.◌++◌ RattleMini.Code.parts_of
     RattleMini.Code.before RattleMini.Code.nothing
 multiple sizes = omega only (aligned sizes 8, aligned sizes 9, aligned sizes 10)
+
+pub size_of_ignore_mod4 : (sizes : Sizes) → size_of (ignore_pipe sizes) % 4 ≡ 0
+unfolding call_got_x22 emit RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
+size_of_ignore_mod4 sizes = omega only (aligned sizes 14)
+
+-- From the call of `_signal` on, the process is as if its parent had already ignored SIGPIPE.
+abbrev pub quiet : DarwinLaunch → DarwinLaunch
+quiet launch = record launch { ignores_pipe = true }
 
 mod _ (link : Loaded) (bytes : ℕ → ℕ) where
   abbrev p : DarwinProcess
@@ -97,7 +105,7 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
     query idx name q fits enabled named found small pc r code here stack image arg wf =
         let ok : visible (file link) link.launch (boot p bytes) idx =
           λ i inside. (same _ (omega only (fits, inside)), refl) in
-        let (t, width, target, ret, sp, x0, x22, x23, x24, words, called) =
+        let (t, width, target, ret, sp, kept, words, called) =
           dispatch (file link) link.launch link.dest sizes (calls_made link.hints) link.valid refl
             refl refl (boot p bytes) active refl idx name (sym_pthread q)
             (grind_qf only (link.valid, fits)) enabled named found refl ok pc r code here image in
@@ -114,11 +122,64 @@ mod _ (link : Loaded) (bytes : ℕ → ℕ) where
               (grind_qf only (sp, stack, link.valid))
               (record {
                 abi = grind_qf only (ret, low, words_hold s fitting);
-                argument = rw x0 arg;
+                argument = rw (kept 0 refl) arg;
                 result = omega only small;
               })) in
-        (s, width, refl, sp ∙ stack, omega only small, x22 ∙ image, x23, x24, fitting,
-          continue_from called (step_then done stays))
+        (s, width, refl, sp ∙ stack, omega only small, kept 22 refl ∙ image, kept 23 refl,
+          kept 24 refl, fitting, continue_from called (step_then done stays))
+
+    pub ignores : (pc : ℕ) (r : Registers)
+        → placed (ignore_pipe sizes) pc
+        → r.pc ≡ pc
+        → r.sp ≡ link.launch.sp_init
+        → r.x 22 ≡ base link
+        → WordsWellFormed r
+        → (s : Registers) × (size_of (ignore_pipe sizes) ≡ 36)
+          × (s.pc ≡ pc + 36)
+          × (s.sp ≡ link.launch.sp_init)
+          × (s.x 22 ≡ base link)
+          × (s.x 27 ≡ r.x 27)
+          × WordsWellFormed s
+          × Reachable (At r) (at_regs (init_process (file link) (quiet link.launch)) s bytes)
+    unfolding call_got_x22 emit RattleMini.Code.◌++◌ RattleMini.Code.parts_of RattleMini.Code.before
+    ignores pc r code here stack image wf =
+        let signal = mov_wide true movz 0 13 0 in
+        let handler = mov_wide true movz 0 1 1 in
+        let (first, more) = split_arm64 (emit signal) (emit handler ++ via sizes 14) refl code in
+        let (second, call) = split_arm64 (emit handler) (via sizes 14) refl more in
+        let r1 = advance (write_xzr true 0 13 r) in
+        let r2 = advance (write_xzr true 1 1 r1) in
+        let ok : visible (file link) link.launch (boot p bytes) 14 =
+          λ i inside. (same _ (omega only inside), refl) in
+        let (t, width, target, ret, sp, kept, words, called) =
+          dispatch (file link) link.launch link.dest sizes (calls_made link.hints) link.valid refl
+            refl refl (boot p bytes) active refl 14 "_signal" sym_signal (grind_qf only link.valid)
+            refl refl refl refl ok (pc + 8) r2 (moved_arm64 (omega only) call)
+            (omega only (here, ends_low_arm64 second)) image in
+        let s = record (write_xzr true 0 0 t) { pc = pc + 36 } in
+        let low : pc + 36 < 2 ^ 47 = omega only (width, ends_low_arm64 code) in
+        let fitting : WordsWellFormed s =
+          (λ i inside. grind_qf only (words i (grind_qf only (wf.0 i inside))), rw sp wf.1) in
+        let goal = at_regs (init_process (file link) (quiet link.launch)) s bytes in
+        let tasks : set_task 0 (ready s) (At t).tasks ≡ goal.tasks = fun_ext λ tid. grind_qf in
+        let done : DarwinStep (At t) (advancing 0) goal =
+          subst (λ ts. DarwinStep (At t) (advancing 0) (record goal { tasks = ts })) tasks
+            (DarwinStep.call_signal 0 t s refl refl
+              (rw target (link.launch.table.round_trip sym_signal refl))
+              (grind_qf only (sp, stack, link.valid))
+              (record {
+                abi = grind_qf only (ret, low, words_hold s fitting);
+                signal = rw (kept 0 refl) refl;
+                handler = kept 1 refl;
+              })) in
+        let one = single link.dest (file link) link.launch link.valid refl (boot p bytes) active in
+        (s, omega only width, refl, sp ∙ stack, kept 22 refl ∙ image, kept 27 refl, fitting,
+          one goal signal pc r r1 first (λ w enc. rw (← some-injective _ w enc) (omega, refl)) here
+            refl refl
+            (one goal handler (pc + 4) r1 r2 second
+              (λ w enc. rw (← some-injective _ w enc) (omega, refl))
+              (omega only (here, ends_low_arm64 second)) refl refl
+              (continue_from called (step_then done stays))))
 
     finish : (pc bottom extent : ℕ) (r v : Registers)
         → bottom ≡ p.loaded.stack.start

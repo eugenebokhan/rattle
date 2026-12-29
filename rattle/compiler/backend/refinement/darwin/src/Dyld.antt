@@ -78,6 +78,7 @@ pub data LibSysSym : Type 0 where
   sym_error : LibSysSym
   sym_exit : LibSysSym
   sym_abort : LibSysSym
+  sym_signal : LibSysSym
   sym_posix_row : (idx : ℕ) → LibSysSym
 
 abbrev pub libsys_name : LibSysSym → String
@@ -103,6 +104,7 @@ libsys_name sym_tlv_bootstrap = "__tlv_bootstrap"
 libsys_name sym_error = "___error"
 libsys_name sym_exit = "__exit"
 libsys_name sym_abort = "_abort"
+libsys_name sym_signal = "_signal"
 libsys_name (sym_posix_row idx) = elim (get_elem? darwin_rows idx) [ some r ↦ r.symbol | none ↦ "" ]
 
 abbrev pub is_valid_libsys_sym : LibSysSym → Bool
@@ -120,7 +122,7 @@ fixed_imports = [ sym_mmap, sym_munmap, sym_mprotect, sym_pthread_create, sym_pt
     sym_pthread_exit, sym_pthread thread_self, sym_ulock_wait, sym_ulock_wait2, sym_ulock_wake,
     sym_os_sync_wait, sym_os_sync_wait_deadline, sym_os_sync_wake_any, sym_os_sync_wake_all,
     sym_tlv_bootstrap, sym_error, sym_exit, sym_abort, sym_os_sync_wait_timeout,
-    sym_pthread stack_addr, sym_pthread stack_extent ]
+    sym_pthread stack_addr, sym_pthread stack_extent, sym_signal ]
 
 abbrev pub lookup_libsys_name : String → Option LibSysSym
 lookup_libsys_name name = elim (find (λ s. same_str name (libsys_name s)) fixed_imports) [

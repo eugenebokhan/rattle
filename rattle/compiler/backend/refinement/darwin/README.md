@@ -25,7 +25,7 @@ bootstrap/arm64/smoke.sh ios-simulator build/smoke-sim
 bootstrap/arm64/smoke.sh ios build/smoke-ios
 ```
 
-The first command runs the program on macOS. It checks the exact output `ARM64_STAGE0_OK` followed by a newline and exit status 42. Closing stdout, occupying descriptor 100 and opening descriptor 9999 exercise exits 1, 2 and 3. The other commands write ad hoc signed executables. For a provisioned app, run `bootstrap/arm64/smoke.sh --check-layout ios Example.app/Example` after signing. Stage 0 targets macOS 14.4 or iOS 17.4 and later.
+The first command runs the program on macOS. It checks the exact output `ARM64_STAGE0_OK` followed by a newline and exit status 42. Closing stdout, writing to a pipe that nobody reads, occupying descriptor 100 and opening descriptor 9999 exercise exits 1, 1, 2 and 3. The other commands write ad hoc signed executables. For a provisioned app, run `bootstrap/arm64/smoke.sh --check-layout ios Example.app/Example` after signing. Stage 0 targets macOS 14.4 or iOS 17.4 and later.
 
 ## What is proved
 
@@ -40,6 +40,8 @@ The [loader proof](../../../../bootstrap/arm64/proof/src/Relocations.antt) shows
 For each valid launch, [`startup`](../../../../bootstrap/arm64/proof/src/Relocations.antt) constructs a Darwin execution that flushes each store immediately. [Entry](../../../../bootstrap/arm64/proof/src/Startup.antt) saves `argc`, `argv` and `envp` in X19–X21 and computes the image base in X22. The [relocation loop](../../../../bootstrap/arm64/proof/src/RelocationLoop.antt) writes the pointers. The [input loops](../../../../bootstrap/arm64/proof/src/InputLoop.antt) record all six input bounds without changing the code or import slots.
 
 The [stack check](../../../../bootstrap/arm64/proof/src/StackProbe.antt) subtracts the size reported by [libpthread](https://github.com/apple-oss-distributions/libpthread/blob/main/src/pthread.c#L929-L1001) from the top of the current thread’s stack. If SP has at least 8 MiB plus 4,112 bytes below it, the process reaches the linked `main` with the required calling convention. SP is unchanged, X27 holds the stack limit, X28 is zero and X30 points to the exit sequence. Otherwise the process takes the overflow trap. One smoke run uses exactly the required space. A second launch with 16 bytes less traps before `main`.
+
+The entry code then ignores `SIGPIPE`, as Linux's does. In the model, that signal may otherwise kill the process at any call it is waiting for, so without this step a write to a closed pipe would end the program instead of failing.
 
 The model assumes the three pthread calls succeed on entry and report the mapped stack bounds. It leaves libSystem’s own stack use unspecified.
 

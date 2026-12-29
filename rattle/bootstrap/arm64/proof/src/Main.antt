@@ -19,8 +19,8 @@ from RattleDarwinProcess.Instructions use
     Covers, Protected, RunsInstruction, action, cpu_at, instruction_step, may_write_at
 from RattleDarwinProcess.MachO use darwin_page_size
 from RattleDarwinProcess.Process use
-    DarwinProcess, DarwinStep, DarwinTask, DefinedAt, HasWxFreePerms, Reachable, advancing,
-    fetch_exec_word, flush_first, flushing, image_of_process, init_process,
+    DarwinLaunch, DarwinProcess, DarwinStep, DarwinTask, DefinedAt, HasWxFreePerms, Reachable,
+    advancing, fetch_exec_word, flush_first, flushing, image_of_process, init_process,
     init_process_preserves_wx, reachable_unkilled_when_alive, ready, set_task, snapshot, stays,
     step_then
 from RattleDarwinProcess.Services use on_the_way
@@ -458,7 +458,7 @@ mod _ (link : Loaded) where
                 × (s : Registers) × let final = record (resume p s) {
                   ended = some (exited code);
                 } in
-                    Reachable process final
+                    Reachable (init_process (file link) run.entry.first) final
                     × Shows last (snapshot final).status (snapshot final).trace) ∥₁
       matches_return safe after out w others awake mir p body context trace =
           let result = out.result in
@@ -488,20 +488,20 @@ mod _ (link : Loaded) where
                     (sym trace) has_returned) in
               (code, low, same, s, (continue_from reached exit, rw alive shows)))
 
-  abbrev pub RunsMain : Type 1
-  RunsMain =
+  abbrev pub RunsMain : (first : DarwinLaunch) → Type 1
+  RunsMain first =
       (config : DarwinRuntimeConfig)
       → IsSafe (launched link config)
       → StackRoom (file link) link.launch
-      → Invocation config
+      → (run : Invocation config) × (run.entry.first ≡ first)
 
-  pub runs_main :
-      Starts link
+  pub runs_main : {first : DarwinLaunch}
+      → (StackRoom (file link) link.launch → (entry : EntersMain link) × (entry.first ≡ first))
       → MainMemory link
       → ((id : ℕ) → Implements (cpu link) (host link).setting id)
-      → RunsMain
-  runs_main (inr (short, _, _)) _ _ _ _ room = absurd (short room)
-  runs_main (inl (_, entry)) init implements config safe _ =
+      → RunsMain first
+  runs_main enters init implements config safe room =
+      let (entry, from) = enters room in
       let (blocks, loaded, agreement) = init config safe in
       let target = cpu link in
       let setting = (host link).setting in
@@ -519,7 +519,7 @@ mod _ (link : Loaded) where
           stack_is_free = λ id block owned. absurd (none-ne-some block (sym (unowned id) ∙ owned));
         };
       } in
-      record {
+      (record {
         entry = entry;
         blocks = blocks;
         memory = agreement;
@@ -528,4 +528,5 @@ mod _ (link : Loaded) where
         valid = (agreement.well_formed, no_updates, λ _ never. absurd (grind_qf only never));
         entered = at_entry;
         runs = functions_compose implements site now at_entry;
-      }
+      },
+        from)

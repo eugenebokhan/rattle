@@ -74,6 +74,9 @@ etimedout = 60
 abbrev pub sigpipe : ℕ
 sigpipe = 13
 
+abbrev pub sig_ign : ℕ
+sig_ign = 1
+
 abbrev pub sigabrt : ℕ
 sigabrt = 6
 
@@ -303,6 +306,12 @@ pub record PthreadQueryEffect (query : PthreadQuery) (before after : Registers) 
   pub abi : preserves_aapcs64 before after ≡ true
   pub argument : accepts_thread query (before.x 0) handle ≡ true
   pub result : after.x 0 ≡ thread_value query handle stack
+
+-- `_signal(SIGPIPE, SIG_IGN)`, which returns the last handler. No other use is modeled.
+pub record IgnorePipeEffect (before after : Registers) : Type 0 where
+  pub abi : preserves_aapcs64 before after ≡ true
+  pub signal : trunc 32 (before.x 0) ≡ sigpipe
+  pub handler : before.x 1 ≡ sig_ign
 
 -- A wait on a 32-bit word, as its caller asked for it.
 pub record WaitCall : Type 0 where

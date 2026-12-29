@@ -23,8 +23,8 @@ from RattleDarwinProcess.LibSystem use
     write_errno
 from RattleDarwinProcess.MachO use align_up_16k, darwin_page_size
 from RattleDarwinProcess.Process use
-    DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process, is_asleep_at,
-    reachable_unkilled_when_alive, snapshot, stays, step_then
+    DarwinLaunch, DarwinProcess, DarwinStep, DarwinTask, Reachable, advancing, init_process,
+    is_asleep_at, reachable_unkilled_when_alive, snapshot, stays, step_then
 from RattleDenotation.Intrinsics use null
 use RattleDenotation.Operations
 from RattleDenotation.Operations use
@@ -450,7 +450,7 @@ mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
 
     pub record Completion : Type 0 where
       pub process : DarwinProcess
-      pub reached : Reachable (init_process (file link) link.launch) process
+      pub reached : Reachable (init_process (file link) call.entry.first) process
       pub outcome : Outcome
       pub trace : List Event
       pub steps : Steps source.program first (halted outcome trace)
@@ -1852,26 +1852,27 @@ mod _ (link : Loaded) (no_returns : link.sees_returns ≡ false) where
             (first_step call.called pair.mir)).0 in
         absurd (no_request request ordinary)
 
-  abbrev pub Begins : Type 1
-  Begins =
+  abbrev pub Begins : (first : DarwinLaunch) → Type 1
+  Begins first =
       (config : DarwinRuntimeConfig)
       → IsSafe (launched link config)
       → StackRoom (file link) link.launch
-      → (call : Invocation link config) × ((bound : ℕ) → Segment config call bound)
+      → (call : Invocation link config) × (call.entry.first ≡ first)
+        × ((bound : ℕ) → Segment config call bound)
 
-  pub from_entry : RunsMain link → Begins
+  pub from_entry : {first : DarwinLaunch} → RunsMain link first → Begins first
   from_entry enter config safe room =
-      let call = enter config safe room in
+      let (call, from) = enter config safe room in
       let start = entry_state link call.entry call.blocks in
-      (call,
+      (call, from,
         λ bound.
           proceed config call safe bound bound start (at_entry config call) call.runs.at_start
             (omega only) (omega only))
 
   pub bounded_execution :
-      (began : Begins) (config : DarwinRuntimeConfig) (safe : IsSafe (launched link config))
-      (room : StackRoom (file link) link.launch) (bound : ℕ)
+      {first : DarwinLaunch} (began : Begins first) (config : DarwinRuntimeConfig)
+      (safe : IsSafe (launched link config)) (room : StackRoom (file link) link.launch) (bound : ℕ)
       → BoundedLocal (launched link config) bound
       → ∥ Completion config (began config safe room).0 ∥₁
   bounded_execution began config safe room bound limit =
-      let (call, run) = began config safe room in finishes config call limit (run bound)
+      let (call, _, run) = began config safe room in finishes config call limit (run bound)
