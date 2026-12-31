@@ -5,6 +5,7 @@
 
 use driver::Tests;
 use limits::{CompilationConfig, EffortConfig};
+use resolve::BuildTarget;
 use runtime::RuntimeConfig;
 
 pub const USAGE: &str = "\
@@ -84,6 +85,8 @@ options:
   --bodies FILE             a crate's bodies, which guide a verdict's optimizations
   --foreign-stack BYTES     with --image, how much stack foreign code can count on
                             (default: 100 KiB)
+  --target NAME             what to make code for, the same in every step for one program
+                            (default: x86_64-linux)
   --threads COUNT           how many threads to use (default: 1, or for build, up to one per processor)
   --seed NUMBER             what decides the interpret step's choices, such as its schedule (default: 0)
 
@@ -221,6 +224,7 @@ pub struct Arguments<'a> {
     level: Option<Level>,
     pub fuel: Option<u32>,
     pub is_whole_program: bool,
+    pub target: BuildTarget,
     pub limits: CompilationConfig,
     stack_size: u64,
     table_space: u64,
@@ -277,6 +281,7 @@ impl<'a> Arguments<'a> {
             level: None,
             fuel: None,
             is_whole_program: false,
+            target: BuildTarget::X64Linux,
             limits: CompilationConfig::default(),
             stack_size: limits::DEFAULT_STACK_BYTES,
             table_space: limits::DEFAULT_TABLE_SPACE_BYTES,
@@ -609,6 +614,7 @@ impl<'a> Arguments<'a> {
             "--bodies" => self.bodies.push(value),
             "--profile" => self.profile = Some(value),
             "--fuel" => self.fuel = Some(parse_fuel(value)?),
+            "--target" => self.target = parse_target(value)?,
             "--max-type-depth" => self.limits = CompilationConfig::new(parse_limit(value)?),
             "--search-depth" => self.search_depth = parse_limit(value)?,
             "--stack-size" => self.stack_size = parse_stack_size(value)?,
@@ -821,6 +827,10 @@ fn parse_stack_size(word: &str) -> Result<u64, String> {
         return Err(format!("error: `--stack-size` can be at most {most} bytes"));
     }
     Ok(size)
+}
+
+fn parse_target(word: &str) -> Result<BuildTarget, String> {
+    BuildTarget::named(word).ok_or_else(|| format!("error: unknown target `{word}`"))
 }
 
 /// Whether it has AVX-512.
